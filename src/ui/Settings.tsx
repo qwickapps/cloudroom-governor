@@ -4,7 +4,7 @@ import type { rpcContract } from '../../server.js';
 import type { GovernorSettings } from '../core/settings.js';
 import type { ModelPolicy } from '../core/types.js';
 
-type FieldType = 'text' | 'int' | 'pct';
+type FieldType = 'text' | 'opt' | 'int' | 'pct';
 const POLICY_FIELDS: [keyof ModelPolicy, string, FieldType, string?][] = [
   ['display_name', 'Name', 'text'],
   ['provider', 'Provider', 'text', 'Provider id (claude-code, codex, opencode, acp-hermes-agent…) or *'],
@@ -12,12 +12,13 @@ const POLICY_FIELDS: [keyof ModelPolicy, string, FieldType, string?][] = [
   ['max_concurrent', 'Max running threads', 'int'],
   ['reserved_slots', 'Slots kept for P0', 'int'],
   ['min_launch_interval_ms', 'Min time between starts (ms)', 'int', 'P0 skips this'],
-  ['window_seconds', 'Budget window (seconds)', 'int', '18000 = 5 h'],
-  ['window_token_budget', 'Token budget per window', 'int'],
+  ['quota_provider', 'Budget from account usage of', 'opt', 'Provider id (claude-code, codex) whose 5h and weekly usage sets the budget; empty = token budget'],
+  ['window_seconds', 'Token budget window (seconds)', 'int', '18000 = 5 h; used when there is no account usage'],
+  ['window_token_budget', 'Token budget per window', 'int', 'cached input counts at the cache weight below'],
   ['reserved_budget_pct', 'Budget kept for P0', 'pct'],
   ['p3_pause_pct', 'Hold P3 at', 'pct'],
   ['p2_pause_pct', 'Hold P2 at', 'pct'],
-  ['hard_stop_pct', 'Hold everything at', 'pct'],
+  ['hard_stop_pct', 'Hard stop at', 'pct', 'Only P0 starts; running P2/P3 are stopped and resume later'],
 ];
 
 const NEW_POLICY: Partial<ModelPolicy> = {
@@ -32,6 +33,7 @@ const NEW_POLICY: Partial<ModelPolicy> = {
   p3_pause_pct: 0.55,
   p2_pause_pct: 0.7,
   hard_stop_pct: 0.98,
+  quota_provider: null,
   enabled: 1,
 };
 
@@ -40,7 +42,7 @@ const SETTING_LABELS: Record<keyof GovernorSettings, [string, string?]> = {
   missing_grace_ms: ['Free a vanished thread after (ms)'],
   preemption_enabled: ['Let P0 stop lower-tier threads on a full model'],
   preemptible_min_priority: ['Lowest tier P0 may stop', '2 = P2 and P3, 3 = P3 only'],
-  preempt_timeout_ms: ['Free a stopping thread\'s slot after (ms)'],
+  preempt_timeout_ms: ['Ask a stopping thread again after (ms)', 'its slot stays counted until it has stopped'],
   resume_after_preemption: ['Ask a stopped thread to carry on afterwards'],
   resume_message: ['Message sent to a stopped thread'],
   p0_origin_plugins: ['Plugins whose threads are P0', 'comma separated plugin ids'],
@@ -52,6 +54,11 @@ const SETTING_LABELS: Record<keyof GovernorSettings, [string, string?]> = {
   rate_limit_hold_ms: ['Hold after a rate limit with no reset time (ms)'],
   waiter_stale_ms: ['Forget a held thread not re-asked for (ms)'],
   retention_days: ['Keep history for (days)'],
+  quota_poll_ms: ['Read account usage every (ms)'],
+  quota_stale_ms: ['Account usage older than this is not used (ms)', 'the token budget is used instead'],
+  pace_lookback_ms: ['Work out the usage pace over (ms)'],
+  cache_read_weight: ['Weight of cached input in token budgets', '0 = not counted, 1 = counted fully'],
+  stop_at_hard_stop: ['At a hard stop, stop running P2/P3 threads', 'they are asked to carry on later'],
 };
 
 export function SettingsView() {
@@ -123,7 +130,7 @@ function PolicyForm({ policy, isNew, onSaved }: { policy: Partial<ModelPolicy>; 
     const body: Record<string, string | number> = {};
     for (const [k, , type] of POLICY_FIELDS) {
       const raw = String(form.get(k) ?? '').trim();
-      body[k] = type === 'text' ? raw : type === 'pct' ? Number(raw) / 100 : Number(raw);
+      body[k] = type === 'text' ? raw : type === 'opt' ? (raw === '' ? (null as unknown as string) : raw) : type === 'pct' ? Number(raw) / 100 : Number(raw);
     }
     body.enabled = form.get('enabled') ? 1 : 0;
     const id = isNew ? String(form.get('id') ?? '').trim() : policy.id!;
@@ -146,7 +153,7 @@ function PolicyForm({ policy, isNew, onSaved }: { policy: Partial<ModelPolicy>; 
         {POLICY_FIELDS.map(([k, label, type, hint]) => {
           const v = policy[k];
           const value = type === 'pct' && typeof v === 'number' ? Math.round(v * 1000) / 10 : v ?? '';
-          return <Field key={k} name={k} label={type === 'pct' ? `${label} (%)` : label} hint={hint} type={type} defaultValue={String(value)} required={k !== 'display_name' || !isNew} />;
+          return <Field key={k} name={k} label={type === 'pct' ? `${label} (%)` : label} hint={hint} type={type} defaultValue={String(value)} required={type !== 'opt' && (k !== 'display_name' || !isNew)} />;
         })}
         <label className="flex items-center gap-2 text-sm text-foreground">
           <input type="checkbox" name="enabled" defaultChecked={policy.enabled !== 0} />
@@ -176,9 +183,9 @@ function Field({ name, label, hint, type, defaultValue, required }: { name: stri
         name={name}
         defaultValue={defaultValue}
         required={required}
-        type={type === 'text' ? 'text' : 'number'}
+        type={type === 'text' || type === 'opt' ? 'text' : 'number'}
         step={type === 'pct' ? '0.1' : '1'}
-        min={type === 'text' ? undefined : 0}
+        min={type === 'text' || type === 'opt' ? undefined : 0}
         className="rounded-md border border-border bg-background px-2 py-1.5 text-sm text-foreground"
       />
       {hint && <span className="text-[11px]">{hint}</span>}
@@ -229,6 +236,7 @@ function GlobalForm({ settings, onSaved }: { settings: GovernorSettings; onSaved
                 name={k}
                 defaultValue={Array.isArray(v) ? v.join(', ') : String(v)}
                 type={typeof v === 'number' ? 'number' : 'text'}
+                step={typeof v === 'number' ? 'any' : undefined}
                 className="rounded-md border border-border bg-background px-2 py-1.5 text-sm text-foreground"
               />
               {hint && <span className="text-[11px]">{hint}</span>}

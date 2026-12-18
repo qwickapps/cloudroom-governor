@@ -23,6 +23,20 @@ async function backend() {
         getPluginMetadata: () => ({}),
         events: { list: () => [] },
       },
+      system: {
+        providerStates: () => ({ providers: [{ providerId: 'pi', status: 'ready' }, { providerId: 'codex', status: 'ready' }] }),
+        usageLimits: () => ({
+          codex: {
+            status: 'ok',
+            accountEmail: null,
+            planLabel: null,
+            windows: [
+              { label: '5h', usedPercent: 20, resetsAt: new Date(Date.now() + 3_600_000).toISOString() },
+              { label: 'weekly', usedPercent: 40, resetsAt: new Date(Date.now() + 86_400_000).toISOString() },
+            ],
+          },
+        }),
+      } as never,
     },
   });
   await createPlugin({ clock })(host.bb);
@@ -90,6 +104,27 @@ describe('dashboard', () => {
     await dispatch('late');
     await view.behavior.emitRealtime('changed', null);
     await waitFor(() => expect(within(screen.getByTestId('governor-running')).getByText('Thread late')).toBeTruthy());
+  });
+});
+
+describe('dashboard budget and coverage', () => {
+  it('shows account usage windows, the fallback note, the start-gate note and ungoverned providers', async () => {
+    const { rpc, host } = await backend();
+    const svc = host.harness.runService('control-loop');
+    await new Promise((r) => setTimeout(r, 20));
+    svc.controller.abort();
+    await svc.done;
+    const captured = await loadPluginApp(app);
+    renderSlot(captured.navPanels[0]!, { subPath: '' }, { rpc, pluginId: 'usage-governor' });
+    const codex = await screen.findByTestId('policy-card-codex');
+    const windows = within(codex).getByTestId('quota-windows');
+    expect(windows.querySelector('[data-window="5h"]')!.textContent).toMatch(/5h: 20\.0%/);
+    expect(windows.querySelector('[data-window="weekly"]')!.textContent).toMatch(/weekly: 40\.0%/);
+    expect(within(codex).getByText(/Account usage/)).toBeTruthy();
+    const claude = screen.getByTestId('policy-card-claude-code');
+    expect(within(claude).getByTestId('budget-note').textContent).toMatch(/using the token budget/);
+    expect(screen.getByTestId('ungoverned').textContent).toMatch(/pi/);
+    expect(screen.getByText(/not cut short/)).toBeTruthy();
   });
 });
 

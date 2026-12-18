@@ -71,5 +71,27 @@ at a chosen tier.
 - **Housekeeping.** Ledger rows older than the longest window, and events and thread records older
   than `retention_days`, are pruned hourly.
 
+## Review of 0.2.0 (PR #1)
+
+Fixed after Raaj's review; each has a test in `test/core/review-fixes.test.ts` or the plugin tests.
+
+1. Lifetime token usage was charged to the window on first sight (and after pruning). A baseline
+   is now taken at admission; the 0.2.0 ledger is cleared on upgrade.
+2. The budget was raw tokens. It now comes from the account's 5h and weekly usage when the
+   provider reports it, with a pace forecast; token budgets weight cached input.
+3. A failed resume was lost. It is now kept and retried until sent.
+4. A failed stop freed the slot after a timeout, letting one more thread run. The slot now stays
+   counted until the thread has stopped; the stop is asked again.
+5. Any agent could make itself P0 or change policies through the CLI. Refused from a thread now.
+6. Providers with no policy ran unlimited, silently, and a Qwen model under the Hermes agent
+   skipped the Qwen cap. Threads now count against every matching policy, and uncovered providers
+   are listed.
+7. Hand-set tiers expired with retention. They no longer do.
+8. A restarted counter lost usage, and usage after a model switch went to the old policy.
+9. The hard stop held P0 and did nothing about running work. Now only P0 starts at the hard stop
+   and running P2/P3 threads are stopped and resume later.
+10. Rate-limit holds took the first window's reset. They now use the blocked window's (the latest
+    of several).
+
 What the plugin assumes about Cloudroom's behaviour is listed in
 [ARCHITECTURE.md](ARCHITECTURE.md#whats-assumed-about-cloudroom).

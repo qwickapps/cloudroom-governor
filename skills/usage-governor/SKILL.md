@@ -31,8 +31,9 @@ room-cli usage-governor spawn --provider opencode --model <model> --priority 2 \
   --parent-self --title "Worker 1" --prompt "…"
 ```
 
-`priority` takes effect from the thread's next start. `spawn --priority 0` counts as P0 only
-when the operator has turned on `trust_metadata_p0`.
+`priority` takes effect from the thread's next start. From inside a thread you can only lower
+your own tier (a higher number). P0, other threads' tiers, policies and settings are for the user,
+from the Usage governor page or a terminal; those commands are refused from a thread.
 
 ## Good practice
 

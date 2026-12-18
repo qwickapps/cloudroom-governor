@@ -5,7 +5,8 @@ Keep each model's thread count, launch rate and token budget under control, and 
 - A cap on concurrent threads per model, with slots kept free for P0 (Director and emergency) work.
 - Four tiers: P0 director/emergency, P1 interactive, P2 subagents, P3 loops and automations.
 - Pacing between launches on the same model.
-- A rolling token budget per model. P3 pauses first, then P2, then all non-P0 work, and a hard stop pauses everything.
+- A budget per model from the provider account's own 5h and weekly usage where it is reported, otherwise a rolling token budget. P3 pauses first, then P2, then all non-P0 work; at the hard stop only P0 starts.
+- A pace forecast that holds P3, then P2, when a usage window would run out before it resets.
 - When a P0 thread finds every slot taken, the newest P2 or P3 thread is stopped and asked to carry on once a slot frees.
 - A hold on the whole model after a provider rate limit, until the provider's reset time.
 - A dashboard of slots, budgets, burn rate, running and held threads, and recent events.
@@ -13,7 +14,7 @@ Keep each model's thread count, launch rate and token budget under control, and 
 
 ## How it works
 
-The plugin answers Cloudroom's message dispatch checkpoint. A message that starts a turn either proceeds or waits, and a waiting message shows the reason on its queued card. The plugin asks Cloudroom to re-check held messages whenever a slot frees. Threads no policy matches run without limits. If the governor itself fails, the message proceeds.
+The plugin answers Cloudroom's message dispatch checkpoint, so it decides when a turn may start; it does not cut short a running turn except at a hard stop. A message that starts a turn either proceeds or waits, and a waiting message shows the reason on its queued card. The plugin asks Cloudroom to re-check held messages whenever a slot frees. Threads no policy matches run without limits. If the governor itself fails, the message proceeds.
 
 ## Settings
 

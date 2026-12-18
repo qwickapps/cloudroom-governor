@@ -55,6 +55,17 @@ export function Dashboard() {
           kept for P0
         </span>
       </div>
+      <p className="text-xs text-muted-foreground">
+        The governor decides when a turn may start. A turn that is already running is not cut short, except that at a hard stop running P2 and P3
+        threads are stopped and asked to carry on later.
+      </p>
+      {snap.ungoverned.length > 0 && (
+        <div className="rounded-lg border border-amber-500/50 p-3 text-xs text-foreground" data-testid="ungoverned">
+          <span className="font-semibold">Not governed:</span>{' '}
+          {snap.ungoverned.map((u) => `${u.provider}${u.models.length ? ` (${u.models.join(', ')})` : ''}`).join(' · ')}. No policy covers every model of
+          these providers, so their threads run without limits. Add a policy in Settings to govern them.
+        </div>
+      )}
       <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
         {snap.policies.map((p) => (
           <PolicyCard key={p.policy.id} s={p} />
@@ -148,13 +159,38 @@ function PolicyCard({ s }: { s: PolicyStats }) {
           </span>
         ))}
       </div>
-      <Row label="Window use" value={`${fmtTokens(s.windowTokens)} / ${fmtTokens(p.window_token_budget)} · ${pct(s.utilization)}`} />
+      {s.budgetSource === 'account' ? (
+        <Row label="Account usage (stricter window)" value={pct(s.utilization)} />
+      ) : (
+        <Row label="Token budget use" value={`${fmtTokens(s.windowTokens)} / ${fmtTokens(p.window_token_budget)} · ${pct(s.utilization)}`} />
+      )}
       <div className="relative h-2.5 rounded-full bg-muted">
         <div className={`h-full rounded-full ${barClass}`} style={{ width: `${(u * 100).toFixed(2)}%` }} />
         {marks.map(([x, label]) => (
           <div key={label} title={`${label} at ${pct(x)}`} className="absolute -top-1 h-4 w-px bg-muted-foreground" style={{ left: `${(x * 100).toFixed(2)}%` }} />
         ))}
       </div>
+      {s.quota && s.quota.windows.length > 0 && (
+        <div className="mt-2 flex flex-col gap-1" data-testid="quota-windows">
+          {s.quota.windows.map((qw) => (
+            <div key={qw.label} className="flex justify-between gap-2 text-xs text-muted-foreground" data-window={qw.label}>
+              <span>
+                {qw.label}: {pct(qw.used)}
+                {qw.resetsAt !== null ? ` · resets ${clock(qw.resetsAt)}` : ''}
+              </span>
+              <span className={qw.limitAt !== null && qw.resetsAt !== null && qw.limitAt < qw.resetsAt ? 'text-amber-600' : ''}>
+                {qw.ratePerHour !== null ? `${pct(qw.ratePerHour)}/h` : 'pace not known yet'}
+                {qw.limitAt !== null ? ` · limit at ${clock(qw.limitAt)}` : ''}
+              </span>
+            </div>
+          ))}
+        </div>
+      )}
+      {s.budgetNote && (
+        <div className="mt-1 text-xs text-amber-600" data-testid="budget-note">
+          {s.budgetNote}
+        </div>
+      )}
       <svg viewBox="0 0 100 32" preserveAspectRatio="none" className="mt-2 block h-8 w-full" aria-label="Token use across the window">
         {s.usageSeries.map((b, i) => (
           <rect key={i} x={i * w + 0.4} width={Math.max(0, w - 0.8)} y={32 - (30 * b.tokens) / max} height={(30 * b.tokens) / max} className="fill-blue-500/70">
@@ -163,8 +199,8 @@ function PolicyCard({ s }: { s: PolicyStats }) {
         ))}
       </svg>
       <Row
-        label="Burn rate (15 min)"
-        value={`${fmtTokens(s.burnRatePerHour)}/h${s.projectedHardStopMs !== null ? ` · hard stop in ~${ago(s.projectedHardStopMs)}` : ''}`}
+        label={s.budgetSource === 'account' ? 'Governed tokens (15 min)' : 'Burn rate (15 min)'}
+        value={`${fmtTokens(s.burnRatePerHour)}/h${s.projectedHardStopMs !== null ? ` · ${s.budgetSource === 'account' ? 'limit' : 'hard stop'} in ~${ago(s.projectedHardStopMs)}` : ''}`}
       />
       <Row label="Last 24h" value={`${s.admitted24h} started · ${s.preempted24h} preempted · ${s.rateLimited24h} rate limited`} />
       <div className={`mt-2 text-xs ${s.holdReason ? 'text-amber-600' : 'text-emerald-600'}`} data-testid="hold-reason">

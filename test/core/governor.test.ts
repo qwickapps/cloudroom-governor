@@ -69,7 +69,7 @@ describe('GovernorCore.decide', () => {
   it('rate limits hold the policy until the provider resets, P0 included', async () => {
     const { core, clock } = setup();
     await core.decide(input('t1'));
-    core.rateLimited('t1', clock.t + 90_000);
+    core.rateLimited('t1', [{ status: 'blocked', resetsAtMs: clock.t + 90_000 }]);
     await core.threadEnded('t1', 'thread failed');
     clock.advance(5000);
     const d = await core.decide(input('boss', P0));
@@ -210,6 +210,7 @@ describe('GovernorCore.tick', () => {
 
   it('records token use as it grows', async () => {
     const { core, cloud } = setup();
+    cloud.tokens.set('t1', 0);
     await core.decide(input('t1'));
     cloud.tokens.set('t1', 1000);
     expect((await core.tick()).tokens).toBe(1000);
@@ -219,7 +220,7 @@ describe('GovernorCore.tick', () => {
     expect(s.windowTokens).toBe(1500);
   });
 
-  it('gives up on a preempted thread that will not stop and resumes it later', async () => {
+  it('keeps a preempted thread counted until it really stops, asks again, then resumes it', async () => {
     const { core, clock, cloud } = setup();
     cloud.failStop = true;
     for (const id of ['a', 'b', 'c']) {
@@ -229,7 +230,13 @@ describe('GovernorCore.tick', () => {
     await core.decide(input('p0-1', P0));
     await core.decide(input('p0-2', P0));
     expect(core.lease('c')?.status).toBe('preempting');
-    clock.advance(30_000);
+    clock.advance(31_000);
+    await core.tick(); // still active: slot stays counted, stop is asked again, no resume yet
+    expect(core.lease('c')?.status).toBe('preempting');
+    expect(cloud.stopped).toEqual(['c', 'c']);
+    expect(cloud.sent).toEqual([]);
+    expect((await core.decide(input('p0-2', P0))).action).toBe('wait');
+    cloud.status.set('c', 'idle');
     await core.tick();
     expect(core.lease('c')).toBeUndefined();
     expect(cloud.sent.map((m) => m.threadId)).toEqual(['c']);

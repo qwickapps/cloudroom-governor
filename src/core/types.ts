@@ -34,8 +34,13 @@ export interface ModelPolicy {
   p2_pause_pct: number;
   /** Utilization at which P3 is held. */
   p3_pause_pct: number;
-  /** Utilization at which every tier, P0 included, is held. */
+  /** Utilization at which every non-P0 tier is held, and running P2/P3 threads are stopped. */
   hard_stop_pct: number;
+  /**
+   * Provider whose account usage windows (5h, weekly, ...) set this policy's budget, read with
+   * `bb.sdk.system.usageLimits`. Null: the policy uses its own token budget.
+   */
+  quota_provider: string | null;
   enabled: number;
   updated_at: number;
 }
@@ -89,7 +94,11 @@ export type EventKind =
   | 'policy_updated'
   | 'policy_deleted'
   | 'settings_updated'
-  | 'priority_set';
+  | 'priority_set'
+  | 'stop_failed'
+  | 'resume_failed'
+  | 'hard_stop'
+  | 'quota_unavailable';
 
 export interface GovernorEvent {
   id: number;

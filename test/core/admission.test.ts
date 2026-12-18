@@ -40,14 +40,27 @@ describe('admit', () => {
     expect(reserve.p0).toBe(true);
   });
 
-  it('stops everything at the hard stop and during a provider hold', () => {
+  it('holds non-P0 work at the hard stop but not P0, and holds everything during a provider hold', () => {
     const hard = admit(policy(), { ...idle, utilization: 0.99 });
-    expect(hard.p0).toBe(false);
+    expect(hard.p0).toBe(true);
+    expect(hard.maxNonP0Priority).toBe(-1);
     expect(hard.holdReason).toContain('hard stop');
+    expect(admit(policy(), { ...idle, utilization: 0.99, active: 4 }).p0).toBe(false);
     const held = admit(policy(), { ...idle, providerHoldMs: 42_000 });
     expect(held.p0).toBe(false);
     expect(held.retryInMs).toBe(42_000);
     expect(held.holdReason).toContain('rate limited for 42 s');
+  });
+
+  it('holds tiers when the usage pace would use a window up before it resets', () => {
+    const a = admit(policy(), { ...idle, utilization: 0.3, paceMaxPriority: 2, paceReason: 'at this pace…' });
+    expect(allows(a, 3)).toBe(false);
+    expect(allows(a, 2)).toBe(true);
+    expect(a.holdReason).toBe('at this pace…');
+    const b = admit(policy(), { ...idle, utilization: 0.3, paceMaxPriority: 1, paceReason: 'x' });
+    expect(allows(b, 2)).toBe(false);
+    expect(allows(b, 1)).toBe(true);
+    expect(allows(b, 0)).toBe(true);
   });
 
   it('paces non-P0 launches and says when the next one may start', () => {

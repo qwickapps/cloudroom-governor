@@ -1,6 +1,7 @@
 import { admit } from './admission.js';
 import type { GovernorCore } from './governor.js';
-import { listPolicies } from './policies.js';
+import { governsProvider, listPolicies } from './policies.js';
+import type { QuotaView } from './quota.js';
 import { getSettings } from './settings.js';
 import type { GovernorEvent, ModelPolicy } from './types.js';
 
@@ -13,7 +14,13 @@ export interface PolicyStats {
   waitingByPriority: [number, number, number, number];
   oldestWaitingMs: number | null;
   windowTokens: number;
+  /** Budget use, 0..1: account usage (stricter window) when budgetSource is 'account', else window tokens / budget. */
   utilization: number;
+  budgetSource: 'account' | 'tokens';
+  /** Why the token budget is used although the policy names a quota provider, if it does. */
+  budgetNote: string | null;
+  /** The account usage windows, with pace forecast, for a policy with a quota provider. */
+  quota: QuotaView | null;
   /** Tokens per hour over the last 15 minutes. */
   burnRatePerHour: number;
   /** At the current burn rate, ms until the hard stop. Null when idle or already there. */
@@ -46,20 +53,25 @@ export interface StatusSnapshot {
   running: ThreadRow[];
   waiting: ThreadRow[];
   recentEvents: GovernorEvent[];
+  /** Providers (offered by the host, or seen in the last 24 h) that no policy covers for every model. */
+  ungoverned: { provider: string; models: string[] }[];
   totals: { running: number; waiting: number; admitted24h: number; preempted24h: number; rateLimited24h: number };
 }
 
 const DAY = 86_400_000;
 
-export function snapshot(gov: GovernorCore, opts: { eventsLimit?: number } = {}): StatusSnapshot {
+export function snapshot(gov: GovernorCore, opts: { eventsLimit?: number; hostProviders?: string[] } = {}): StatusSnapshot {
   const { db } = gov;
   const now = gov.clock.now();
-  const stale = now - getSettings(db).waiter_stale_ms;
+  const settings = getSettings(db);
+  const stale = now - settings.waiter_stale_ms;
   const policies: PolicyStats[] = [];
 
   for (const policy of listPolicies(db)) {
     const activeByPriority: [number, number, number, number] = [0, 0, 0, 0];
-    for (const r of db.prepare(`SELECT priority, COUNT(*) AS n FROM leases WHERE policy_id = ? GROUP BY priority`).all(policy.id) as { priority: number; n: number }[])
+    for (const r of db
+      .prepare(`SELECT l.priority, COUNT(*) AS n FROM leases l JOIN lease_policies lp ON lp.thread_id = l.thread_id WHERE lp.policy_id = ? GROUP BY l.priority`)
+      .all(policy.id) as { priority: number; n: number }[])
       activeByPriority[r.priority as 0] = r.n;
     const waitingByPriority: [number, number, number, number] = [0, 0, 0, 0];
     let oldest: number | null = null;
@@ -69,8 +81,11 @@ export function snapshot(gov: GovernorCore, opts: { eventsLimit?: number } = {})
       waitingByPriority[r.priority as 0] = r.n;
       oldest = oldest === null ? r.oldest : Math.min(oldest, r.oldest);
     }
-    const preempting = (db.prepare(`SELECT COUNT(*) AS n FROM leases WHERE policy_id = ? AND status = 'preempting'`).get(policy.id) as { n: number }).n;
-    const load = gov.load(policy, now);
+    const preempting = (
+      db.prepare(`SELECT COUNT(*) AS n FROM leases l JOIN lease_policies lp ON lp.thread_id = l.thread_id WHERE lp.policy_id = ? AND l.status = 'preempting'`).get(policy.id) as { n: number }
+    ).n;
+    const load = gov.load(policy, now, settings);
+    const budget = gov.budget(policy, now, settings);
     const windowTokens = gov.windowTokens(policy, now);
     const recent = (db.prepare(`SELECT COALESCE(SUM(tokens_used),0) AS t FROM usage_ledger WHERE policy_id = ? AND recorded_at >= ?`).get(policy.id, now - 15 * 60_000) as { t: number }).t;
     const burnRatePerHour = recent * 4;
@@ -98,9 +113,20 @@ export function snapshot(gov: GovernorCore, opts: { eventsLimit?: number } = {})
       waitingByPriority,
       oldestWaitingMs: oldest === null ? null : now - oldest,
       windowTokens,
-      utilization: windowTokens / policy.window_token_budget,
+      utilization: budget.utilization,
+      budgetSource: budget.source,
+      budgetNote: budget.fallbackReason,
+      quota: budget.quota,
       burnRatePerHour,
-      projectedHardStopMs: burnRatePerHour > 0 && remaining > 0 ? Math.round((remaining / burnRatePerHour) * 3_600_000) : null,
+      projectedHardStopMs:
+        budget.source === 'account'
+          ? (() => {
+              const t = (budget.quota?.windows ?? []).map((w) => w.limitAt).filter((x): x is number => x !== null);
+              return t.length ? Math.max(0, Math.min(...t) - now) : null;
+            })()
+          : burnRatePerHour > 0 && remaining > 0
+            ? Math.round((remaining / burnRatePerHour) * 3_600_000)
+            : null,
       providerHoldMs: load.providerHoldMs,
       holdReason: policy.enabled ? adm.holdReason : 'policy disabled',
       admitted24h: count('admitted'),
@@ -113,16 +139,16 @@ export function snapshot(gov: GovernorCore, opts: { eventsLimit?: number } = {})
   const running = db
     .prepare(
       `SELECT l.thread_id, l.policy_id, l.priority, l.role, c.title, c.project_id, l.acquired_at AS since, l.status, NULL AS reason,
-              COALESCE(t.tokens_seen, 0) AS tokens
-       FROM leases l LEFT JOIN thread_class c ON c.thread_id = l.thread_id LEFT JOIN thread_tokens t ON t.thread_id = l.thread_id
+              (SELECT COALESCE(SUM(u.tokens_used), 0) FROM usage_ledger u WHERE u.thread_id = l.thread_id AND u.policy_id = l.policy_id) AS tokens
+       FROM leases l LEFT JOIN thread_class c ON c.thread_id = l.thread_id
        ORDER BY l.priority, l.acquired_at`,
     )
     .all() as ThreadRow[];
   const waiting = db
     .prepare(
       `SELECT w.thread_id, w.policy_id, w.priority, w.role, c.title, c.project_id, w.first_seen_at AS since, 'waiting' AS status, w.reason,
-              COALESCE(t.tokens_seen, 0) AS tokens
-       FROM waiters w LEFT JOIN thread_class c ON c.thread_id = w.thread_id LEFT JOIN thread_tokens t ON t.thread_id = w.thread_id
+              (SELECT COALESCE(SUM(u.tokens_used), 0) FROM usage_ledger u WHERE u.thread_id = w.thread_id AND u.policy_id = w.policy_id) AS tokens
+       FROM waiters w LEFT JOIN thread_class c ON c.thread_id = w.thread_id
        WHERE w.last_asked_at >= ?
        ORDER BY w.priority, w.first_seen_at LIMIT 500`,
     )
@@ -130,12 +156,26 @@ export function snapshot(gov: GovernorCore, opts: { eventsLimit?: number } = {})
   const recentEvents = db.prepare(`SELECT * FROM governor_events ORDER BY id DESC LIMIT ?`).all(opts.eventsLimit ?? 50) as GovernorEvent[];
   const sum = (f: (p: PolicyStats) => number) => policies.reduce((a, p) => a + f(p), 0);
 
+  const enabled = listPolicies(db, { enabledOnly: true });
+  const seen = db
+    .prepare(`SELECT DISTINCT provider, model FROM thread_class WHERE policy_id IS NULL AND provider IS NOT NULL AND first_seen_at >= ?`)
+    .all(now - DAY) as { provider: string; model: string | null }[];
+  const byProvider = new Map<string, Set<string>>();
+  for (const p of opts.hostProviders ?? []) if (!governsProvider(enabled, p)) byProvider.set(p, new Set());
+  for (const r of seen) {
+    const set = byProvider.get(r.provider) ?? new Set<string>();
+    if (r.model) set.add(r.model);
+    byProvider.set(r.provider, set);
+  }
+  const ungoverned = [...byProvider.entries()].sort(([a], [b]) => (a < b ? -1 : 1)).map(([provider, models]) => ({ provider, models: [...models].sort() }));
+
   return {
     generatedAt: now,
     policies,
     running,
     waiting,
     recentEvents,
+    ungoverned,
     totals: {
       running: running.length,
       waiting: waiting.length,

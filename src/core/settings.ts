@@ -10,7 +10,10 @@ export interface GovernorSettings {
   preemption_enabled: boolean;
   /** Lowest tier P0 may stop: 2 = P2 and P3, 3 = P3 only. */
   preemptible_min_priority: number;
-  /** Free a preempted thread's slot after this long even if it hasn't stopped. */
+  /**
+   * How long to wait for a preempted thread to stop before asking it to stop again. Its slot stays
+   * counted until it has actually stopped, so a stop that fails never lets an extra thread run.
+   */
   preempt_timeout_ms: number;
   /** Send a preempted thread a message to carry on; it then waits for a slot like any P2/P3 work. */
   resume_after_preemption: boolean;
@@ -34,6 +37,16 @@ export interface GovernorSettings {
   waiter_stale_ms: number;
   /** Days of history (ledger beyond the longest window, events) to keep. */
   retention_days: number;
+  /** How often to read account usage windows for policies with a quota provider. */
+  quota_poll_ms: number;
+  /** Account usage older than this counts as unavailable; the policy then falls back to its token budget. */
+  quota_stale_ms: number;
+  /** How far back to look when working out the usage pace for the forecast. */
+  pace_lookback_ms: number;
+  /** Weight of cached (cache-read) input tokens in the token budget: 0 excludes them, 1 counts them fully. */
+  cache_read_weight: number;
+  /** At a policy's hard stop, stop its running P2/P3 threads (they are asked to carry on later). */
+  stop_at_hard_stop: boolean;
 }
 
 export const DEFAULT_SETTINGS: GovernorSettings = {
@@ -54,12 +67,18 @@ export const DEFAULT_SETTINGS: GovernorSettings = {
   rate_limit_hold_ms: 60_000,
   waiter_stale_ms: 10 * 60_000,
   retention_days: 14,
+  quota_poll_ms: 60_000,
+  quota_stale_ms: 15 * 60_000,
+  pace_lookback_ms: 30 * 60_000,
+  cache_read_weight: 0.1,
+  stop_at_hard_stop: true,
 };
 
 type Validator = (v: unknown) => string | null;
 
 const isInt = (min: number, max = Number.MAX_SAFE_INTEGER): Validator => (v) =>
   typeof v === 'number' && Number.isInteger(v) && v >= min && v <= max ? null : `must be a whole number from ${min} to ${max}`;
+const isFrac: Validator = (v) => (typeof v === 'number' && v >= 0 && v <= 1 ? null : 'must be a number from 0 to 1');
 const isBool: Validator = (v) => (typeof v === 'boolean' ? null : 'must be true or false');
 const isText = (max: number): Validator => (v) => (typeof v === 'string' && v.trim() !== '' && v.length <= max ? null : `must be text of 1 to ${max} characters`);
 const isIdList: Validator = (v) =>
@@ -82,6 +101,11 @@ const VALIDATORS: Record<keyof GovernorSettings, Validator> = {
   rate_limit_hold_ms: isInt(0),
   waiter_stale_ms: isInt(10_000),
   retention_days: isInt(1, 3650),
+  quota_poll_ms: isInt(10_000, 3_600_000),
+  quota_stale_ms: isInt(60_000),
+  pace_lookback_ms: isInt(5 * 60_000, 24 * 3_600_000),
+  cache_read_weight: isFrac,
+  stop_at_hard_stop: isBool,
 };
 
 export const SETTING_KEYS = Object.keys(VALIDATORS) as (keyof GovernorSettings)[];

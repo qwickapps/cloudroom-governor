@@ -11,6 +11,13 @@ export interface ModelLoad {
   msSinceLastLaunch: number;
   /** ms left on a provider rate-limit hold; 0 when none. */
   providerHoldMs: number;
+  /**
+   * Least important tier the usage pace allows (3 = no limit from pace). At the current rate a
+   * usage window would reach its limit before it resets: P3 is held; well before: P2 too.
+   */
+  paceMaxPriority?: Priority;
+  /** Words for the pace hold, e.g. "at this pace the 5h window is used up at 14:20, before it resets at 16:00". */
+  paceReason?: string | null;
 }
 
 export interface Admission {
@@ -27,7 +34,9 @@ export interface Admission {
 /**
  * The admission rule for one policy. Pure, so the scheduler, the dashboard and tests share it.
  *
- *  - Hard stop or provider rate-limit hold: nothing starts, P0 included.
+ *  - Provider rate-limit hold: nothing starts, P0 included (the provider would refuse it).
+ *  - Hard stop: no non-P0 work starts. P0 is never held by a budget, only by slots and
+ *    rate-limit holds, because the budget reserve exists for it.
  *  - P0: any free slot.
  *  - Non-P0: a free *shared* slot (max - reserved, counted against non-P0 threads only),
  *    the shared budget (below 1 - reserved_budget_pct), the pacing interval, and the tier's
@@ -37,11 +46,11 @@ export function admit(policy: ModelPolicy, load: ModelLoad): Admission {
   if (load.providerHoldMs > 0) {
     return { p0: false, maxNonP0Priority: -1, holdReason: `provider is rate limited for ${secs(load.providerHoldMs)}`, retryInMs: load.providerHoldMs };
   }
-  if (load.utilization >= policy.hard_stop_pct) {
-    return { p0: false, maxNonP0Priority: -1, holdReason: `budget at the hard stop (${pct(load.utilization)} used)`, retryInMs: null };
-  }
   const free = policy.max_concurrent - load.active;
   const p0 = free > 0;
+  if (load.utilization >= policy.hard_stop_pct) {
+    return { p0, maxNonP0Priority: -1, holdReason: `budget at the hard stop (${pct(load.utilization)} used); only P0 starts`, retryInMs: null };
+  }
 
   let byBudget: Priority = 3;
   let budgetReason: string | null = null;
@@ -70,6 +79,11 @@ export function admit(policy: ModelPolicy, load: ModelLoad): Admission {
   if (load.msSinceLastLaunch < policy.min_launch_interval_ms) {
     const left = policy.min_launch_interval_ms - load.msSinceLastLaunch;
     return { p0, maxNonP0Priority: -1, holdReason: `pacing launches; next start in ${secs(left)}`, retryInMs: left };
+  }
+  const pace = load.paceMaxPriority ?? 3;
+  if (pace < byBudget) {
+    if (pace === 0) return { p0, maxNonP0Priority: -1, holdReason: load.paceReason ?? 'usage pace too high', retryInMs: null };
+    return { p0, maxNonP0Priority: pace, holdReason: load.paceReason ?? 'usage pace too high', retryInMs: null };
   }
   return { p0, maxNonP0Priority: byBudget, holdReason: budgetReason, retryInMs: null };
 }

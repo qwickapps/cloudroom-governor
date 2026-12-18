@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.2.1 (unreleased)
+
+Fixes from the review of PR #1.
+
+- Token budgets charge only usage after a thread is first admitted (a baseline is taken at
+  admission); earlier, lifetime usage was charged at once. The ledger written by 0.2.0 is cleared
+  on upgrade. Cached input counts at `cache_read_weight` (default 0.1). A counter that restarts
+  counts from zero again; after a model switch usage goes to the new policy.
+- Budgets come from the provider account's 5h and weekly usage (`quota_provider`, read with
+  `bb.sdk.system.usageLimits`), so usage outside governed threads counts. The stricter window
+  wins. A pace forecast holds P3, then P2, when a window would be used up before it resets.
+  Unreadable or stale account usage falls back to the token budget, shown on the dashboard.
+- A preempted thread keeps its slot until it has actually stopped; the stop is asked again,
+  never timed out into an extra running thread. A resume that fails to send is retried.
+- At the hard stop only P0 starts, and running P2/P3 threads are stopped and resume later.
+- A thread counts against every matching policy; providers no policy covers are listed.
+- Rate-limit holds use the blocked window's reset (the latest, if several).
+- Hand-set tiers no longer expire.
+- P0, policy and setting changes are refused from inside a thread.
+
 ## 0.2.0 (unreleased)
 
 Rebuilt as a native Cloudroom plugin (`room-plugin-usage-governor`), installed from the Plugins page.

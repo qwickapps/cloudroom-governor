@@ -100,6 +100,36 @@ export const MIGRATIONS: string[] = [
   `CREATE INDEX IF NOT EXISTS idx_ledger_window ON usage_ledger(policy_id, recorded_at)`,
   `CREATE INDEX IF NOT EXISTS idx_events_at ON governor_events(at)`,
   `CREATE INDEX IF NOT EXISTS idx_events_kind_at ON governor_events(kind, at)`,
+  // 0.2.1 — review fixes.
+  // A thread can count against several policies at once (e.g. a provider cap and a model cap).
+  `CREATE TABLE IF NOT EXISTS lease_policies (
+    thread_id TEXT NOT NULL,
+    policy_id TEXT NOT NULL,
+    PRIMARY KEY (thread_id, policy_id)
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_lease_policies_policy ON lease_policies(policy_id)`,
+  `INSERT OR IGNORE INTO lease_policies (thread_id, policy_id) SELECT thread_id, policy_id FROM leases`,
+  // Budget from the provider account's own usage windows (5h, weekly, ...), when the provider reports them.
+  `ALTER TABLE policies ADD COLUMN quota_provider TEXT`,
+  `CREATE TABLE IF NOT EXISTS quota_samples (
+    provider TEXT NOT NULL,
+    label TEXT NOT NULL,
+    at INTEGER NOT NULL,
+    used_pct REAL NOT NULL,
+    resets_at INTEGER,
+    PRIMARY KEY (provider, label, at)
+  )`,
+  `CREATE TABLE IF NOT EXISTS quota_state (
+    provider TEXT PRIMARY KEY,
+    status TEXT NOT NULL,
+    observed_at INTEGER NOT NULL,
+    error TEXT
+  )`,
+  // Token counters: -1 means "no baseline yet"; the first read sets it and records nothing.
+  // Earlier versions charged a thread's whole lifetime usage on first sight, so drop that ledger.
+  `DELETE FROM usage_ledger`,
+  `UPDATE thread_tokens SET tokens_seen = -1`,
+  `UPDATE policies SET quota_provider = provider WHERE id IN ('claude-code', 'codex') AND provider IN ('claude-code', 'codex')`,
 ];
 
 /** Default policies, from the spec's Section 4, mapped to Cloudroom provider ids. Seeded once. */
@@ -115,6 +145,7 @@ export const SEED_POLICIES = [
     window_token_budget: 2_000_000,
     reserved_budget_pct: 0.25,
     min_launch_interval_ms: 2000,
+    quota_provider: null,
   },
   {
     id: 'claude-code',
@@ -127,6 +158,7 @@ export const SEED_POLICIES = [
     window_token_budget: 1_500_000,
     reserved_budget_pct: 0.2,
     min_launch_interval_ms: 5000,
+    quota_provider: 'claude-code',
   },
   {
     id: 'codex',
@@ -139,6 +171,7 @@ export const SEED_POLICIES = [
     window_token_budget: 2_500_000,
     reserved_budget_pct: 0.2,
     min_launch_interval_ms: 4000,
+    quota_provider: 'codex',
   },
   {
     id: 'hermes',
@@ -151,6 +184,7 @@ export const SEED_POLICIES = [
     window_token_budget: 5_000_000,
     reserved_budget_pct: 0.15,
     min_launch_interval_ms: 1500,
+    quota_provider: null,
   },
 ] as const;
 
@@ -173,9 +207,9 @@ export function seedPolicies(db: DB, now: number): void {
   const insert = db.prepare(`
     INSERT OR IGNORE INTO policies
       (id, display_name, provider, model_pattern, max_concurrent, reserved_slots, window_seconds,
-       window_token_budget, reserved_budget_pct, min_launch_interval_ms, updated_at)
+       window_token_budget, reserved_budget_pct, min_launch_interval_ms, quota_provider, updated_at)
     VALUES (@id, @display_name, @provider, @model_pattern, @max_concurrent, @reserved_slots, @window_seconds,
-            @window_token_budget, @reserved_budget_pct, @min_launch_interval_ms, @now)
+            @window_token_budget, @reserved_budget_pct, @min_launch_interval_ms, @quota_provider, @now)
   `);
   db.transaction(() => {
     for (const p of SEED_POLICIES) insert.run({ ...p, now });

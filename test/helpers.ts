@@ -1,5 +1,6 @@
 import Database from 'better-sqlite3';
-import { GovernorCore, type CloudroomPort, type DispatchInput } from '../src/core/governor.js';
+import { GovernorCore, type CloudroomPort, type DispatchInput, type TokenCounters } from '../src/core/governor.js';
+import type { QuotaReading } from '../src/core/quota.js';
 import { runMigrations, seedPolicies, type DB } from '../src/core/schema.js';
 import type { ModelPolicy } from '../src/core/types.js';
 
@@ -17,7 +18,12 @@ export class FakeClock {
 /** A stand-in for Cloudroom: records what the governor asked it to do. */
 export class FakeCloudroom implements CloudroomPort {
   status = new Map<string, string | null>();
+  /** Cumulative total tokens per thread. */
   tokens = new Map<string, number>();
+  /** Cached input included in the total, per thread. */
+  cached = new Map<string, number>();
+  quota = new Map<string, QuotaReading>();
+  quotaReads: string[] = [];
   stopped: string[] = [];
   sent: { threadId: string; text: string }[] = [];
   rechecks = 0;
@@ -34,8 +40,13 @@ export class FakeCloudroom implements CloudroomPort {
   async threadStatus(threadId: string): Promise<string | null> {
     return this.status.has(threadId) ? (this.status.get(threadId) ?? null) : 'active';
   }
-  async totalTokens(threadId: string): Promise<number | null> {
-    return this.tokens.get(threadId) ?? null;
+  async tokenCounters(threadId: string): Promise<TokenCounters | null> {
+    const total = this.tokens.get(threadId);
+    return total === undefined ? null : { total, cached: this.cached.get(threadId) ?? 0 };
+  }
+  async usageLimits(providerId: string): Promise<QuotaReading> {
+    this.quotaReads.push(providerId);
+    return this.quota.get(providerId) ?? { status: 'unavailable', error: 'not signed in' };
   }
   async recheck(): Promise<void> {
     this.rechecks++;
@@ -88,6 +99,7 @@ export function policy(over: Partial<ModelPolicy> = {}): ModelPolicy {
     p2_pause_pct: 0.7,
     p3_pause_pct: 0.55,
     hard_stop_pct: 0.98,
+    quota_provider: null,
     enabled: 1,
     updated_at: T0,
     ...over,

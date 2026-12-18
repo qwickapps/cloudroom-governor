@@ -12,10 +12,12 @@ type Status = 'active' | 'idle' | 'error';
  */
 async function load() {
   const clock = new FakeClock();
-  const threads = new Map<string, { status: Status; tokens: number | null; metadata: Record<string, unknown> }>();
+  const threads = new Map<string, { status: Status; tokens: number | null; cached: number; metadata: Record<string, unknown> }>();
   const sent: { threadId: string; text: string }[] = [];
+  const usage: Record<string, unknown> = {};
+  const hostProviders: string[] = ['claude-code', 'codex', 'opencode', 'pi'];
   const thread = (id: string) => {
-    if (!threads.has(id)) threads.set(id, { status: 'active', tokens: null, metadata: {} });
+    if (!threads.has(id)) threads.set(id, { status: 'active', tokens: null, cached: 0, metadata: {} });
     return threads.get(id)!;
   };
   const host = createFakePluginHost({
@@ -35,12 +37,19 @@ async function load() {
         getPluginMetadata: ({ threadId }) => thread(threadId).metadata,
         events: {
           list: ({ threadId }) => {
-            const n = thread(threadId).tokens;
-            return n === null ? [] : [{ data: { tokenUsage: { total: { totalTokens: n } } } }];
+            const t = thread(threadId);
+            return t.tokens === null ? [] : [{ data: { tokenUsage: { total: { totalTokens: t.tokens, cachedInputTokens: t.cached, cacheReadInputTokens: t.cached } } } }];
           },
         },
         spawn: (args) => ({ id: `spawned-${(args as { title?: string }).title ?? 'x'}` }),
       },
+      system: {
+        usageLimits: (args?: { providerId?: string }) => {
+          const providerId = args?.providerId;
+          return providerId && usage[providerId] ? { [providerId]: usage[providerId] } : {};
+        },
+        providerStates: () => ({ providers: hostProviders.map((providerId) => ({ providerId, status: 'ready' })) }),
+      } as never,
     },
   });
   await createPlugin({ clock })(host.bb);
@@ -61,7 +70,7 @@ async function load() {
     await host.harness.emitThreadEvent('thread.idle', { thread: makeThreadResponse({ id, status: 'idle' }) } as never);
   };
   const status = async () => (await host.harness.callRpc('status')) as StatusSnapshot;
-  return { host, harness: host.harness, clock, threads, thread, sent, dispatch, idle, status };
+  return { host, harness: host.harness, clock, threads, thread, sent, dispatch, idle, status, usage, hostProviders };
 }
 
 let disposers: (() => Promise<void>)[] = [];
@@ -163,12 +172,17 @@ describe('checkpoint details', () => {
       makeTurnFailedEvent({
         threadId: 't1',
         errorInfo: { category: 'rate-limit' } as never,
-        rateLimits: { windows: [{ resetsAtMs: clock.t + 60_000 }] } as never,
+        rateLimits: {
+          windows: [
+            { status: 'allowed', resetsAtMs: clock.t + 86_400_000, label: 'weekly', providerKey: null },
+            { status: 'blocked', resetsAtMs: clock.t + 600_000, label: '5h', providerKey: null },
+          ],
+        } as never,
       }),
     );
     clock.advance(5000);
     const d = await dispatch('boss', { origin: 'director' });
-    expect(d).toMatchObject({ action: 'wait', reason: expect.stringContaining('rate limited'), sendAt: clock.t + 55_000 });
+    expect(d).toMatchObject({ action: 'wait', reason: expect.stringContaining('rate limited'), sendAt: clock.t + 595_000 });
   });
 
   it('releases the slot when a thread is archived', async () => {
@@ -182,8 +196,9 @@ describe('checkpoint details', () => {
 describe('control loop', () => {
   it('reads token use and frees slots of threads that went idle quietly', async () => {
     const { dispatch, harness, clock, thread, status } = await plugin();
+    thread('t1').tokens = 1_000_000; // used before: not charged
     await dispatch('t1');
-    thread('t1').tokens = 12_345;
+    thread('t1').tokens = 1_012_345;
     const svc = harness.runService('control-loop');
     await new Promise((r) => setTimeout(r, 20));
     svc.controller.abort();
@@ -264,5 +279,67 @@ describe('room-cli usage-governor', () => {
     const call = harness.sdk.callsTo('threads.spawn')[0]![0] as { pluginMetadata: Record<string, unknown>; providerId: string };
     expect(call.providerId).toBe('opencode');
     expect(call.pluginMetadata).toMatchObject({ priority: 2, tag: 'e2e' });
+  });
+});
+
+describe('review fixes through the plugin', () => {
+  it('takes the budget from the account usage windows and shows them, and lists ungoverned providers', async () => {
+    const { harness, usage, status, dispatch, clock } = await plugin();
+    usage['claude-code'] = {
+      status: 'ok',
+      accountEmail: null,
+      planLabel: 'Max',
+      windows: [
+        { label: '5h', usedPercent: 30, resetsAt: new Date(clock.t + 3_600_000).toISOString() },
+        { label: 'weekly', usedPercent: 85, resetsAt: new Date(clock.t + 3 * 86_400_000).toISOString() },
+      ],
+    };
+    const svc = harness.runService('control-loop');
+    await new Promise((r) => setTimeout(r, 20));
+    svc.controller.abort();
+    await svc.done;
+    const s = await status();
+    const card = s.policies.find((p) => p.policy.id === 'claude-code')!;
+    expect(card.budgetSource).toBe('account');
+    expect(card.utilization).toBeCloseTo(0.85);
+    expect(card.quota?.windows.map((w) => w.label)).toEqual(['5h', 'weekly']);
+    expect(s.policies.find((p) => p.policy.id === 'codex')!.budgetNote).toMatch(/account usage unavailable/);
+    expect(s.ungoverned.map((u) => u.provider)).toEqual(['opencode', 'pi']);
+    expect((await dispatch('w', { provider: 'claude-code', model: 'opus' })).action).toBe('wait');
+    expect((await dispatch('boss', { provider: 'claude-code', model: 'opus', origin: 'director' })).action).toBe('proceed');
+  });
+
+  it('weights cached input from the token usage report', async () => {
+    const { dispatch, thread, idle, status } = await plugin();
+    thread('t').tokens = 0;
+    await dispatch('t');
+    thread('t').tokens = 10_000;
+    thread('t').cached = 9000;
+    await idle('t');
+    expect((await status()).policies.find((p) => p.policy.id === 'local-qwen')!.windowTokens).toBe(1900);
+  });
+
+  it('refuses P0, policy and setting changes from inside a thread', async () => {
+    const { harness } = await plugin();
+    const inThread = { threadId: 'agent-1', projectId: 'proj' };
+    for (const argv of [
+      ['priority', 'self', '0'],
+      ['policy', 'set', 'local-qwen', '--max-concurrent', '9'],
+      ['policy', 'delete', 'hermes'],
+      ['settings', 'set', 'trust_metadata_p0', 'true'],
+      ['priority', 'other-thread', '3'],
+      ['spawn', '--provider', 'opencode', '--priority', '0', '--prompt', 'x'],
+    ]) {
+      const r = await harness.runCli(argv, inThread);
+      expect(r.exitCode, argv.join(' ')).not.toBe(0);
+      expect(r.stderr ?? '', argv.join(' ')).toMatch(/not allowed from inside a thread/);
+    }
+    // Lowering its own tier is fine; raising it back is not.
+    expect((await harness.runCli(['priority', 'self', '3'], inThread)).exitCode).toBe(0);
+    expect((await harness.runCli(['priority', 'self', '2'], inThread)).exitCode).not.toBe(0);
+    // From a terminal (no thread), the operator can.
+    expect((await harness.runCli(['priority', 'agent-1', '0'])).exitCode).toBe(0);
+    expect((await harness.runCli(['policy', 'set', 'local-qwen', '--max-concurrent', '6'])).exitCode).toBe(0);
+    expect((await harness.runCli(['settings', 'set', 'cache_read_weight', '0'])).exitCode).toBe(0);
   });
 });

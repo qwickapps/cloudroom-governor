@@ -29,6 +29,7 @@ const DEFAULTS: Omit<ModelPolicy, 'id' | 'updated_at'> = {
   p2_pause_pct: 0.7,
   p3_pause_pct: 0.55,
   hard_stop_pct: 0.98,
+  quota_provider: null,
   enabled: 1,
 };
 
@@ -50,22 +51,36 @@ export function globMatch(pattern: string, value: string): boolean {
   return re.test(value);
 }
 
+function matchScore(p: ModelPolicy, providerId: string, model: string | null): number {
+  if (!p.enabled) return -1;
+  if (!globMatch(p.provider, providerId)) return -1;
+  const modelScore = p.model_pattern === '*' ? 0 : model === null ? -1 : globMatch(p.model_pattern, model) ? (p.model_pattern.includes('*') ? 1 : 2) : -1;
+  if (modelScore < 0) return -1;
+  return (p.provider === '*' ? 0 : 10) + modelScore;
+}
+
 /**
- * The enabled policy that governs a dispatch, or undefined when none does.
- * The most specific match wins: an exact provider beats `*`, and an exact model
- * beats a pattern, which beats `*`. Ties go to the policy id, alphabetically.
+ * Every enabled policy that governs a dispatch, most specific first. A thread counts against
+ * all of them at once: a Qwen model run by the Hermes agent counts against both the Hermes
+ * provider cap and the Qwen model cap. Specificity: an exact provider beats `*`, an exact
+ * model beats a pattern, which beats `*`. Ties go to the policy id, alphabetically.
  */
+export function matchPolicies(policies: ModelPolicy[], providerId: string, model: string | null): ModelPolicy[] {
+  return policies
+    .map((p) => ({ p, score: matchScore(p, providerId, model) }))
+    .filter((x) => x.score >= 0)
+    .sort((a, b) => b.score - a.score || (a.p.id < b.p.id ? -1 : 1))
+    .map((x) => x.p);
+}
+
+/** The most specific governing policy (the one a thread is shown under), or undefined. */
 export function matchPolicy(policies: ModelPolicy[], providerId: string, model: string | null): ModelPolicy | undefined {
-  let best: { p: ModelPolicy; score: number } | undefined;
-  for (const p of policies) {
-    if (!p.enabled) continue;
-    if (!globMatch(p.provider, providerId)) continue;
-    const modelScore = p.model_pattern === '*' ? 0 : model === null ? -1 : globMatch(p.model_pattern, model) ? (p.model_pattern.includes('*') ? 1 : 2) : -1;
-    if (modelScore < 0) continue;
-    const score = (p.provider === '*' ? 0 : 10) + modelScore;
-    if (!best || score > best.score || (score === best.score && p.id < best.p.id)) best = { p, score };
-  }
-  return best?.p;
+  return matchPolicies(policies, providerId, model)[0];
+}
+
+/** Whether some enabled policy governs every model of a provider. */
+export function governsProvider(policies: ModelPolicy[], providerId: string): boolean {
+  return policies.some((p) => p.enabled && p.model_pattern === '*' && globMatch(p.provider, providerId));
 }
 
 /** Returns a list of problems; empty when the policy is valid. */
@@ -95,6 +110,8 @@ export function validatePolicy(p: Omit<ModelPolicy, 'updated_at'>): string[] {
   pct('p3_pause_pct');
   pct('hard_stop_pct');
   if (p.enabled !== 0 && p.enabled !== 1) errs.push('enabled must be 0 or 1');
+  if (p.quota_provider !== null && p.quota_provider !== undefined && (typeof p.quota_provider !== 'string' || /\s/.test(p.quota_provider)))
+    errs.push('quota_provider must be a provider id, or empty for the token budget');
   if (errs.length === 0) {
     if (p.reserved_slots > p.max_concurrent) errs.push('reserved_slots cannot exceed max_concurrent');
     if (p.p3_pause_pct > p.p2_pause_pct) errs.push('p3_pause_pct must be at most p2_pause_pct (P3 pauses first)');
@@ -116,6 +133,8 @@ export function coercePolicyInput(input: Record<string, unknown>): PolicyInput {
       else if (k === 'enabled' && typeof v === 'string' && /^(true|false|on|off|yes|no)$/i.test(v))
         out[k] = /^(true|on|yes)$/i.test(v) ? 1 : 0;
       else out[k] = typeof v === 'string' && v.trim() !== '' ? Number(v) : v;
+    } else if (k === 'quota_provider') {
+      out[k] = v === null || (typeof v === 'string' && v.trim() === '') ? null : String(v).trim();
     } else {
       out[k] = v;
     }
@@ -139,17 +158,18 @@ export function upsertPolicy(db: DB, input: PolicyInput, now: number): ModelPoli
     INSERT INTO policies
       (id, display_name, provider, model_pattern, max_concurrent, reserved_slots, window_seconds,
        window_token_budget, reserved_budget_pct, min_launch_interval_ms, p2_pause_pct, p3_pause_pct,
-       hard_stop_pct, enabled, updated_at)
+       hard_stop_pct, quota_provider, enabled, updated_at)
     VALUES (@id, @display_name, @provider, @model_pattern, @max_concurrent, @reserved_slots, @window_seconds,
        @window_token_budget, @reserved_budget_pct, @min_launch_interval_ms, @p2_pause_pct, @p3_pause_pct,
-       @hard_stop_pct, @enabled, @updated_at)
+       @hard_stop_pct, @quota_provider, @enabled, @updated_at)
     ON CONFLICT(id) DO UPDATE SET
       display_name = excluded.display_name, provider = excluded.provider, model_pattern = excluded.model_pattern,
       max_concurrent = excluded.max_concurrent, reserved_slots = excluded.reserved_slots,
       window_seconds = excluded.window_seconds, window_token_budget = excluded.window_token_budget,
       reserved_budget_pct = excluded.reserved_budget_pct, min_launch_interval_ms = excluded.min_launch_interval_ms,
       p2_pause_pct = excluded.p2_pause_pct, p3_pause_pct = excluded.p3_pause_pct,
-      hard_stop_pct = excluded.hard_stop_pct, enabled = excluded.enabled, updated_at = excluded.updated_at
+      hard_stop_pct = excluded.hard_stop_pct, quota_provider = excluded.quota_provider, enabled = excluded.enabled,
+      updated_at = excluded.updated_at
   `).run({
     id: merged.id,
     display_name: merged.display_name,
@@ -164,6 +184,7 @@ export function upsertPolicy(db: DB, input: PolicyInput, now: number): ModelPoli
     p2_pause_pct: merged.p2_pause_pct,
     p3_pause_pct: merged.p3_pause_pct,
     hard_stop_pct: merged.hard_stop_pct,
+    quota_provider: merged.quota_provider ?? null,
     enabled: merged.enabled,
     updated_at: now,
   });
@@ -173,7 +194,7 @@ export function upsertPolicy(db: DB, input: PolicyInput, now: number): ModelPoli
 /** Delete a policy. Refuses while threads hold or wait for its slots. */
 export function deletePolicy(db: DB, id: string): void {
   const busy = db
-    .prepare(`SELECT (SELECT COUNT(*) FROM leases WHERE policy_id = ?) + (SELECT COUNT(*) FROM waiters WHERE policy_id = ?) AS n`)
+    .prepare(`SELECT (SELECT COUNT(*) FROM lease_policies WHERE policy_id = ?) + (SELECT COUNT(*) FROM waiters WHERE policy_id = ?) AS n`)
     .get(id, id) as { n: number };
   if (busy.n > 0) throw new PolicyError(`${id} has ${busy.n} running or waiting threads; disable it instead`);
   db.transaction(() => {

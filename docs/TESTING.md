@@ -15,13 +15,19 @@ port (`test/helpers.ts`):
 - `governor.test.ts`: `decide`, fairness between held threads, rate limits, budget reserve, the
   control loop (quiet idles, vanished threads, token deltas, a preempted thread that won't stop,
   stale holds), lifecycle events, and the **spec 7.6 scenario**.
+- `review-fixes.test.ts`: the repros from the PR #1 review, each asserting the fix: token
+  baselines, cache weighting, counter restarts, model switches, failed stops and resumes,
+  multi-policy counting, ungoverned providers, hand-set tiers, hard stop, rate-limit resets,
+  account usage windows and pace, stale/unreadable usage, and the upgrade migration.
 
 ## Plugin (`test/plugin`)
 
 Loads `server.ts` into the SDK's fake plugin host (`@cloudroom-dev/plugin-sdk/testing`) with the
 real `bb.sdk` adapter, and drives it the way Cloudroom would: dispatch hook contexts, thread
 events, the background service, rpc calls and `room-cli` commands. Includes the spec 7.6 scenario
-end to end through the checkpoint, a reload keeping state, and fail-open behaviour.
+end to end through the checkpoint, a reload keeping state, fail-open behaviour, account usage read
+through `bb.sdk.system.usageLimits`, cached-token weighting, and refusing P0/policy/setting changes
+from inside a thread.
 
 ## Pages (`test/app`)
 

@@ -9,6 +9,7 @@ import {
 } from '@cloudroom-dev/plugin-sdk';
 import { z } from 'zod';
 import { GovernorCore, msg, systemClock, type Clock, type CloudroomPort, type DispatchInput } from './src/core/governor.js';
+import { readingFromUsageLimits } from './src/core/quota.js';
 import {
   coercePolicyInput,
   deletePolicy,
@@ -41,6 +42,7 @@ const policySchema = z.object({
   p2_pause_pct: z.number(),
   p3_pause_pct: z.number(),
   hard_stop_pct: z.number(),
+  quota_provider: z.string().nullable(),
   enabled: z.number(),
   updated_at: z.number(),
 });
@@ -64,6 +66,11 @@ const settingsSchema = z.object({
   rate_limit_hold_ms: z.number(),
   waiter_stale_ms: z.number(),
   retention_days: z.number(),
+  quota_poll_ms: z.number(),
+  quota_stale_ms: z.number(),
+  pace_lookback_ms: z.number(),
+  cache_read_weight: z.number(),
+  stop_at_hard_stop: z.boolean(),
 });
 
 const resultSchema = z.object({ ok: z.boolean(), error: z.string().nullable() });
@@ -102,11 +109,20 @@ export function sdkPort(bb: RoomPluginApi): CloudroomPort {
         throw err;
       }
     },
-    async totalTokens(threadId) {
+    async tokenCounters(threadId) {
       const rows = await bb.sdk.threads.events.list({ threadId, types: ['thread/tokenUsage/updated'], order: 'desc', limit: '1' });
-      const data = (rows[0] as { data?: { tokenUsage?: { total?: { totalTokens?: unknown } } } } | undefined)?.data;
-      const n = data?.tokenUsage?.total?.totalTokens;
-      return typeof n === 'number' && Number.isFinite(n) ? n : null;
+      const data = (rows[0] as { data?: { tokenUsage?: { total?: Record<string, unknown> } } } | undefined)?.data;
+      const t = data?.tokenUsage?.total;
+      const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : null);
+      const total = num(t?.totalTokens);
+      if (total === null) return null;
+      // Providers report cache reads as cachedInputTokens and/or cacheReadInputTokens; take the larger, never both.
+      const cached = Math.max(num(t?.cachedInputTokens) ?? 0, num(t?.cacheReadInputTokens) ?? 0);
+      return { total, cached };
+    },
+    async usageLimits(providerId) {
+      const all = (await bb.sdk.system.usageLimits({ providerId })) as Record<string, unknown>;
+      return readingFromUsageLimits(all[providerId]);
     },
     async recheck() {
       await bb.experimental_hooks.recheck('message.dispatch');
@@ -154,6 +170,20 @@ export function createPlugin(options: PluginOptions = {}) {
     };
 
     // The checkpoint every message passes through. Fail open: a governor bug must never stall the fleet.
+    // Providers the host offers, for the "not governed" list. Cached; refreshed every 10 minutes.
+    let providersCache: { at: number; ids: string[] } | null = null;
+    const hostProviders = async (): Promise<string[]> => {
+      if (providersCache && clock.now() - providersCache.at < 600_000) return providersCache.ids;
+      try {
+        const r = (await bb.sdk.system.providerStates()) as { providers?: { providerId: string; status: string }[] };
+        const ids = (r.providers ?? []).filter((p) => p.status === 'ready').map((p) => p.providerId);
+        providersCache = { at: clock.now(), ids };
+        return ids;
+      } catch {
+        return providersCache?.ids ?? [];
+      }
+    };
+
     bb.experimental_hooks.on('message.dispatch', async (ctx): Promise<MessageDispatchHookDecision> => {
       try {
         let metadata: Record<string, unknown> | null = null;
@@ -195,8 +225,8 @@ export function createPlugin(options: PluginOptions = {}) {
     });
     bb.events.on('turn.failed', (event) => {
       if (event.errorInfo?.category !== 'rate-limit') return;
-      const resetsAt = event.rateLimits?.windows.map((w) => w.resetsAtMs).find((t): t is number => typeof t === 'number') ?? null;
-      core.rateLimited(event.threadId, resetsAt);
+      const windows = (event.rateLimits?.windows ?? []).map((w) => ({ status: (w.status as string | undefined) ?? null, resetsAtMs: w.resetsAtMs ?? null }));
+      core.rateLimited(event.threadId, windows);
       changed();
     });
 
@@ -215,7 +245,7 @@ export function createPlugin(options: PluginOptions = {}) {
     });
 
     bb.rpc.register(rpcContract, {
-      status: () => snapshot(core),
+      status: async () => snapshot(core, { hostProviders: await hostProviders() }),
       'policies.list': () => ({ policies: listPolicies(db) }),
       'policies.upsert': async (input) => {
         try {
@@ -265,7 +295,7 @@ export function createPlugin(options: PluginOptions = {}) {
       },
     });
 
-    bb.cli.register(buildCli(bb, core, clock));
+    bb.cli.register(buildCli(bb, core, clock, hostProviders));
   };
 }
 
@@ -286,6 +316,7 @@ const POLICY_FLAGS = {
   'p2-pause-pct': 'p2_pause_pct',
   'p3-pause-pct': 'p3_pause_pct',
   'hard-stop-pct': 'hard_stop_pct',
+  'quota-provider': 'quota_provider',
   enabled: 'enabled',
 } as const;
 
@@ -301,7 +332,22 @@ function json(v: unknown) {
   return { exitCode: 0, stdout: `${JSON.stringify(v, null, 2)}\n` };
 }
 
-export function buildCli(bb: RoomPluginApi, core: GovernorCore, clock: Clock) {
+/**
+ * Changes that widen what a thread may do (P0, policies, settings) are refused from inside a thread,
+ * so an agent cannot raise its own priority or loosen the limits. Cloudroom tells the plugin which
+ * thread a command runs in; a call from a terminal or the app carries none. This is a guard against
+ * agents doing it by accident or on a prompt, not a security boundary: an agent that can run any
+ * shell command as the user can also call room-cli without its thread id.
+ */
+function operatorOnly(ctx: { threadId?: string }, what: string): void {
+  if (ctx.threadId) {
+    throw new PluginCliError(`${what} is not allowed from inside a thread; ask the user to do it from the Usage governor page or a terminal`, {
+      code: 'operator_only',
+    });
+  }
+}
+
+export function buildCli(bb: RoomPluginApi, core: GovernorCore, clock: Clock, hostProviders: () => Promise<string[]> = async () => []) {
   const db = core.db;
   return defineCli({
     name: 'usage-governor',
@@ -312,8 +358,8 @@ export function buildCli(bb: RoomPluginApi, core: GovernorCore, clock: Clock) {
       status: cliCommand({
         summary: 'Slots, waiting threads and budget use per model',
         options: { json: { type: 'boolean', description: 'Print JSON' } },
-        run({ options }) {
-          const s = snapshot(core, { eventsLimit: 20 });
+        async run({ options }) {
+          const s = snapshot(core, { eventsLimit: 20, hostProviders: await hostProviders() });
           if (options.json) return json(s);
           const lines = [`running ${s.totals.running} · waiting ${s.totals.waiting} · last 24h: ${s.totals.admitted24h} started, ${s.totals.preempted24h} preempted, ${s.totals.rateLimited24h} rate limited`, ''];
           for (const p of s.policies) {
@@ -322,10 +368,17 @@ export function buildCli(bb: RoomPluginApi, core: GovernorCore, clock: Clock) {
               `${pol.id} (${pol.provider} / ${pol.model_pattern})${pol.enabled ? '' : ' disabled'}`,
               `  slots    ${p.active}/${pol.max_concurrent}  [P0 ${p.activeByPriority[0]} P1 ${p.activeByPriority[1]} P2 ${p.activeByPriority[2]} P3 ${p.activeByPriority[3]}]  ${pol.reserved_slots} kept for P0`,
               `  waiting  P0 ${p.waitingByPriority[0]}  P1 ${p.waitingByPriority[1]}  P2 ${p.waitingByPriority[2]}  P3 ${p.waitingByPriority[3]}`,
-              `  budget   ${fmtTokens(p.windowTokens)}/${fmtTokens(pol.window_token_budget)} (${(p.utilization * 100).toFixed(1)}%) per ${pol.window_seconds}s`,
+              p.budgetSource === 'account'
+                ? `  budget   account usage ${(p.utilization * 100).toFixed(1)}% (${(p.quota?.windows ?? []).map((w) => `${w.label} ${(w.used * 100).toFixed(0)}%`).join(', ')})`
+                : `  budget   ${fmtTokens(p.windowTokens)}/${fmtTokens(pol.window_token_budget)} tokens (${(p.utilization * 100).toFixed(1)}%) per ${pol.window_seconds}s${p.budgetNote ? ` · ${p.budgetNote}` : ''}`,
               `  state    ${p.holdReason ?? 'admitting'}`,
             );
           }
+          if (s.ungoverned.length) {
+            lines.push('', 'not governed (no policy covers every model):');
+            for (const u of s.ungoverned) lines.push(`  ${u.provider}${u.models.length ? ` · seen: ${u.models.join(', ')}` : ''}`);
+          }
+          lines.push('', 'The governor holds turn starts; a turn already running is not cut short except at a hard stop (P2/P3).');
           return { exitCode: 0, stdout: `${lines.join('\n')}\n` };
         },
       }),
@@ -347,7 +400,8 @@ export function buildCli(bb: RoomPluginApi, core: GovernorCore, clock: Clock) {
         summary: 'Create or update a policy',
         positionals: [{ name: 'id', description: 'Policy id, e.g. local-qwen', required: true }] as const,
         options: policyOptions,
-        run({ positionals, options }) {
+        run({ positionals, options }, ctx) {
+          operatorOnly(ctx, 'Changing a policy');
           const input: Record<string, unknown> = { id: positionals.id };
           for (const [flag, field] of Object.entries(POLICY_FLAGS)) {
             const v = (options as Record<string, string | undefined>)[flag];
@@ -376,7 +430,8 @@ export function buildCli(bb: RoomPluginApi, core: GovernorCore, clock: Clock) {
       'policy delete': cliCommand({
         summary: 'Delete a policy (refused while threads use it)',
         positionals: [{ name: 'id', description: 'Policy id', required: true }] as const,
-        run({ positionals }) {
+        run({ positionals }, ctx) {
+          operatorOnly(ctx, 'Deleting a policy');
           try {
             deletePolicy(db, positionals.id);
           } catch (err) {
@@ -401,7 +456,8 @@ export function buildCli(bb: RoomPluginApi, core: GovernorCore, clock: Clock) {
           { name: 'key', description: 'Setting name', required: true },
           { name: 'value', description: 'New value; lists are comma separated', required: true },
         ] as const,
-        run({ positionals }) {
+        run({ positionals }, ctx) {
+          operatorOnly(ctx, 'Changing a setting');
           try {
             const s = updateSettings(db, { [positionals.key]: parseSettingValue(positionals.key, positionals.value) });
             core.event('settings_updated', { detail: `${positionals.key}=${positionals.value}` });
@@ -424,6 +480,12 @@ export function buildCli(bb: RoomPluginApi, core: GovernorCore, clock: Clock) {
           if (!threadId) throw new PluginCliError('"self" only works from inside a thread', { code: 'no_thread' });
           const p = Number(positionals.priority);
           if (![0, 1, 2, 3].includes(p)) throw new PluginCliError('priority must be 0, 1, 2 or 3', { code: 'invalid_priority' });
+          if (ctx.threadId) {
+            // From inside a thread: only the thread itself, and only to a less important tier.
+            if (threadId !== ctx.threadId) operatorOnly(ctx, "Changing another thread's tier");
+            const current = core.threadPriority(threadId);
+            if (p === 0 || (current !== null && p < current)) operatorOnly(ctx, `Raising a thread to P${p}`);
+          }
           core.setThreadPriority(threadId, p as Priority, options.role as Role | undefined);
           await core.recheck();
           return { exitCode: 0, stdout: `${threadId} is now ${PRIORITY_LABELS[p as Priority]}\n` };
@@ -447,6 +509,7 @@ export function buildCli(bb: RoomPluginApi, core: GovernorCore, clock: Clock) {
         async run({ options }, ctx) {
           const projectId = options.project ?? ctx.projectId;
           if (!projectId) throw new PluginCliError('--project is required outside a thread', { code: 'no_project' });
+          if (options.priority === 0) operatorOnly(ctx, 'Starting a P0 thread');
           const metadata: Record<string, string | number> = { priority: options.priority };
           if (options.role) metadata.role = options.role;
           if (options.tag) metadata.tag = options.tag;

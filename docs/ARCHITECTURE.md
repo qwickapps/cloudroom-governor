@@ -15,9 +15,12 @@
                     └──► bb.experimental_hooks.recheck('message.dispatch')  (held messages are asked again)
 
      background service "control-loop" (every tick_interval_ms): GovernorCore.tick
+       - reads account usage windows (bb.sdk.system.usageLimits) every quota_poll_ms
        - frees slots of threads that ended without an event (after missing_grace_ms)
        - reads token usage (thread/tokenUsage/updated events) into the rolling ledger
-       - gives up on a preempted thread that didn't stop within preempt_timeout_ms
+       - frees a preempted thread's slot only once it has stopped; asks again after preempt_timeout_ms
+       - retries resume messages that failed to send
+       - at a policy's hard stop, stops its running P2/P3 threads (they resume later)
        - drops held entries Cloudroom stopped asking about; rechecks while anything waits
 
      Pages (app.tsx): navPanel "governor" (Dashboard | Settings) + a settings section
@@ -35,32 +38,74 @@
 | `src/core/classify.ts` | Picks a thread's tier. |
 | `src/core/governor.ts` | `GovernorCore`: decide, preempt, release, resume, rate-limit holds, tick. Talks to Cloudroom only through `CloudroomPort`. |
 | `src/core/policies.ts`, `settings.ts` | Validation and storage. |
-| `src/core/stats.ts` | The dashboard snapshot. |
+| `src/core/quota.ts` | Account usage windows: storage, staleness, pace forecast. |
+| `src/core/stats.ts` | The dashboard snapshot, including providers no policy covers. |
 | `src/core/schema.ts` | Append-only migrations and seed policies. |
 | `src/ui/*` | Dashboard and settings pages. |
 
 ## Decisions in `decide`
 
 1. A message joining a running turn proceeds.
-2. Match a policy (most specific provider/model wins). No policy: proceed.
+2. Match policies: every enabled policy whose provider and model match. The thread counts against
+   all of them; the most specific is the one it is shown under. No policy: proceed.
 3. Tier: from `thread_class` if seen before, else `classify`. A composer message counts as at least P1.
 4. The thread already holds a running slot: proceed.
-5. Run the admission rule. If this tier may start, and no better held thread (lower tier number,
-   or same tier held longer) could start instead, take a slot and proceed.
-6. A P0 with no free slot, below the hard stop and with no provider hold: if a stop is already in
-   flight for it, wait; otherwise stop the newest running P2/P3 thread (`preemptible_min_priority`)
-   and wait until it stops. Its slot stays counted (status `preempting`) until it does, so the P0
-   gets it and nothing else can jump in.
-7. Otherwise wait, with the reason and, for timed holds (pacing, provider hold), a `sendAt`.
+5. Run the admission rule for each matched policy. If every one lets this tier start, and no
+   better held thread (lower tier number, or same tier held longer) could start instead, take a
+   slot in each, record the thread's token counter as its baseline, and proceed.
+6. A P0 short only of slots (no rate-limit hold): in each full policy, if a stop is already in
+   flight for it, wait; otherwise stop the newest running P2/P3 thread there and wait. The stopped
+   thread keeps its slot (status `preempting`) until it has actually stopped, so the count never
+   goes over `max_concurrent`; if it hasn't stopped after `preempt_timeout_ms` it is asked again.
+7. Otherwise wait, with the first blocking policy's reason and, when every block is a timer
+   (pacing, rate-limit hold), a `sendAt`.
 
 A held message is not lost: Cloudroom keeps it queued and asks again on `recheck` or at `sendAt`.
 
+## Budget
+
+- **Account usage** (policies with `quota_provider`): the provider account's usage windows from
+  `bb.sdk.system.usageLimits({ providerId })`, read every `quota_poll_ms`. Utilization is the
+  highest window's used percent, so the stricter of 5h and weekly wins. Usage from outside
+  governed threads counts, because it is the account's own figure.
+- **Pace**: each window's rate over `pace_lookback_ms` (at least 5 minutes of samples within the
+  same window). If the window would reach 100% before its reset, P3 is held; if in under half the
+  time left, P2 too.
+- **Stale or unreadable**: a failed read keeps the last good reading until it is `quota_stale_ms`
+  old. After that, or before any good reading, the policy uses its token budget, and the
+  dashboard and `status` say so and why.
+- **Token budget**: growth of the thread's cumulative counter since its baseline, charged to
+  every policy it counts against. Cached input counts at `cache_read_weight`. A counter that
+  restarts lower counts from zero again.
+- **Thresholds** apply to whichever utilization is in use: P3 at `p3_pause_pct`, P2 at
+  `p2_pause_pct`, all non-P0 at `1 - reserved_budget_pct`, and at `hard_stop_pct` only P0 starts
+  and running P2/P3 threads are stopped (with `stop_at_hard_stop`).
+
+## Scope: a start gate
+
+The governor decides when a turn may start. It does not cut short a running turn, apart from
+stopping P2/P3 threads at a hard stop or for a P0. A P0 is never held by a budget, only by slots
+and provider rate-limit holds. Cloudroom's checkpoint can only let a message proceed, wait or be
+rejected, so the governor cannot move a P0 to another model when its own is full; it waits, and
+the reason shows on its card and the dashboard.
+
+## Who can change what
+
+Policies, settings, P0 and other threads' tiers can be changed from the Usage governor page, or
+with `room-cli usage-governor` from a terminal. From inside a thread these commands are refused,
+and a thread may only lower its own tier. Cloudroom tells the plugin which thread a command runs
+in; on a single-user install the app, a terminal and an agent share the same sign-in, so an agent
+that runs room-cli without its thread id would not be caught. It is a guard against agents doing
+it by accident or on a prompt, not a security boundary.
+
 ## Data (plugin SQLite via `bb.storage`)
 
-`policies`, `model_state` (last launch, provider hold), `thread_class` (tier per thread),
-`leases` (slots held), `waiters` (held messages), `resume_pending`, `thread_tokens` (last seen
-counter per thread), `usage_ledger` (token deltas, rolling window), `governor_events`,
-`governor_settings`. Events and the ledger are pruned after `retention_days`.
+`policies`, `model_state` (last launch, provider hold), `thread_class` (tier per thread; a
+hand-set tier is never pruned), `leases` (slots held) and `lease_policies` (every policy a lease
+counts against), `waiters` (held messages), `resume_pending`, `thread_tokens` (counter baseline
+per thread), `usage_ledger` (token deltas per policy), `quota_samples` and `quota_state` (account
+usage readings), `governor_events`, `governor_settings`. Events and the ledger are pruned after
+`retention_days`.
 
 ## What's assumed about Cloudroom
 
@@ -74,8 +119,13 @@ fake host in `@cloudroom-dev/plugin-sdk/testing`), not against a running install
 - `thread.idle` fires when a turn ends, including after `threads.stop`.
 - A thread's plugin metadata set at `threads.spawn` is readable when its first message is
   dispatched. If it isn't, the thread falls back to the default tier rules.
-- `thread/tokenUsage/updated` events carry `tokenUsage.total.totalTokens` cumulatively.
-- `turn.failed` carries `errorInfo.category === 'rate-limit'` and `rateLimits.windows[].resetsAtMs`.
+- `thread/tokenUsage/updated` events carry cumulative `tokenUsage.total.totalTokens`, and the
+  cached part of it as `cachedInputTokens` and/or `cacheReadInputTokens` (the larger is used, so
+  the same tokens are never subtracted twice).
+- `bb.sdk.system.usageLimits({ providerId })` returns that provider's account windows with
+  `usedPercent` and `resetsAt` for the account this host uses (Claude Code and Codex report them).
+- `turn.failed` carries `errorInfo.category === 'rate-limit'` and `rateLimits.windows[]` with
+  `status` and `resetsAtMs`.
 - Director threads have `originPluginId: 'director'` and Automations threads `'automations'`.
 
 The live check (`scripts/validate-live.mjs`) exercises all of these on a real install.
