@@ -1,16 +1,21 @@
 # Changelog
 
-## 0.1.0 (unreleased)
+## 0.2.0 (unreleased)
 
-First version, built from the usage-governor spec (docs/SPEC.md).
+Rebuilt as a native Cloudroom plugin (`room-plugin-usage-governor`), installed from the Plugins page.
 
-- Scheduler with per-model concurrency caps, reserved P0 slots, launch pacing, rolling-window
-  budget tiers (P3 at 55%, P2 at 70%, shared pool ceiling, hard stop at 98%) and P0 preemption
-  of P2/P3.
-- Reconciler that releases finished threads and records token deltas from `room-cli thread list`.
-- Daemon with a non-overlapping control loop, crash recovery, and hourly pruning.
-- `cloudroom-governor` CLI: enqueue, status, cancel, policy, settings, usage, tick, doctor, init.
-- Web UI on 127.0.0.1: live dashboard and settings view, plus a JSON API.
-- Agent skill (`skills/usage-governor/SKILL.md`), launchd and systemd templates.
-- Unit, end-to-end and live-validation tests; CI on Node 22/24 and macOS.
-- Fixes to the spec's sample code: see docs/DEVIATIONS.md.
+- Governs every thread start through Cloudroom's `message.dispatch` checkpoint: per-model
+  concurrency caps with slots kept for P0, launch pacing, rolling-window budget tiers, P0
+  preemption of P2/P3 with automatic resume, and provider rate-limit holds.
+- Tiers from where a thread came from (Director P0, Automations P3, subagents P2, others P1),
+  thread metadata, or set by hand.
+- Usage governor page inside Cloudroom: dashboard (slots, budgets, burn rate, running and held
+  threads, events) and settings (policies and global options).
+- `room-cli usage-governor status|policy|settings|priority|spawn|cleanup`.
+- Agent skill and plugin overview.
+- Core, plugin (SDK fake host) and page tests, including the spec 7.6 scenario; a live check
+  script for a real install.
+
+## 0.1.0
+
+Standalone daemon, CLI and local web UI driving `room-cli`. Replaced by 0.2.0.

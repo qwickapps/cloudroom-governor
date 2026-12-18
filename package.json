@@ -1,48 +1,52 @@
 {
-  "name": "@qwickapps/cloudroom-governor",
-  "version": "0.1.0",
-  "description": "Usage governor for Cloudroom: per-model concurrency caps, launch pacing, priority quota reservation and P0 preemption, with a local settings view and stats dashboard.",
-  "license": "UNLICENSED",
+  "name": "room-plugin-usage-governor",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
-  "main": "dist/index.js",
-  "types": "dist/index.d.ts",
-  "bin": {
-    "cloudroom-governor": "dist/cli/main.js"
-  },
-  "files": [
-    "dist",
-    "skills",
-    "cloudroom-plugin.json",
-    "README.md",
-    "docs",
-    "deploy",
-    "scripts/validate-live.mjs",
-    "scripts/validate-live.sh"
-  ],
+  "description": "Per-model concurrency caps, launch pacing, rolling token budgets and P0 preemption for Cloudroom threads.",
+  "license": "UNLICENSED",
   "engines": {
-    "node": ">=22.12"
+    "room": ">=0.0",
+    "roomPluginSdk": ">=0.6.0 <1"
   },
+  "room": {
+    "name": "Usage governor",
+    "description": "Caps threads per model, paces launches, keeps a reserve for Director and emergency work, and shows usage on a dashboard.",
+    "branding": {
+      "icon": "ChartColumn"
+    },
+    "server": "./server.ts",
+    "app": "./app.tsx",
+    "skills": [
+      "skills"
+    ]
+  },
+  "keywords": [
+    "room-plugin"
+  ],
   "scripts": {
-    "build": "tsc -p tsconfig.build.json && node scripts/copy-assets.mjs",
+    "test": "vitest run",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "lint": "eslint .",
-    "test": "vitest run test/unit",
-    "test:e2e": "npm run build && vitest run test/e2e",
-    "test:all": "npm run build && vitest run",
-    "validate:live": "bash scripts/validate-live.sh",
-    "prepare": "npm run build"
+    "lint": "eslint ."
   },
   "dependencies": {
-    "better-sqlite3": "^12.0.0"
+    "zod": "^4.6.7"
   },
   "devDependencies": {
+    "@cloudroom-dev/plugin-sdk": "^0.6.59",
     "@eslint/js": "^9.39.5",
-    "@types/better-sqlite3": "^9.6.0",
-    "@types/jsdom": "^30.0.0",
+    "@testing-library/react": "^16.3.3",
+    "@types/better-sqlite3": "^7.6.13",
     "@types/node": "^22.20.8",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "better-sqlite3": "^12.11.1",
+    "cron-parser": "^5.10.7",
     "eslint": "^9.39.5",
+    "hono": "^4.13.27",
     "jsdom": "^26.1.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
     "typescript": "^5.9.3",
     "typescript-eslint": "^8.76.0",
     "vitest": "^5.1.2"

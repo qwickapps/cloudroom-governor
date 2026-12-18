@@ -1,0 +1,503 @@
+import {
+  PluginCliError,
+  cliCommand,
+  defineCli,
+  defineRpcContract,
+  type MessageDispatchHookContext,
+  type MessageDispatchHookDecision,
+  type RoomPluginApi,
+} from '@cloudroom-dev/plugin-sdk';
+import { z } from 'zod';
+import { GovernorCore, msg, systemClock, type Clock, type CloudroomPort, type DispatchInput } from './src/core/governor.js';
+import {
+  coercePolicyInput,
+  deletePolicy,
+  getPolicy,
+  listPolicies,
+  PolicyError,
+  upsertPolicy,
+} from './src/core/policies.js';
+import { MIGRATIONS, seedPolicies } from './src/core/schema.js';
+import { DEFAULT_SETTINGS, getSettings, parseSettingValue, SETTING_KEYS, SettingsError, updateSettings } from './src/core/settings.js';
+import { snapshot } from './src/core/stats.js';
+import { PRIORITY_LABELS, ROLES, type Priority, type Role } from './src/core/types.js';
+
+/** Realtime channel the pages listen on; the payload is only a nudge to refetch. */
+export const CHANGED_CHANNEL = 'changed';
+
+// ------------------------------------------------------------------ RPC contract
+
+const policySchema = z.object({
+  id: z.string(),
+  display_name: z.string(),
+  provider: z.string(),
+  model_pattern: z.string(),
+  max_concurrent: z.number(),
+  reserved_slots: z.number(),
+  window_seconds: z.number(),
+  window_token_budget: z.number(),
+  reserved_budget_pct: z.number(),
+  min_launch_interval_ms: z.number(),
+  p2_pause_pct: z.number(),
+  p3_pause_pct: z.number(),
+  hard_stop_pct: z.number(),
+  enabled: z.number(),
+  updated_at: z.number(),
+});
+
+const policyPatchSchema = policySchema.partial().omit({ updated_at: true }).extend({ id: z.string().min(1).max(64) }).strict();
+
+const settingsSchema = z.object({
+  tick_interval_ms: z.number(),
+  missing_grace_ms: z.number(),
+  preemption_enabled: z.boolean(),
+  preemptible_min_priority: z.number(),
+  preempt_timeout_ms: z.number(),
+  resume_after_preemption: z.boolean(),
+  resume_message: z.string(),
+  p0_origin_plugins: z.array(z.string()),
+  p3_origin_plugins: z.array(z.string()),
+  subagent_priority: z.number(),
+  default_priority: z.number(),
+  composer_priority: z.number(),
+  trust_metadata_p0: z.boolean(),
+  rate_limit_hold_ms: z.number(),
+  waiter_stale_ms: z.number(),
+  retention_days: z.number(),
+});
+
+const resultSchema = z.object({ ok: z.boolean(), error: z.string().nullable() });
+
+export const rpcContract = defineRpcContract({
+  status: { input: z.null(), output: z.any() },
+  'policies.list': { input: z.null(), output: z.object({ policies: z.array(policySchema) }) },
+  'policies.upsert': { input: policyPatchSchema, output: resultSchema.extend({ policy: policySchema.nullable() }) },
+  'policies.delete': { input: z.object({ id: z.string() }).strict(), output: resultSchema },
+  'settings.get': { input: z.null(), output: z.object({ settings: settingsSchema, defaults: settingsSchema }) },
+  'settings.update': { input: settingsSchema.partial().strict(), output: resultSchema.extend({ settings: settingsSchema }) },
+  'threads.setPriority': {
+    input: z.object({ threadId: z.string().min(1), priority: z.number().int().min(0).max(3), role: z.enum(ROLES).optional() }).strict(),
+    output: resultSchema,
+  },
+  recheck: { input: z.null(), output: resultSchema },
+});
+
+// ------------------------------------------------------------------ Cloudroom port
+
+/** The governor's view of Cloudroom, through the plugin SDK. */
+export function sdkPort(bb: RoomPluginApi): CloudroomPort {
+  return {
+    async stopThread(threadId) {
+      await bb.sdk.threads.stop({ threadId });
+    },
+    async sendMessage(threadId, text) {
+      await bb.sdk.threads.send({ threadId, mode: 'auto', input: [{ type: 'text', text, mentions: [] }] } as Parameters<typeof bb.sdk.threads.send>[0]);
+    },
+    async threadStatus(threadId) {
+      try {
+        const t = await bb.sdk.threads.get({ threadId });
+        return t.archivedAt || t.deletedAt ? null : t.status;
+      } catch (err) {
+        if (/\b404\b|not.?found/i.test(msg(err))) return null;
+        throw err;
+      }
+    },
+    async totalTokens(threadId) {
+      const rows = await bb.sdk.threads.events.list({ threadId, types: ['thread/tokenUsage/updated'], order: 'desc', limit: '1' });
+      const data = (rows[0] as { data?: { tokenUsage?: { total?: { totalTokens?: unknown } } } } | undefined)?.data;
+      const n = data?.tokenUsage?.total?.totalTokens;
+      return typeof n === 'number' && Number.isFinite(n) ? n : null;
+    },
+    async recheck() {
+      await bb.experimental_hooks.recheck('message.dispatch');
+    },
+  };
+}
+
+/** Map Cloudroom's checkpoint context onto the governor's input. */
+export function toDispatchInput(ctx: MessageDispatchHookContext, metadata: Record<string, unknown> | null): DispatchInput {
+  return {
+    threadId: ctx.thread.id,
+    attempt: ctx.attempt === 'join-turn' ? 'join-turn' : 'start-turn',
+    providerId: ctx.requestedExecution.providerId,
+    model: ctx.requestedExecution.model,
+    fromComposer: ctx.fromComposer === true,
+    title: ctx.thread.title ?? null,
+    projectId: ctx.thread.projectId ?? null,
+    parentThreadId: ctx.thread.parentThreadId ?? ctx.parentThreadId ?? null,
+    originPluginId: ctx.thread.originPluginId ?? (typeof ctx.originPluginId === 'string' && ctx.originPluginId !== 'mixed' ? ctx.originPluginId : null),
+    metadata,
+  };
+}
+
+// ------------------------------------------------------------------ plugin factory
+
+export interface PluginOptions {
+  clock?: Clock;
+  port?: (bb: RoomPluginApi) => CloudroomPort;
+}
+
+export function createPlugin(options: PluginOptions = {}) {
+  return async function plugin(bb: RoomPluginApi): Promise<void> {
+    const clock = options.clock ?? systemClock;
+    const db = bb.storage.database();
+    bb.storage.migrate(db, MIGRATIONS);
+    seedPolicies(db, clock.now());
+    const port = (options.port ?? sdkPort)(bb);
+    const core = new GovernorCore(db, port, clock, (level, m) => bb.log[level](m));
+    const changed = () => {
+      try {
+        bb.realtime.publish(CHANGED_CHANNEL, null);
+      } catch {
+        // no clients connected
+      }
+    };
+
+    // The checkpoint every message passes through. Fail open: a governor bug must never stall the fleet.
+    bb.experimental_hooks.on('message.dispatch', async (ctx): Promise<MessageDispatchHookDecision> => {
+      try {
+        let metadata: Record<string, unknown> | null = null;
+        const known = db.prepare(`SELECT 1 FROM thread_class WHERE thread_id = ?`).get(ctx.thread.id);
+        if (!known && ctx.attempt !== 'join-turn') {
+          try {
+            metadata = (await bb.sdk.threads.getPluginMetadata({ threadId: ctx.thread.id })) as Record<string, unknown>;
+          } catch {
+            metadata = null;
+          }
+        }
+        const decision = await core.decide(toDispatchInput(ctx, metadata));
+        changed();
+        return decision;
+      } catch (err) {
+        bb.log.error(`dispatch decision failed, letting the message through: ${msg(err)}`);
+        return { action: 'proceed' };
+      }
+    });
+
+    const ended = (why: string, gone = false) => async ({ thread }: { thread: { id: string } }) => {
+      try {
+        await core.threadEnded(thread.id, why, { gone });
+        changed();
+      } catch (err) {
+        bb.log.warn(`releasing ${thread.id} failed: ${msg(err)}`);
+      }
+    };
+    bb.events.on('thread.idle', ended('thread idle'));
+    bb.events.on('thread.failed', ended('thread failed'));
+    bb.events.on('thread.archived', ended('thread archived', true));
+    bb.events.on('thread.deleted', ended('thread deleted', true));
+    bb.events.on('message.cancelled', ({ entry }) => {
+      const w = entry.waitingOn as { kind?: string; pluginId?: string } | null;
+      if (w?.kind === 'plugin' && w.pluginId === bb.pluginId) {
+        core.messageCancelled(entry.threadId);
+        changed();
+      }
+    });
+    bb.events.on('turn.failed', (event) => {
+      if (event.errorInfo?.category !== 'rate-limit') return;
+      const resetsAt = event.rateLimits?.windows.map((w) => w.resetsAtMs).find((t): t is number => typeof t === 'number') ?? null;
+      core.rateLimited(event.threadId, resetsAt);
+      changed();
+    });
+
+    bb.background.service('control-loop', {
+      async start(signal) {
+        while (!signal.aborted) {
+          try {
+            await core.tick();
+            changed();
+          } catch (err) {
+            bb.log.warn(`control loop pass failed: ${msg(err)}`);
+          }
+          await sleep(getSettings(db).tick_interval_ms, signal);
+        }
+      },
+    });
+
+    bb.rpc.register(rpcContract, {
+      status: () => snapshot(core),
+      'policies.list': () => ({ policies: listPolicies(db) }),
+      'policies.upsert': async (input) => {
+        try {
+          const policy = upsertPolicy(db, input, clock.now());
+          core.event('policy_updated', { policy_id: policy.id, detail: JSON.stringify(input).slice(0, 1000) });
+          await core.recheck();
+          changed();
+          return { ok: true, error: null, policy };
+        } catch (err) {
+          if (err instanceof PolicyError) return { ok: false, error: err.message, policy: null };
+          throw err;
+        }
+      },
+      'policies.delete': ({ id }) => {
+        try {
+          deletePolicy(db, id);
+          core.event('policy_deleted', { policy_id: id });
+          changed();
+          return { ok: true, error: null };
+        } catch (err) {
+          if (err instanceof PolicyError) return { ok: false, error: err.message };
+          throw err;
+        }
+      },
+      'settings.get': () => ({ settings: getSettings(db), defaults: DEFAULT_SETTINGS }),
+      'settings.update': async (patch) => {
+        try {
+          const settings = updateSettings(db, patch);
+          core.event('settings_updated', { detail: JSON.stringify(patch).slice(0, 1000) });
+          await core.recheck();
+          changed();
+          return { ok: true, error: null, settings };
+        } catch (err) {
+          if (err instanceof SettingsError) return { ok: false, error: err.message, settings: getSettings(db) };
+          throw err;
+        }
+      },
+      'threads.setPriority': async ({ threadId, priority, role }) => {
+        core.setThreadPriority(threadId, priority as Priority, role as Role | undefined);
+        await core.recheck();
+        changed();
+        return { ok: true, error: null };
+      },
+      recheck: async () => {
+        await core.recheck();
+        return { ok: true, error: null };
+      },
+    });
+
+    bb.cli.register(buildCli(bb, core, clock));
+  };
+}
+
+export default createPlugin();
+
+// ------------------------------------------------------------------ CLI
+
+const POLICY_FLAGS = {
+  'display-name': 'display_name',
+  provider: 'provider',
+  model: 'model_pattern',
+  'max-concurrent': 'max_concurrent',
+  'reserved-slots': 'reserved_slots',
+  'window-seconds': 'window_seconds',
+  'window-token-budget': 'window_token_budget',
+  'reserved-budget-pct': 'reserved_budget_pct',
+  'min-launch-interval-ms': 'min_launch_interval_ms',
+  'p2-pause-pct': 'p2_pause_pct',
+  'p3-pause-pct': 'p3_pause_pct',
+  'hard-stop-pct': 'hard_stop_pct',
+  enabled: 'enabled',
+} as const;
+
+const policyOptions = Object.fromEntries(
+  Object.entries(POLICY_FLAGS).map(([flag, field]) => [flag, { type: 'string' as const, description: `Set ${field}` }]),
+) as Record<keyof typeof POLICY_FLAGS, { type: 'string'; description: string }>;
+
+function fmtTokens(n: number): string {
+  return n >= 1e6 ? `${(n / 1e6).toFixed(2)}M` : n >= 1e3 ? `${(n / 1e3).toFixed(1)}k` : String(n);
+}
+
+function json(v: unknown) {
+  return { exitCode: 0, stdout: `${JSON.stringify(v, null, 2)}\n` };
+}
+
+export function buildCli(bb: RoomPluginApi, core: GovernorCore, clock: Clock) {
+  const db = core.db;
+  return defineCli({
+    name: 'usage-governor',
+    summary: 'Per-model thread caps, pacing, budgets and P0 reserve',
+    description:
+      'Every thread start passes through the governor automatically. Use these commands to see capacity, set a thread\'s tier, or start a thread at a chosen tier.',
+    commands: {
+      status: cliCommand({
+        summary: 'Slots, waiting threads and budget use per model',
+        options: { json: { type: 'boolean', description: 'Print JSON' } },
+        run({ options }) {
+          const s = snapshot(core, { eventsLimit: 20 });
+          if (options.json) return json(s);
+          const lines = [`running ${s.totals.running} · waiting ${s.totals.waiting} · last 24h: ${s.totals.admitted24h} started, ${s.totals.preempted24h} preempted, ${s.totals.rateLimited24h} rate limited`, ''];
+          for (const p of s.policies) {
+            const pol = p.policy;
+            lines.push(
+              `${pol.id} (${pol.provider} / ${pol.model_pattern})${pol.enabled ? '' : ' disabled'}`,
+              `  slots    ${p.active}/${pol.max_concurrent}  [P0 ${p.activeByPriority[0]} P1 ${p.activeByPriority[1]} P2 ${p.activeByPriority[2]} P3 ${p.activeByPriority[3]}]  ${pol.reserved_slots} kept for P0`,
+              `  waiting  P0 ${p.waitingByPriority[0]}  P1 ${p.waitingByPriority[1]}  P2 ${p.waitingByPriority[2]}  P3 ${p.waitingByPriority[3]}`,
+              `  budget   ${fmtTokens(p.windowTokens)}/${fmtTokens(pol.window_token_budget)} (${(p.utilization * 100).toFixed(1)}%) per ${pol.window_seconds}s`,
+              `  state    ${p.holdReason ?? 'admitting'}`,
+            );
+          }
+          return { exitCode: 0, stdout: `${lines.join('\n')}\n` };
+        },
+      }),
+      'policy list': cliCommand({
+        summary: 'List model policies',
+        options: { json: { type: 'boolean', description: 'Print JSON' } },
+        run({ options }) {
+          const ps = listPolicies(db);
+          if (options.json) return json(ps);
+          return {
+            exitCode: 0,
+            stdout: `${ps
+              .map((p) => `${p.enabled ? ' ' : '-'} ${p.id.padEnd(16)} ${`${p.provider}/${p.model_pattern}`.padEnd(28)} max ${p.max_concurrent} (P0 ${p.reserved_slots})  budget ${fmtTokens(p.window_token_budget)}/${p.window_seconds}s  pacing ${p.min_launch_interval_ms}ms`)
+              .join('\n')}\n`,
+          };
+        },
+      }),
+      'policy set': cliCommand({
+        summary: 'Create or update a policy',
+        positionals: [{ name: 'id', description: 'Policy id, e.g. local-qwen', required: true }] as const,
+        options: policyOptions,
+        run({ positionals, options }) {
+          const input: Record<string, unknown> = { id: positionals.id };
+          for (const [flag, field] of Object.entries(POLICY_FLAGS)) {
+            const v = (options as Record<string, string | undefined>)[flag];
+            if (v !== undefined) input[field] = v;
+          }
+          try {
+            const p = upsertPolicy(db, coercePolicyInput(input), clock.now());
+            core.event('policy_updated', { policy_id: p.id, detail: JSON.stringify(input).slice(0, 1000) });
+            void core.recheck();
+            return json(p);
+          } catch (err) {
+            if (err instanceof PolicyError) throw new PluginCliError(err.message, { code: 'invalid_policy' });
+            throw err;
+          }
+        },
+      }),
+      'policy show': cliCommand({
+        summary: 'Show one policy as JSON',
+        positionals: [{ name: 'id', description: 'Policy id', required: true }] as const,
+        run({ positionals }) {
+          const p = getPolicy(db, positionals.id);
+          if (!p) throw new PluginCliError(`no policy named ${positionals.id}`, { code: 'not_found' });
+          return json(p);
+        },
+      }),
+      'policy delete': cliCommand({
+        summary: 'Delete a policy (refused while threads use it)',
+        positionals: [{ name: 'id', description: 'Policy id', required: true }] as const,
+        run({ positionals }) {
+          try {
+            deletePolicy(db, positionals.id);
+          } catch (err) {
+            if (err instanceof PolicyError) throw new PluginCliError(err.message, { code: 'policy_busy' });
+            throw err;
+          }
+          core.event('policy_deleted', { policy_id: positionals.id });
+          return { exitCode: 0, stdout: `deleted ${positionals.id}\n` };
+        },
+      }),
+      'settings get': cliCommand({
+        summary: 'Show global settings as JSON',
+        positionals: [{ name: 'key', description: 'One setting (optional)' }] as const,
+        run({ positionals }) {
+          const s = getSettings(db) as unknown as Record<string, unknown>;
+          return json(positionals.key ? s[positionals.key] : s);
+        },
+      }),
+      'settings set': cliCommand({
+        summary: `Change a global setting (${SETTING_KEYS.join(', ')})`,
+        positionals: [
+          { name: 'key', description: 'Setting name', required: true },
+          { name: 'value', description: 'New value; lists are comma separated', required: true },
+        ] as const,
+        run({ positionals }) {
+          try {
+            const s = updateSettings(db, { [positionals.key]: parseSettingValue(positionals.key, positionals.value) });
+            core.event('settings_updated', { detail: `${positionals.key}=${positionals.value}` });
+            return json((s as unknown as Record<string, unknown>)[positionals.key]);
+          } catch (err) {
+            if (err instanceof SettingsError) throw new PluginCliError(err.message, { code: 'invalid_setting' });
+            throw err;
+          }
+        },
+      }),
+      priority: cliCommand({
+        summary: "Set a thread's tier (0-3); applies from its next start",
+        positionals: [
+          { name: 'thread', description: 'Thread id, or "self" for the calling thread', required: true },
+          { name: 'priority', description: '0 director/emergency, 1 interactive, 2 subagent, 3 loop', required: true },
+        ] as const,
+        options: { role: { type: 'enum', values: ROLES, description: 'Role to record (director or emergency for P0)' } },
+        async run({ positionals, options }, ctx) {
+          const threadId = positionals.thread === 'self' ? ctx.threadId : positionals.thread;
+          if (!threadId) throw new PluginCliError('"self" only works from inside a thread', { code: 'no_thread' });
+          const p = Number(positionals.priority);
+          if (![0, 1, 2, 3].includes(p)) throw new PluginCliError('priority must be 0, 1, 2 or 3', { code: 'invalid_priority' });
+          core.setThreadPriority(threadId, p as Priority, options.role as Role | undefined);
+          await core.recheck();
+          return { exitCode: 0, stdout: `${threadId} is now ${PRIORITY_LABELS[p as Priority]}\n` };
+        },
+      }),
+      spawn: cliCommand({
+        summary: 'Start a thread at a chosen tier (it waits for a slot like any other)',
+        options: {
+          project: { type: 'string', description: 'Project id (default: the calling thread\'s project)' },
+          provider: { type: 'string', description: 'Provider id, e.g. opencode, claude-code, codex', required: true },
+          model: { type: 'string', description: 'Model id' },
+          priority: { type: 'integer', min: 0, max: 3, description: 'Tier 0-3 (0 needs trust_metadata_p0)', required: true },
+          role: { type: 'enum', values: ROLES, description: 'Role to record' },
+          title: { type: 'string', description: 'Thread title' },
+          prompt: { type: 'string', description: 'The task', required: true },
+          'parent-self': { type: 'boolean', description: 'Make the calling thread its parent' },
+          tag: { type: 'string', description: 'Label to find the thread later (cleanup --tag)' },
+          hidden: { type: 'boolean', description: 'Start as a hidden background thread' },
+          json: { type: 'boolean', description: 'Print JSON' },
+        },
+        async run({ options }, ctx) {
+          const projectId = options.project ?? ctx.projectId;
+          if (!projectId) throw new PluginCliError('--project is required outside a thread', { code: 'no_project' });
+          const metadata: Record<string, string | number> = { priority: options.priority };
+          if (options.role) metadata.role = options.role;
+          if (options.tag) metadata.tag = options.tag;
+          const thread = await bb.sdk.threads.spawn({
+            projectId,
+            environment: { type: 'project-default' },
+            providerId: options.provider,
+            ...(options.model ? { model: options.model } : {}),
+            ...(options.title ? { title: options.title } : {}),
+            ...(options['parent-self'] && ctx.threadId ? { parentThreadId: ctx.threadId } : {}),
+            ...(options.hidden ? { visibility: 'hidden' as const } : {}),
+            prompt: options.prompt,
+            pluginMetadata: metadata,
+          } as Parameters<typeof bb.sdk.threads.spawn>[0]);
+          if (options.json) return json({ threadId: thread.id, priority: options.priority });
+          return { exitCode: 0, stdout: `started ${thread.id} at P${options.priority}; it runs when the governor admits it\n` };
+        },
+      }),
+      cleanup: cliCommand({
+        summary: 'Stop and archive threads started with spawn --tag',
+        options: {
+          tag: { type: 'string', description: 'The tag given to spawn', required: true },
+          project: { type: 'string', description: 'Project id (default: the calling thread\'s project)' },
+        },
+        async run({ options }, ctx) {
+          const projectId = options.project ?? ctx.projectId;
+          if (!projectId) throw new PluginCliError('--project is required outside a thread', { code: 'no_project' });
+          const threads = await bb.sdk.threads.list({ projectId, originPluginId: bb.pluginId, includeHidden: true, limit: 200 } as Parameters<typeof bb.sdk.threads.list>[0]);
+          const ids = (threads as unknown as { id: string }[]).map((t) => t.id);
+          const done: string[] = [];
+          for (const threadId of ids) {
+            const meta = (await bb.sdk.threads.getPluginMetadata({ threadId }).catch(() => ({}))) as Record<string, unknown>;
+            if (meta.tag !== options.tag) continue;
+            await bb.sdk.threads.stop({ threadId }).catch(() => undefined);
+            await bb.sdk.threads.archive({ threadId }).catch(() => undefined);
+            done.push(threadId);
+          }
+          return { exitCode: 0, stdout: `stopped and archived ${done.length} threads${done.length ? `: ${done.join(' ')}` : ''}\n` };
+        },
+      }),
+    },
+  });
+}
+
+function sleep(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    if (signal.aborted) return resolve();
+    const t = setTimeout(resolve, ms);
+    signal.addEventListener('abort', () => {
+      clearTimeout(t);
+      resolve();
+    }, { once: true });
+  });
+}

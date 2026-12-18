@@ -1,192 +1,115 @@
 #!/usr/bin/env node
-// Live validation of spec Section 7 step 6 against a real Cloudroom (or the fake room-cli in CI).
+// Live check of the spec's Section 7 step 6 scenario on a real Cloudroom install.
 //
-// What it does, in its own state directory so the installed governor's data is untouched:
-//   1. runs `cloudroom-governor doctor` and stops if a required room-cli feature is missing;
-//   2. adds a validation policy (4 slots, 1 reserved for P0) that maps to your real model;
-//   3. starts a governor daemon on a free port;
-//   4. queues 4x P2 with a tiny prompt, checks 3 run and the 4th waits for the reserved slot;
-//   5. queues 2x P0, checks the first takes the reserved slot and the second preempts a P2;
-//   6. samples /api/status throughout: never more than 4 running, never more than 3 P2;
-//   7. stops every thread it started and the daemon, then prints PASS or FAIL.
+//   node scripts/validate-live.mjs --project <projectId> [--provider opencode] [--model <qwen model id>] [--minutes 10]
 //
-// Usage:
-//   node scripts/validate-live.mjs --project PROJECT_ID --provider opencode --model qwen4-35b-a3b \
-//     [--keep-state] [--timeout-s 180]
-// The threads it starts get prompts asking them to reply OK and stop, so they cost very little.
-import { spawn, spawnSync } from 'node:child_process';
-import fs from 'node:fs';
-import os from 'node:os';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+// Run it on the machine where Cloudroom runs (room-cli must be on PATH), after installing the
+// plugin. It starts 4 threads at P2 and then 2 at P0 on the model you name, watches the
+// governor's status, then stops and archives every thread it started. Real tokens are used.
+// While it runs it turns on trust_metadata_p0 so its own P0 threads count as P0, and puts the
+// old value back at the end.
+import { execFileSync } from 'node:child_process';
 import { parseArgs } from 'node:util';
 
-const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const CLI = path.join(root, 'dist', 'cli', 'main.js');
-if (!fs.existsSync(CLI)) {
-  console.error('dist/ is missing: run `npm run build` first');
-  process.exit(2);
-}
-
-const { values } = parseArgs({
+const { values: args } = parseArgs({
   options: {
     project: { type: 'string' },
     provider: { type: 'string', default: 'opencode' },
-    model: { type: 'string', default: 'local/qwen4-35b-a3b' },
-    'keep-state': { type: 'boolean' },
-    'timeout-s': { type: 'string', default: '180' },
-    'skip-doctor': { type: 'boolean' },
+    model: { type: 'string' },
+    minutes: { type: 'string', default: '10' },
+    'room-cli': { type: 'string', default: process.env.ROOM_CLI ?? 'room-cli' },
   },
 });
-const project = values.project ?? process.env.ROOM_PROJECT_ID;
-if (!project) {
-  console.error('--project (or ROOM_PROJECT_ID) is required');
+if (!args.project) {
+  console.error('usage: node scripts/validate-live.mjs --project <projectId> [--provider opencode] [--model <model>] [--minutes 10]');
   process.exit(2);
 }
-const timeoutMs = Number(values['timeout-s']) * 1000;
-const POLICY = 'validate/spec7';
-const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'governor-validate-'));
-const env = { ...process.env, GOVERNOR_STATE_DIR: stateDir, GOVERNOR_PORT: '1' };
-delete env.GOVERNOR_DB;
-delete env.GOVERNOR_API_TOKEN;
 
-const results = [];
-const check = (name, ok, detail = '') => {
-  results.push({ name, ok, detail });
-  console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${detail ? `  (${detail})` : ''}`);
-  return ok;
-};
-const cli = (args, extra = {}) => {
-  const r = spawnSync(process.execPath, [CLI, ...args], { env: { ...env, ...extra }, encoding: 'utf8' });
-  if (r.status !== 0 && r.status !== 1) throw new Error(`cloudroom-governor ${args.join(' ')} failed: ${r.stderr}`);
-  return r;
-};
+const tag = `governor-e2e-${Date.now().toString(36)}`;
+const room = (...a) => execFileSync(args['room-cli'], ['usage-governor', ...a], { encoding: 'utf8' });
+const roomJson = (...a) => JSON.parse(room(...a));
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const prompt =
+  'This is a load test for the usage governor. Write a detailed, roughly 800-word explanation of how a lighthouse lens works. Do not use tools.';
 
-let daemon = null;
-let base = '';
-const startedThreads = new Set();
+const failures = [];
+const check = (ok, what) => {
+  console.log(`${ok ? 'PASS' : 'FAIL'}  ${what}`);
+  if (!ok) failures.push(what);
+};
 
-async function api(p, init = {}) {
-  const r = await fetch(base + p, { ...init, headers: init.body ? { 'Content-Type': 'application/json' } : {} });
-  const body = await r.json();
-  if (!r.ok) throw new Error(`${p}: ${r.status} ${body.error ?? ''}`);
-  return body;
-}
-async function waitFor(what, fn, ms = timeoutMs) {
-  const start = Date.now();
-  for (;;) {
-    const v = await fn().catch(() => null);
-    if (v) return v;
-    if (Date.now() - start > ms) throw new Error(`timed out waiting for ${what}`);
-    await sleep(250);
-  }
-}
-const qwen = (s) => s.models.find((m) => m.policy.model_id === POLICY);
-
-async function main() {
-  console.log(`state: ${stateDir}`);
-  cli(['init']);
-  if (!values['skip-doctor']) {
-    const doc = cli(['doctor']);
-    process.stdout.write(`${doc.stdout.trimEnd().replace(/^/gm, '  doctor: ')}\n`);
-    const required = /^NO\s+(.*runs|spawn --(project|provider|model|prompt)|thread list parses)/m;
-    if (!check('room-cli has the documented commands', !required.test(doc.stdout))) return;
-    check('room-cli can stop threads (needed for preemption)', !/^NO\s+thread \w+ \(assumed\)/m.test(doc.stdout), 'see docs/INSTALL.md if not');
-  }
-  cli(['settings', 'set', 'tick_interval_ms', '1000']);
-  cli(['settings', 'set', 'missing_grace_ms', '10000']);
-  cli(['settings', 'set', 'resume_delay_ms', '120000']); // keep the resumed task out of the way
-  // A thread that answers "OK" goes idle within seconds. Count idle threads as still holding
-  // their slot during the run, so the check measures the governor and not how fast the model is.
-  cli(['settings', 'set', 'terminal_statuses', 'stopped,completed,done,archived,failed,error,cancelled']);
-  const pol = cli(['policy', 'set', POLICY, '--display-name', 'Spec 7 validation', '--provider', values.provider, '--cli-model', values.model,
-    '--max-concurrent', '4', '--reserved-slots', '1', '--min-launch-interval-ms', '2000', '--window-seconds', '3600', '--window-token-budget', '100000000']);
-  if (!check('validation policy created', pol.status === 0, pol.stderr.trim())) return;
-
-  daemon = spawn(process.execPath, [CLI, 'daemon', '--port', '0'], { env, stdio: ['ignore', 'pipe', 'pipe'] });
-  let log = '';
-  daemon.stdout.on('data', (d) => (log += d));
-  daemon.stderr.on('data', (d) => (log += d));
-  const port = await waitFor('daemon start', async () => Number(/127\.0\.0\.1:(\d+)\/dashboard/.exec(log)?.[1]) || null, 20_000);
-  base = `http://127.0.0.1:${port}`;
-  console.log(`daemon: ${base}/dashboard`);
-
-  const violations = [];
-  let sampling = true;
-  const sampler = (async () => {
-    while (sampling) {
-      const s = await api('/api/status').catch(() => null);
-      const m = s && qwen(s);
-      if (m) {
-        if (m.active > 4) violations.push(`active=${m.active}`);
-        if (m.activeByPriority[2] > 3) violations.push(`P2=${m.activeByPriority[2]}`);
-        for (const l of s.leases) if (l.thread_id && l.model_id === POLICY) startedThreads.add(l.thread_id);
-      }
-      await sleep(200);
-    }
-  })();
-
-  const prompt = (n) => `Governor validation task ${n}. Reply with the single word OK and stop. Do not run tools or edit files.`;
-  for (let i = 0; i < 4; i++) {
-    cli(['enqueue', '--project', project, '--model', POLICY, '--priority', '2', '--role', 'worker', '--title', `validate p2-${i}`, '--prompt', prompt(`p2-${i}`)]);
-  }
-  await waitFor('3 P2 running', async () => qwen(await api('/api/status')).activeByPriority[2] === 3);
-  await sleep(4000); // more than two pacing intervals
-  let s = await api('/api/status');
-  let m = qwen(s);
-  check('3 P2 run in the shared slots', m.activeByPriority[2] === 3, `running ${m.activeByPriority.join('/')}`);
-  check('4th P2 waits; reserved slot stays free', m.active === 3 && m.queuedByPriority[2] === 1, m.holdReason ?? '');
-
-  for (const name of ['a', 'b']) {
-    cli(['enqueue', '--project', project, '--model', POLICY, '--priority', '0', '--role', 'director', '--title', `validate p0-${name}`, '--prompt', prompt(`p0-${name}`)]);
-  }
-  s = await waitFor('2 P0 running', async () => {
-    const st = await api('/api/status');
-    return qwen(st).activeByPriority[0] === 2 ? st : null;
-  });
-  m = qwen(s);
-  check('both P0 started', m.activeByPriority[0] === 2);
-  check('never more than 4 running', m.active <= 4, `running ${m.active}`);
-  const preempt = s.recentEvents.find((e) => e.kind === 'preempted' && e.model_id === POLICY);
-  check('second P0 preempted a P2', !!preempt, preempt ? `stopped ${preempt.thread_id}${preempt.detail ? `; ${preempt.detail}` : ''}` : 'no preemption');
-  check('preempted work re-queued', s.queue.some((q) => q.resumed_from_thread), '');
-
-  await sleep(3000);
-  sampling = false;
-  await sampler;
-  check('caps held on every sample', violations.length === 0, violations.slice(0, 5).join(', '));
+function spawn(priority, title) {
+  const a = ['spawn', '--project', args.project, '--provider', args.provider, '--priority', String(priority), '--title', title, '--prompt', prompt, '--tag', tag, '--hidden', '--json'];
+  if (args.model) a.push('--model', args.model);
+  return roomJson(...a).threadId;
 }
 
-async function cleanup() {
-  if (base) {
-    try {
-      const s = await api('/api/status');
-      for (const l of s.leases) if (l.thread_id && l.model_id === POLICY) startedThreads.add(l.thread_id);
-      for (const q of s.queue) if (q.model_id === POLICY) await api(`/api/queue/${q.queue_id}/cancel`, { method: 'POST', body: '{}' }).catch(() => undefined);
-      for (const e of s.recentEvents) if (e.thread_id && e.model_id === POLICY) startedThreads.add(e.thread_id);
-    } catch {
-      // daemon gone
-    }
-  }
-  daemon?.kill('SIGTERM');
-  const settings = JSON.parse(cli(['settings', 'get']).stdout);
-  const bin = process.env.GOVERNOR_ROOM_CLI || settings.room_cli_bin;
-  for (const id of startedThreads) {
-    const args = settings.stop_args.map((a) => a.replaceAll('{id}', id));
-    spawnSync(bin, args, { env, encoding: 'utf8' });
-  }
-  if (startedThreads.size) console.log(`stopped ${startedThreads.size} validation threads: ${[...startedThreads].join(' ')}`);
-  if (!values['keep-state']) fs.rmSync(stateDir, { recursive: true, force: true });
-}
+const trustBefore = roomJson('settings', 'get', 'trust_metadata_p0');
+const ids = { p2: [], p0: [] };
+let policyId = null;
+let maxActive = 0;
+let maxCap = null;
+let reserved = null;
+let preempted = false;
+let resumed = false;
+const p0SeenRunning = new Set();
 
 try {
-  await main();
-} catch (err) {
-  check('validation run', false, err instanceof Error ? err.message : String(err));
+  room('settings', 'set', 'trust_metadata_p0', 'true');
+  for (let i = 1; i <= 4; i++) ids.p2.push(spawn(2, `governor e2e P2 #${i}`));
+  console.log(`started P2 threads: ${ids.p2.join(' ')}`);
+
+  const deadline = Date.now() + Number(args.minutes) * 60_000;
+  let p0Started = false;
+  while (Date.now() < deadline) {
+    const s = roomJson('status', '--json');
+    const mine = new Set([...ids.p2, ...ids.p0]);
+    const running = s.running.filter((r) => mine.has(r.thread_id));
+    if (!policyId && running[0]) policyId = running[0].policy_id;
+    const pol = s.policies.find((p) => p.policy.id === policyId);
+    if (pol) {
+      maxCap = pol.policy.max_concurrent;
+      reserved = pol.policy.reserved_slots;
+      maxActive = Math.max(maxActive, pol.active);
+    }
+    for (const r of running) if (ids.p0.includes(r.thread_id)) p0SeenRunning.add(r.thread_id);
+    for (const e of s.recentEvents) {
+      if (e.kind === 'preempted' && ids.p2.includes(e.thread_id)) preempted = true;
+      if (e.kind === 'resumed' && ids.p2.includes(e.thread_id)) resumed = true;
+    }
+    const p2Running = running.filter((r) => ids.p2.includes(r.thread_id)).length;
+    console.log(`${new Date().toISOString()}  policy ${policyId ?? '?'}  active ${pol?.active ?? '?'}/${maxCap ?? '?'}  ours running: P2 ${p2Running} P0 ${running.length - p2Running}  waiting ${s.waiting.filter((w) => mine.has(w.thread_id)).length}`);
+
+    // Start the P0s once the shared slots are full of P2 work.
+    if (!p0Started && pol && reserved !== null && p2Running >= maxCap - reserved) {
+      ids.p0.push(spawn(0, 'governor e2e P0 #1'));
+      await sleep(1000);
+      ids.p0.push(spawn(0, 'governor e2e P0 #2'));
+      console.log(`started P0 threads: ${ids.p0.join(' ')}`);
+      p0Started = true;
+    }
+    if (p0Started && p0SeenRunning.size === 2 && preempted) break;
+    await sleep(2000);
+  }
+
+  check(policyId !== null, `the threads matched a policy (${policyId})`);
+  check(maxCap !== null && maxActive <= maxCap, `never more than ${maxCap} threads running on the policy (peak ${maxActive})`);
+  check(ids.p0.length === 2, 'the P2 threads filled the shared slots, so the P0 threads were started');
+  check(p0SeenRunning.size === 2, 'both P0 threads got a slot');
+  check(preempted, 'a P2 thread was stopped to make room for a P0');
+  if (preempted) console.log(`note  preempted thread asked to carry on: ${resumed ? 'yes' : 'not seen yet (it is sent once the stop completes)'}`);
 } finally {
-  await cleanup();
+  try {
+    room('settings', 'set', 'trust_metadata_p0', String(trustBefore));
+  } catch (err) {
+    console.error(`could not restore trust_metadata_p0 (was ${trustBefore}): ${err.message}`);
+  }
+  try {
+    console.log(room('cleanup', '--tag', tag, '--project', args.project).trim());
+  } catch (err) {
+    console.error(`cleanup failed; run: room-cli usage-governor cleanup --tag ${tag} --project ${args.project}\n${err.message}`);
+  }
 }
-const failed = results.filter((r) => !r.ok);
-console.log(failed.length ? `\nFAIL: ${failed.length} of ${results.length} checks failed` : `\nPASS: all ${results.length} checks passed`);
-process.exit(failed.length ? 1 : 0);
+
+console.log(failures.length ? `\n${failures.length} check(s) failed` : '\nAll checks passed');
+process.exit(failures.length ? 1 : 0);

@@ -1,0 +1,185 @@
+import type Database from 'better-sqlite3';
+
+export type DB = Database.Database;
+
+/**
+ * Append-only migrations, run with the plugin host's `bb.storage.migrate`
+ * (or `runMigrations` in tests). Never edit or reorder a shipped statement.
+ */
+export const MIGRATIONS: string[] = [
+  `CREATE TABLE IF NOT EXISTS policies (
+    id TEXT PRIMARY KEY,
+    display_name TEXT NOT NULL,
+    provider TEXT NOT NULL,
+    model_pattern TEXT NOT NULL DEFAULT '*',
+    max_concurrent INTEGER NOT NULL CHECK (max_concurrent >= 1),
+    reserved_slots INTEGER NOT NULL DEFAULT 1 CHECK (reserved_slots >= 0),
+    window_seconds INTEGER NOT NULL DEFAULT 18000 CHECK (window_seconds >= 1),
+    window_token_budget INTEGER NOT NULL CHECK (window_token_budget >= 1),
+    reserved_budget_pct REAL NOT NULL DEFAULT 0.20 CHECK (reserved_budget_pct >= 0 AND reserved_budget_pct < 1),
+    min_launch_interval_ms INTEGER NOT NULL DEFAULT 3000 CHECK (min_launch_interval_ms >= 0),
+    p2_pause_pct REAL NOT NULL DEFAULT 0.70,
+    p3_pause_pct REAL NOT NULL DEFAULT 0.55,
+    hard_stop_pct REAL NOT NULL DEFAULT 0.98,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    updated_at INTEGER NOT NULL DEFAULT 0,
+    CHECK (reserved_slots <= max_concurrent)
+  )`,
+  `CREATE TABLE IF NOT EXISTS model_state (
+    policy_id TEXT PRIMARY KEY,
+    last_launch_at INTEGER NOT NULL DEFAULT 0,
+    provider_hold_until INTEGER NOT NULL DEFAULT 0,
+    provider_hold_reason TEXT
+  )`,
+  `CREATE TABLE IF NOT EXISTS thread_class (
+    thread_id TEXT PRIMARY KEY,
+    policy_id TEXT,
+    priority INTEGER NOT NULL,
+    role TEXT NOT NULL,
+    source TEXT NOT NULL,
+    title TEXT,
+    project_id TEXT,
+    provider TEXT,
+    model TEXT,
+    first_seen_at INTEGER NOT NULL
+  )`,
+  `CREATE TABLE IF NOT EXISTS leases (
+    thread_id TEXT PRIMARY KEY,
+    policy_id TEXT NOT NULL,
+    priority INTEGER NOT NULL,
+    role TEXT NOT NULL,
+    acquired_at INTEGER NOT NULL,
+    status TEXT NOT NULL DEFAULT 'running',
+    preempt_requested_at INTEGER,
+    preempted_for TEXT,
+    missing_since INTEGER
+  )`,
+  `CREATE TABLE IF NOT EXISTS waiters (
+    thread_id TEXT PRIMARY KEY,
+    policy_id TEXT NOT NULL,
+    priority INTEGER NOT NULL,
+    role TEXT NOT NULL,
+    first_seen_at INTEGER NOT NULL,
+    last_asked_at INTEGER NOT NULL,
+    reason TEXT NOT NULL
+  )`,
+  `CREATE TABLE IF NOT EXISTS resume_pending (
+    thread_id TEXT PRIMARY KEY,
+    requested_at INTEGER NOT NULL
+  )`,
+  `CREATE TABLE IF NOT EXISTS thread_tokens (
+    thread_id TEXT PRIMARY KEY,
+    policy_id TEXT NOT NULL,
+    role TEXT NOT NULL,
+    tokens_seen INTEGER NOT NULL DEFAULT 0,
+    updated_at INTEGER NOT NULL
+  )`,
+  `CREATE TABLE IF NOT EXISTS usage_ledger (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    policy_id TEXT NOT NULL,
+    thread_id TEXT NOT NULL,
+    role TEXT NOT NULL,
+    tokens_used INTEGER NOT NULL,
+    recorded_at INTEGER NOT NULL
+  )`,
+  `CREATE TABLE IF NOT EXISTS governor_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    at INTEGER NOT NULL,
+    kind TEXT NOT NULL,
+    policy_id TEXT,
+    thread_id TEXT,
+    priority INTEGER,
+    detail TEXT
+  )`,
+  `CREATE TABLE IF NOT EXISTS governor_settings (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_leases_policy ON leases(policy_id, status)`,
+  `CREATE INDEX IF NOT EXISTS idx_waiters_policy ON waiters(policy_id, priority, first_seen_at)`,
+  `CREATE INDEX IF NOT EXISTS idx_ledger_window ON usage_ledger(policy_id, recorded_at)`,
+  `CREATE INDEX IF NOT EXISTS idx_events_at ON governor_events(at)`,
+  `CREATE INDEX IF NOT EXISTS idx_events_kind_at ON governor_events(kind, at)`,
+];
+
+/** Default policies, from the spec's Section 4, mapped to Cloudroom provider ids. Seeded once. */
+export const SEED_POLICIES = [
+  {
+    id: 'local-qwen',
+    display_name: 'Local Qwen',
+    provider: '*',
+    model_pattern: '*qwen*',
+    max_concurrent: 4,
+    reserved_slots: 1,
+    window_seconds: 3600,
+    window_token_budget: 2_000_000,
+    reserved_budget_pct: 0.25,
+    min_launch_interval_ms: 2000,
+  },
+  {
+    id: 'claude-code',
+    display_name: 'Claude Code',
+    provider: 'claude-code',
+    model_pattern: '*',
+    max_concurrent: 6,
+    reserved_slots: 1,
+    window_seconds: 18000,
+    window_token_budget: 1_500_000,
+    reserved_budget_pct: 0.2,
+    min_launch_interval_ms: 5000,
+  },
+  {
+    id: 'codex',
+    display_name: 'OpenAI Codex',
+    provider: 'codex',
+    model_pattern: '*',
+    max_concurrent: 8,
+    reserved_slots: 2,
+    window_seconds: 18000,
+    window_token_budget: 2_500_000,
+    reserved_budget_pct: 0.2,
+    min_launch_interval_ms: 4000,
+  },
+  {
+    id: 'hermes',
+    display_name: 'Hermes free/cheap pool',
+    provider: 'acp-hermes-agent',
+    model_pattern: '*',
+    max_concurrent: 12,
+    reserved_slots: 2,
+    window_seconds: 3600,
+    window_token_budget: 5_000_000,
+    reserved_budget_pct: 0.15,
+    min_launch_interval_ms: 1500,
+  },
+] as const;
+
+/** Apply migrations the way the plugin host's `bb.storage.migrate` does (used outside the host). */
+export function runMigrations(db: DB): void {
+  db.exec('CREATE TABLE IF NOT EXISTS _governor_migrations (id INTEGER PRIMARY KEY)');
+  const done = new Set((db.prepare('SELECT id FROM _governor_migrations').all() as { id: number }[]).map((r) => r.id));
+  db.transaction(() => {
+    MIGRATIONS.forEach((sql, i) => {
+      if (done.has(i)) return;
+      db.exec(sql);
+      db.prepare('INSERT INTO _governor_migrations (id) VALUES (?)').run(i);
+    });
+  })();
+}
+
+export function seedPolicies(db: DB, now: number): void {
+  const seeded = db.prepare(`SELECT value FROM governor_settings WHERE key = 'seeded'`).get();
+  if (seeded) return;
+  const insert = db.prepare(`
+    INSERT OR IGNORE INTO policies
+      (id, display_name, provider, model_pattern, max_concurrent, reserved_slots, window_seconds,
+       window_token_budget, reserved_budget_pct, min_launch_interval_ms, updated_at)
+    VALUES (@id, @display_name, @provider, @model_pattern, @max_concurrent, @reserved_slots, @window_seconds,
+            @window_token_budget, @reserved_budget_pct, @min_launch_interval_ms, @now)
+  `);
+  db.transaction(() => {
+    for (const p of SEED_POLICIES) insert.run({ ...p, now });
+    // Seed once, so a policy the user deletes stays deleted.
+    db.prepare(`INSERT OR REPLACE INTO governor_settings (key, value) VALUES ('seeded', 'true')`).run();
+  })();
+}

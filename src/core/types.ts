@@ -1,0 +1,102 @@
+/** Priority tiers. Lower number = more important. */
+export type Priority = 0 | 1 | 2 | 3;
+
+export const PRIORITIES: readonly Priority[] = [0, 1, 2, 3];
+
+export const PRIORITY_LABELS: Record<Priority, string> = {
+  0: 'P0 director/emergency',
+  1: 'P1 interactive',
+  2: 'P2 subagent/background',
+  3: 'P3 automation/loop',
+};
+
+export const ROLES = ['director', 'emergency', 'interactive', 'worker', 'loop'] as const;
+export type Role = (typeof ROLES)[number];
+
+/** Roles allowed to draw on the P0 reserve. */
+export const P0_ROLES: readonly Role[] = ['director', 'emergency'];
+
+export interface ModelPolicy {
+  /** Stable policy id, e.g. "local-qwen". */
+  id: string;
+  display_name: string;
+  /** Cloudroom provider id the policy applies to (claude-code, codex, opencode, pi, acp-*, ...). */
+  provider: string;
+  /** Model the policy applies to. `*` matches every model of the provider; `*` inside matches any text. */
+  model_pattern: string;
+  max_concurrent: number;
+  reserved_slots: number;
+  window_seconds: number;
+  window_token_budget: number;
+  reserved_budget_pct: number;
+  min_launch_interval_ms: number;
+  /** Utilization at which P2 is held. */
+  p2_pause_pct: number;
+  /** Utilization at which P3 is held. */
+  p3_pause_pct: number;
+  /** Utilization at which every tier, P0 included, is held. */
+  hard_stop_pct: number;
+  enabled: number;
+  updated_at: number;
+}
+
+export type PolicyInput = Partial<Omit<ModelPolicy, 'updated_at'>> & { id: string };
+
+export type LeaseStatus = 'running' | 'preempting';
+
+export interface LeaseRow {
+  thread_id: string;
+  policy_id: string;
+  priority: Priority;
+  role: Role;
+  acquired_at: number;
+  status: LeaseStatus;
+  preempt_requested_at: number | null;
+  preempted_for: string | null;
+  missing_since: number | null;
+}
+
+export interface ThreadClassRow {
+  thread_id: string;
+  policy_id: string | null;
+  priority: Priority;
+  role: Role;
+  source: string;
+  title: string | null;
+  project_id: string | null;
+  provider: string | null;
+  model: string | null;
+  first_seen_at: number;
+}
+
+export interface WaiterRow {
+  thread_id: string;
+  policy_id: string;
+  priority: Priority;
+  role: Role;
+  first_seen_at: number;
+  last_asked_at: number;
+  reason: string;
+}
+
+export type EventKind =
+  | 'admitted'
+  | 'held'
+  | 'preempted'
+  | 'resumed'
+  | 'released'
+  | 'rate_limited'
+  | 'policy_updated'
+  | 'policy_deleted'
+  | 'settings_updated'
+  | 'priority_set';
+
+export interface GovernorEvent {
+  id: number;
+  at: number;
+  kind: EventKind;
+  policy_id: string | null;
+  thread_id: string | null;
+  priority: number | null;
+  detail: string | null;
+}

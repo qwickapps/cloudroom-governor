@@ -1,63 +1,44 @@
 ---
 name: usage-governor
-description: Start worker, subagent and loop threads through the usage governor so per-model concurrency caps, launch pacing and the P0 reserve are respected. Use whenever you would run `room-cli thread spawn` for anything other than a P0 director or emergency task you must start this second.
+description: How the usage governor holds and starts threads, and the `room-cli usage-governor` commands to check capacity, change a thread's tier, or start a thread at a chosen tier. Use when a message is held by the usage governor, before starting many subagents, or when asked about model capacity or token budgets.
 ---
 
-# Model usage governance
+# Usage governor
 
-Don't call `room-cli thread spawn` directly for worker, subagent or batch work. Queue it with
-`cloudroom-governor enqueue`; the governor starts it when the model has a free slot and budget.
+Every message that starts a turn passes through the usage governor. It decides per model
+whether the thread may start now. You do not need to ask it for permission; just start threads
+as usual. A held message shows "Usage governor: <reason>" on its queued card and starts on its
+own when a slot frees.
 
-## Pick a tier
+## Tiers
 
-| Priority | Role | Use for | Rules |
-| --- | --- | --- | --- |
-| `0` | `director` or `emergency` | Director work, incidents | Skips pacing, uses the reserved slots and the reserved budget, and may preempt P2/P3 threads on a full model. Only these two roles may use P0. |
-| `1` | `worker` | Work a person is waiting on | Shared slots and the shared budget. |
-| `2` | `worker` | Subagent fan-out | Paused when the model's rolling usage passes its P2 pause point (default 70%). May be preempted by P0. |
-| `3` | `loop` | Scheduled automations, batch | Paused past the P3 pause point (default 55%). Preempted first. |
+- **P0**: Director and emergency work. Can use the slots kept for P0 and can stop a P2 or P3
+  thread to get a slot.
+- **P1**: threads a person started or typed into. Never stopped by the governor.
+- **P2**: subagents (threads with a parent).
+- **P3**: loops and automations. Paused first when a budget fills.
 
-## Queue a thread
+A thread's tier is set the first time the governor sees it. A message typed in the composer
+counts as at least P1.
 
-```bash
-cloudroom-governor enqueue \
-  --project "$ROOM_PROJECT_ID" \
-  --model local/qwen4-35b-a3b \
-  --priority 2 \
-  --role worker \
-  --title "auth middleware tests" \
-  --parent-self \
-  --prompt "Implement unit tests for auth middleware"
-```
-
-- `--model` is the governor's model id (see `cloudroom-governor policy list`), not necessarily the
-  value room-cli gets; the policy maps it.
-- `--provider` is optional; the policy has a default.
-- `--parent-self` reads `ROOM_THREAD_ID`; pass `--parent THREAD_ID` if that isn't set.
-- Long prompts: `--prompt-file path.md`.
-- Add `--json` to get `{"queueId": ..., "position": ...}`.
-
-The command returns as soon as the task is queued. To wait for results, use Cloudroom's normal
-tools once the thread exists (`room-cli thread list`, `room-cli thread wait --children`).
-
-## Check capacity before fanning out
+## Commands
 
 ```bash
-cloudroom-governor status            # slots, queue depth and budget per model
-cloudroom-governor status --json
+room-cli usage-governor status            # slots, held threads, budget per model
+room-cli usage-governor status --json
+room-cli usage-governor priority self 3   # mark this thread as background loop work
+room-cli usage-governor spawn --provider opencode --model <model> --priority 2 \
+  --parent-self --title "Worker 1" --prompt "…"
 ```
 
-If a model shows `P2/P3 paused` or `shared slots full`, queue anyway (the work waits its turn) or
-pick a model with room. Don't retry in a loop.
+`priority` takes effect from the thread's next start. `spawn --priority 0` counts as P0 only
+when the operator has turned on `trust_metadata_p0`.
 
-## Cancel
+## Good practice
 
-```bash
-cloudroom-governor cancel QUEUE_ID
-```
-
-## If you were preempted
-
-A thread stopped for a P0 is queued again with a prompt that starts
-`[RESUMED AFTER P0 PREEMPTION - previous thread <id>]`. Check the previous thread's output and
-branch before redoing work.
+- Check `status` before fanning out many subagents on one model. If the shared slots are full,
+  start fewer and reuse threads.
+- Mark long-running or repetitive work as P3 so it yields to everything else.
+- If your thread was stopped and asked to carry on, continue from where you were; nothing was
+  lost.
+- Do not change policies or settings unless the user asked you to.

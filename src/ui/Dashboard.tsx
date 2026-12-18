@@ -1,0 +1,238 @@
+import { useBbNavigate, useRealtime, useRpc } from '@cloudroom-dev/plugin-sdk/app';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import type { rpcContract } from '../../server.js';
+import type { PolicyStats, StatusSnapshot, ThreadRow } from '../core/stats.js';
+import { ago, clock, fmtTokens, P_BG, P_LABEL, P_TEXT, pct } from './format.js';
+
+/** Live stats: one card per model policy, then running threads, held threads and recent activity. */
+export function Dashboard() {
+  const rpc = useRpc<typeof rpcContract>();
+  const [snap, setSnap] = useState<StatusSnapshot | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const pending = useRef(false);
+
+  const load = useCallback(async () => {
+    if (pending.current) return;
+    pending.current = true;
+    try {
+      setSnap((await rpc.call('status', null)) as StatusSnapshot);
+      setError(null);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      pending.current = false;
+    }
+  }, [rpc]);
+
+  useEffect(() => {
+    void load();
+    const t = setInterval(() => void load(), 5000);
+    return () => clearInterval(t);
+  }, [load]);
+  useRealtime('changed', () => void load());
+
+  if (!snap) return <div className="p-6 text-sm text-muted-foreground">{error ? `Couldn't load: ${error}` : 'Loading…'}</div>;
+  const t = snap.totals;
+  return (
+    <div className="flex flex-col gap-5 p-5" data-testid="governor-dashboard">
+      {error && <div className="text-sm text-destructive">Last refresh failed: {error}</div>}
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-5">
+        <Kpi value={t.running} label="Running threads" />
+        <Kpi value={t.waiting} label="Held by the governor" />
+        <Kpi value={t.admitted24h} label="Started (24h)" />
+        <Kpi value={t.preempted24h} label="Preempted (24h)" />
+        <Kpi value={t.rateLimited24h} label="Rate limited (24h)" />
+      </div>
+      <div className="flex flex-wrap gap-3 text-xs text-muted-foreground">
+        {P_LABEL.map((l, i) => (
+          <span key={l} className="inline-flex items-center gap-1">
+            <i className={`inline-block h-2.5 w-2.5 rounded-sm ${P_BG[i]}`} />
+            {['P0 director/emergency', 'P1 interactive', 'P2 subagent', 'P3 automation'][i]}
+          </span>
+        ))}
+        <span className="inline-flex items-center gap-1">
+          <i className="inline-block h-2.5 w-2.5 rounded-sm border border-dashed border-orange-500" />
+          kept for P0
+        </span>
+      </div>
+      <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
+        {snap.policies.map((p) => (
+          <PolicyCard key={p.policy.id} s={p} />
+        ))}
+        {snap.policies.length === 0 && <div className="text-sm text-muted-foreground">No model policies yet. Add one in Settings.</div>}
+      </div>
+      <Threads title="Running" rows={snap.running} now={snap.generatedAt} empty="Nothing governed is running." />
+      <Threads title="Held" rows={snap.waiting} now={snap.generatedAt} empty="Nothing is waiting." />
+      <section>
+        <h3 className="mb-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground">Recent activity</h3>
+        {snap.recentEvents.length === 0 ? (
+          <div className="text-sm text-muted-foreground">No activity yet.</div>
+        ) : (
+          <table className="w-full border-collapse text-sm" data-testid="governor-events">
+            <tbody>
+              {snap.recentEvents.map((e) => (
+                <tr key={e.id} className="border-b border-border last:border-0">
+                  <td className="py-1.5 pr-3 text-muted-foreground">{clock(e.at)}</td>
+                  <td className="py-1.5 pr-3">{e.kind.replace('_', ' ')}</td>
+                  <td className="py-1.5 pr-3">{e.policy_id ?? ''}</td>
+                  <td className={`py-1.5 pr-3 font-medium ${e.priority === null ? '' : P_TEXT[e.priority as 0]}`}>{e.priority === null ? '' : P_LABEL[e.priority as 0]}</td>
+                  <td className="py-1.5 text-muted-foreground">{e.detail ?? ''}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </section>
+    </div>
+  );
+}
+
+function Kpi({ value, label }: { value: number; label: string }) {
+  return (
+    <div className="rounded-lg border border-border bg-card p-3">
+      <div className="text-2xl font-semibold tabular-nums text-foreground">{value}</div>
+      <div className="text-xs text-muted-foreground">{label}</div>
+    </div>
+  );
+}
+
+function PolicyCard({ s }: { s: PolicyStats }) {
+  const p = s.policy;
+  // Shared-slot work fills from the left; P0 fills from the right, where the reserved slots are.
+  const slots: (number | undefined)[] = [];
+  for (const pr of [1, 2, 3] as const) for (let i = 0; i < s.activeByPriority[pr]; i++) slots.push(pr);
+  const p0At = p.max_concurrent - s.activeByPriority[0];
+  for (let i = 0; i < s.activeByPriority[0]; i++) slots[p0At + i] = 0;
+  const u = Math.min(1, s.utilization);
+  const barClass = s.utilization >= 1 - p.reserved_budget_pct ? 'bg-destructive' : s.utilization >= p.p3_pause_pct ? 'bg-amber-500' : 'bg-emerald-500';
+  const marks: [number, string][] = [
+    [p.p3_pause_pct, 'P3 held'],
+    [p.p2_pause_pct, 'P2 held'],
+    [1 - p.reserved_budget_pct, 'P0 only'],
+    [p.hard_stop_pct, 'hard stop'],
+  ];
+  const max = Math.max(1, ...s.usageSeries.map((b) => b.tokens));
+  const w = 100 / Math.max(1, s.usageSeries.length);
+  const waiting = s.waitingByPriority.reduce((a, b) => a + b, 0);
+  return (
+    <div className="rounded-lg border border-border bg-card p-4" data-testid={`policy-card-${p.id}`}>
+      <div className="flex items-baseline justify-between gap-2">
+        <h2 className="text-sm font-semibold text-foreground">{p.display_name}</h2>
+        {!p.enabled && <span className="rounded bg-muted px-1.5 text-xs text-muted-foreground">disabled</span>}
+      </div>
+      <div className="mb-3 text-xs text-muted-foreground">
+        {p.provider} / {p.model_pattern} · window {ago(p.window_seconds * 1000)} · pacing {p.min_launch_interval_ms} ms
+      </div>
+      <Row label="Slots" value={`${s.active} / ${p.max_concurrent} (${s.sharedCap} shared, ${p.reserved_slots} for P0)`} />
+      <div className="flex gap-1">
+        {Array.from({ length: p.max_concurrent }, (_, i) => {
+          const pr = slots[i];
+          const reserved = i >= p.max_concurrent - p.reserved_slots;
+          return (
+            <div
+              key={i}
+              data-slot={pr === undefined ? 'free' : `p${pr}`}
+              data-reserved={reserved ? 'yes' : 'no'}
+              title={pr === undefined ? (reserved ? 'free, kept for P0' : 'free') : `${P_LABEL[pr as 0]} running`}
+              className={`h-4 flex-1 rounded ${pr === undefined ? 'bg-muted' : P_BG[pr as 0]} ${reserved ? 'border border-dashed border-orange-500' : ''}`}
+            />
+          );
+        })}
+      </div>
+      <Row label="Held" value={`${waiting}${s.oldestWaitingMs !== null ? ` · longest ${ago(s.oldestWaitingMs)}` : ''}`} />
+      <div className="flex gap-1.5">
+        {s.waitingByPriority.map((n, i) => (
+          <span key={i} className="rounded-full bg-muted px-2 text-xs tabular-nums text-foreground">
+            <i className={`mr-1 inline-block h-2 w-2 rounded-sm ${P_BG[i]}`} />
+            {P_LABEL[i]} {n}
+          </span>
+        ))}
+      </div>
+      <Row label="Window use" value={`${fmtTokens(s.windowTokens)} / ${fmtTokens(p.window_token_budget)} · ${pct(s.utilization)}`} />
+      <div className="relative h-2.5 rounded-full bg-muted">
+        <div className={`h-full rounded-full ${barClass}`} style={{ width: `${(u * 100).toFixed(2)}%` }} />
+        {marks.map(([x, label]) => (
+          <div key={label} title={`${label} at ${pct(x)}`} className="absolute -top-1 h-4 w-px bg-muted-foreground" style={{ left: `${(x * 100).toFixed(2)}%` }} />
+        ))}
+      </div>
+      <svg viewBox="0 0 100 32" preserveAspectRatio="none" className="mt-2 block h-8 w-full" aria-label="Token use across the window">
+        {s.usageSeries.map((b, i) => (
+          <rect key={i} x={i * w + 0.4} width={Math.max(0, w - 0.8)} y={32 - (30 * b.tokens) / max} height={(30 * b.tokens) / max} className="fill-blue-500/70">
+            <title>{`${clock(b.at)}: ${fmtTokens(b.tokens)} tokens`}</title>
+          </rect>
+        ))}
+      </svg>
+      <Row
+        label="Burn rate (15 min)"
+        value={`${fmtTokens(s.burnRatePerHour)}/h${s.projectedHardStopMs !== null ? ` · hard stop in ~${ago(s.projectedHardStopMs)}` : ''}`}
+      />
+      <Row label="Last 24h" value={`${s.admitted24h} started · ${s.preempted24h} preempted · ${s.rateLimited24h} rate limited`} />
+      <div className={`mt-2 text-xs ${s.holdReason ? 'text-amber-600' : 'text-emerald-600'}`} data-testid="hold-reason">
+        {s.holdReason ? `Holding: ${s.holdReason}` : 'Admitting work'}
+      </div>
+    </div>
+  );
+}
+
+function Row({ label, value }: { label: string; value: string }) {
+  return (
+    <div className="mb-1 mt-2.5 flex justify-between gap-2 text-xs text-muted-foreground">
+      <span>{label}</span>
+      <b className="font-semibold tabular-nums text-foreground">{value}</b>
+    </div>
+  );
+}
+
+function Threads({ title, rows, now, empty }: { title: string; rows: ThreadRow[]; now: number; empty: string }) {
+  const nav = useBbNavigate();
+  const rpc = useRpc<typeof rpcContract>();
+  return (
+    <section>
+      <h3 className="mb-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground">{title}</h3>
+      {rows.length === 0 ? (
+        <div className="text-sm text-muted-foreground">{empty}</div>
+      ) : (
+        <table className="w-full border-collapse text-sm" data-testid={`governor-${title.toLowerCase()}`}>
+          <thead>
+            <tr className="border-b border-border text-left text-xs text-muted-foreground">
+              <th className="py-1.5 pr-3 font-medium">Tier</th>
+              <th className="py-1.5 pr-3 font-medium">Thread</th>
+              <th className="py-1.5 pr-3 font-medium">Policy</th>
+              <th className="py-1.5 pr-3 font-medium">{title === 'Held' ? 'Waiting' : 'Running'}</th>
+              <th className="py-1.5 pr-3 font-medium">{title === 'Held' ? 'Why' : 'Tokens'}</th>
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((r) => (
+              <tr key={r.thread_id} className="border-b border-border last:border-0">
+                <td className="py-1.5 pr-3">
+                  <select
+                    aria-label={`Tier for ${r.title ?? r.thread_id}`}
+                    className={`rounded border border-border bg-transparent text-xs font-semibold ${P_TEXT[r.priority as 0]}`}
+                    value={r.priority}
+                    onChange={(e) => void rpc.call('threads.setPriority', { threadId: r.thread_id, priority: Number(e.target.value) })}
+                  >
+                    {P_LABEL.map((l, i) => (
+                      <option key={l} value={i}>
+                        {l}
+                      </option>
+                    ))}
+                  </select>
+                </td>
+                <td className="py-1.5 pr-3">
+                  <button type="button" className="text-left text-foreground underline-offset-2 hover:underline" onClick={() => nav.toThread(r.thread_id)}>
+                    {r.title ?? r.thread_id}
+                  </button>
+                  {r.status === 'preempting' && <span className="ml-2 rounded bg-muted px-1 text-xs text-muted-foreground">stopping</span>}
+                </td>
+                <td className="py-1.5 pr-3 text-muted-foreground">{r.policy_id}</td>
+                <td className="py-1.5 pr-3 tabular-nums">{ago(now - r.since)}</td>
+                <td className="py-1.5 pr-3 text-muted-foreground">{title === 'Held' ? r.reason : fmtTokens(r.tokens)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+    </section>
+  );
+}

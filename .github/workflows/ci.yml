@@ -35,25 +35,14 @@ jobs:
       - run: npm ci
       - name: Lint
         run: npm run lint
-      - name: Typecheck (source and tests)
+      - name: Typecheck
         run: npm run typecheck
-      - name: Unit tests
+      - name: Tests (core, plugin in the SDK fake host, pages)
         run: npm test
-      - name: Build
-        run: npm run build
-      - name: End-to-end tests (real CLI and daemon, fake room-cli)
-        run: npx vitest run test/e2e
-      - name: Spec 7.6 live-validation script against the fake room-cli
+      - name: Runtime install as Cloudroom does it
         run: |
-          export GOVERNOR_ROOM_CLI="$PWD/test/fixtures/fake-room-cli.mjs"
-          export FAKE_ROOM_STATE="$RUNNER_TEMP/fake-room.json"
-          node scripts/validate-live.mjs --project ci --model ci-qwen
-      - name: Package
-        if: matrix.node == 22 && matrix.os == 'ubuntu-latest'
-        run: npm pack
-      - uses: actions/upload-artifact@v4
-        if: matrix.node == 22 && matrix.os == 'ubuntu-latest'
-        with:
-          name: cloudroom-governor-package
-          path: qwickapps-cloudroom-governor-*.tgz
-          retention-days: 14
+          dir="$RUNNER_TEMP/install"
+          git clone --quiet "$PWD" "$dir"
+          cd "$dir" && npm install --ignore-scripts --omit=dev --omit=optional --no-audit --no-fund
+          node -e "const p=require('./package.json'); if(!p.room||!p.room.server||!p.room.app) process.exit(1); console.log('manifest ok:', p.name)"
+          test -f server.ts && test -f app.tsx && test -f skills/usage-governor/SKILL.md

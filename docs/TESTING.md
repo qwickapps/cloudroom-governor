@@ -1,51 +1,49 @@
 # Testing
 
-| Layer | Command | What it covers | room-cli |
-| --- | --- | --- | --- |
-| Unit | `npm test` | admission rule, scheduler, preemption, backoff, crash recovery, reconciler, room-cli parsing, policies, settings, stats, HTTP API, daemon loop, and the spec 7.6 scenario on a fake clock | in-process `FakeRoomCli` (`test/helpers.ts`) |
-| End to end | `npm run test:e2e` | the built CLI and daemon as real processes: the spec 7.6 scenario with live sampling, CLI commands, token accounting, 429 backoff, crash recovery, API token, and the dashboard and settings pages driven in jsdom | `test/fixtures/fake-room-cli.mjs` |
-| Live validation | `npm run validate:live -- --project P --provider X --model M` | spec 7.6 against a real Cloudroom | your `room-cli` |
+`npm test` runs everything below in about two seconds. CI runs typecheck, lint and tests on
+Node 22 and 24 (Linux) and Node 22 (macOS).
 
-## The fake room-cli
+## Core (`test/core`)
 
-`test/fixtures/fake-room-cli.mjs` is an executable stand-in for `room-cli`, with its state in
-`$FAKE_ROOM_STATE`. It implements `--version`, `thread spawn` (and `--help`), `thread list`,
-`thread stop` and `thread --help`, with the documented flags and the assumed ones. It also
-records peak concurrency per model.
+The scheduling logic against an in-memory SQLite database, a fake clock and a fake Cloudroom
+port (`test/helpers.ts`):
 
-- Switches: `FAKE_ROOM_FAIL_SPAWN=429|error`, `FAKE_ROOM_SPAWN_DELAY_MS=N`.
-- Test controls: `fake set-status ID STATUS`, `fake set-tokens ID N`, `fake complete-all`, `fake dump`.
+- `admission.test.ts`: the admission rule (shared vs reserved slots, budget tiers, hard stop,
+  provider hold, pacing).
+- `classify-policies-settings.test.ts`: tier rules, policy matching and validation, seeding,
+  settings.
+- `governor.test.ts`: `decide`, fairness between held threads, rate limits, budget reserve, the
+  control loop (quiet idles, vanished threads, token deltas, a preempted thread that won't stop,
+  stale holds), lifecycle events, and the **spec 7.6 scenario**.
 
-Point the governor at it with `GOVERNOR_ROOM_CLI=/path/to/fake-room-cli.mjs`. That is also a quick
-way to try the dashboard without Cloudroom:
+## Plugin (`test/plugin`)
 
-```bash
-export GOVERNOR_STATE_DIR=$(mktemp -d) GOVERNOR_ROOM_CLI=$PWD/test/fixtures/fake-room-cli.mjs FAKE_ROOM_STATE=$(mktemp)
-node dist/cli/main.js daemon &
-for i in 1 2 3 4; do node dist/cli/main.js enqueue --project demo --model local/qwen4-35b-a3b --priority 2 --role worker --prompt "task $i"; done
-node dist/cli/main.js enqueue --project demo --model local/qwen4-35b-a3b --priority 0 --role director --prompt "urgent"
-open http://127.0.0.1:39890/dashboard
-```
+Loads `server.ts` into the SDK's fake plugin host (`@cloudroom-dev/plugin-sdk/testing`) with the
+real `bb.sdk` adapter, and drives it the way Cloudroom would: dispatch hook contexts, thread
+events, the background service, rpc calls and `room-cli` commands. Includes the spec 7.6 scenario
+end to end through the checkpoint, a reload keeping state, and fail-open behaviour.
+
+## Pages (`test/app`)
+
+Renders the Usage governor page with the SDK's app harness (jsdom), backed by a real plugin
+backend in the fake host, so the pages and the rpc contract are tested together: slots and the
+P0 reserve, running/held tables, changing a tier, opening a thread, realtime refresh, saving and
+rejecting a policy, adding and deleting one, saving global settings.
 
 ## Spec 7.6 scenario
 
-Three tests cover it:
+4 P2 threads and 2 P0 threads on local Qwen (max 4, 1 kept for P0):
 
-- `test/unit/scenario-spec7.test.ts` checks the exact order of events with a fake clock: 3 P2 start
-  and the 4th waits; P0-a takes the reserved slot; P0-b preempts the newest P2 (`p2-2`), which is
-  re-queued ahead of `p2-3`; the queue then drains with a peak of 4 and never more than 3 P2.
-- `test/e2e/spec7-scenario.e2e.test.ts` does the same through real processes. A sampler polls
-  `/api/status` every 40 ms and fails the test on any sample with more than 4 running or more
-  than 3 P2.
-- `test/e2e/validate-live.e2e.test.ts` runs `scripts/validate-live.mjs` against the fake, so the
-  live script is tested in CI before anyone runs it against Cloudroom.
+1. Three P2 threads start; the fourth waits (3 of 3 shared slots in use).
+2. The first P0 starts in the kept slot.
+3. The second P0 finds no slot, so the newest P2 is stopped.
+4. When it stops, its slot goes to the P0, it is asked to carry on, and it waits.
+5. Never more than 4 run. As P0 work ends, held P2s start in the order they were held, and the
+   fourth slot is again kept for P0.
 
-## CI
+## Live (`scripts/validate-live.mjs`)
 
-`.github/workflows/ci.yml` runs on every push to main and every pull request: Node 22 and 24
-on Ubuntu, and Node 22 on macOS. It runs lint, typecheck, unit tests, build, e2e tests, then the
-live-validation script against the fake room-cli, then packs the npm tarball as a build artifact.
-
-`.github/workflows/live-validation.yml` is manual (workflow_dispatch). It runs on a self-hosted
-runner with the label you give (default `cloudroom`) on the Cloudroom machine, and runs the live
-validation with the project, provider and model you enter.
+Runs the same scenario on a real Cloudroom install (see [INSTALL.md](INSTALL.md#live-check-optional)).
+It uses `room-cli usage-governor spawn --tag` to start tagged threads, polls `status --json`, and
+always runs `cleanup --tag` and restores `trust_metadata_p0` at the end. Exit code 0 means every
+check passed.

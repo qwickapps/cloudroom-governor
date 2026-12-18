@@ -1,106 +1,75 @@
 # Deviations from the spec
 
-The spec ([SPEC.md](SPEC.md)) was the starting point. This page lists every place the
-implementation differs from it and why. Each fix has a test, named in brackets.
+The spec ([SPEC.md](SPEC.md)) was the starting point. This page lists where the implementation
+differs from it and why. Tests that cover a point are named in brackets.
 
-## Bugs fixed in the sample code
+## The big one: a native Cloudroom plugin, not a queue beside it
 
-### Scheduler (`src/governor.ts`, `src/admission.ts`)
+The spec has agents call `room-cli governor enqueue …` and a daemon that spawns threads from a
+queue. Cloudroom's plugin SDK (open source, 0.6.x) offers something better: a
+`message.dispatch` checkpoint that every message passes through before a turn starts. The
+governor answers that checkpoint, so:
 
-1. **The reserve stayed closed even while a P0 held it.** The spec shut out non-P0 work whenever
-   free slots were at or below `reserved_slots`. With 1 P0 and 2 P2 running on a 4-slot model,
-   the last slot is a shared one, but the spec still refused it to P2. The reserve is now counted
-   against non-P0 leases: non-P0 work may start while `non-P0 running < max_concurrent - reserved_slots`.
-   This is the "3 shared, 1 P0" reading of Section 4.
-   *[admission: lets non-P0 work use a shared slot while a P0 holds the reserve]*
-2. **Slots could be admitted twice.** `enqueue` fired `void this.tick()` while the control loop
-   also ticked, and a lease was only written after `room-cli thread spawn` returned. Two
-   overlapping ticks could both see the same free slot. Now ticks are serialized, and a
-   `starting` lease is written before the spawn call, so it counts while the spawn is running.
-   *[serializes overlapping ticks…, counts a lease while spawn is in flight]*
-3. **Pacing state lived in memory.** `lastLaunchByModel` reset on restart and wasn't shared
-   between the CLI and the daemon. It is now in the `model_state` table.
-   *[pacing survives a new governor instance]*
-4. **One dispatch per model per tick.** Two P0s arriving together waited a full tick apart, even
-   though P0 skips pacing. The scheduler now loops within a tick until nothing else is admissible.
-   *[lets several P0 tasks start in one pass]*
-5. **Preemption could happen for nothing.** The spec preempted before checking the budget, so at
-   the hard stop it stopped a P2 and then dispatched nothing. Preemption now happens only when the
-   waiting P0 would actually be admitted. *[does not preempt when the budget is at the hard stop]*
-6. **Preempted work lost its place and its prompt grew.** The re-queued task used the lease's
-   `acquired_at` instead of the original enqueue time. Each preemption also added another
-   `[RESUMED…]` prefix. Leases now keep `enqueued_at`. The prefix is added once, and ties within a
-   tier go to the resumed task. *[stops the newest P2…, does not stack the resume prefix…]*
-7. **The "exponential backoff" was fixed.** It was a flat 15 s or 60 s and retried forever. It now
-   doubles per attempt (separate bases for 429s and other errors), is capped, and marks the task
-   `failed` after `max_spawn_attempts`. *[backs off exponentially and gives up…]*
-8. **The spawn could be lost on a crash.** A task marked `dispatched` before the spawn returned
-   was lost if the process died. Every spawned thread's title now carries a `[gov:xxxxxxxx]` tag.
-   On startup, a `starting` lease is matched to a live thread by that tag, or re-queued if none
-   matches. *[matches a starting lease to a live thread…; e2e: recovers a spawn that was in flight]*
-9. **Enqueue didn't validate.** An unknown model failed only at the foreign key, and any role
-   could claim P0. Requests are now validated, and P0 is limited to `director` and `emergency`.
+- **Every thread start is governed**, including threads people start in the app, subagents the
+  agent spawns itself and Automations runs. The spec only governed work that went through
+  `enqueue`.
+- **No queue of prompts.** A held message stays in Cloudroom's own queue, shows the reason on its
+  card, and the user can still send it now or cancel it there.
+- **No daemon or own web server.** The control loop is a plugin background service, the dashboard
+  and settings are pages inside Cloudroom, and the CLI is `room-cli usage-governor …`.
+- **Install is from the Plugins page.**
 
-### Reconciler (`src/reconciler.ts`)
+Because of this, `enqueue`, `cancel`, spawn retries and crash recovery of in-flight spawns are
+gone: Cloudroom owns the message. `room-cli usage-governor spawn` remains for starting a thread
+at a chosen tier.
 
-10. **`estimated_tokens` did two jobs.** It was named an estimate but used as "cumulative tokens
-    already recorded". It is now `tokens_seen`. A counter that goes backwards resets the baseline
-    instead of recording nothing forever. *[resets the baseline when a counter goes backwards]*
-11. **Preempted threads' tokens were never counted.** The reconciler only looked at `running`
-    leases. Preempted leases are now reconciled until their thread is gone (`usage_final`).
-    *[keeps counting tokens a preempted thread used before it stopped]*
-12. **A blip in `thread list` released everything.** A thread missing from one listing was released
-    at once. Missing threads now get `missing_grace_ms` (default 30 s). Plain-text `thread list`
-    output is an error, not "no threads". *[releases a vanished thread only after the grace period;
-    throws on text it cannot read]*
+## Bugs fixed in the spec's scheduling logic
 
-### Daemon (`src/daemon.ts`)
+1. **The P0 reserve stayed closed even while a P0 held it.** The spec refused non-P0 work
+   whenever free slots were at or below `reserved_slots`. With 1 P0 and 2 P2 running on a 4-slot
+   model the last slot is a shared one, but the spec still refused it. The reserve is now counted
+   against non-P0 threads only: non-P0 work may start while `non-P0 running < max - reserved`.
+   *[admission: does not count running P0 threads against the shared slots]*
+2. **Preemption could happen for nothing.** The spec preempted before checking the budget, so at
+   the hard stop it stopped a P2 and then started nothing. Preemption now happens only when the P0
+   could actually start. *[admission: stops everything at the hard stop…]*
+3. **A preempted slot could be taken by someone else.** The spec released the victim's lease at
+   once, so any waiting thread could grab the slot before the P0. The slot now stays counted
+   (`preempting`) until the stopped thread is idle, and goes to the P0.
+   *[spec 7.6: the waiting P2 never takes the freed slot ahead of the P0]*
+4. **One P0 could stop several threads.** Re-asking while a stop was in flight preempted again.
+   A stop in flight for a P0 is now remembered. *[spec 7.6: asking again while the stop is in
+   flight does not stop another thread]*
+5. **Pacing state lived in memory**, reset on restart. It is now in `model_state`.
+6. **Held work lost its place.** Ties within a tier now go to the thread held longest, and a
+   thread that a better one is waiting behind is held. *[starts held threads in tier order, then
+   oldest first]*
+7. **Token counts did two jobs.** `estimated_tokens` was used as "cumulative tokens already
+   recorded". It is now `tokens_seen`; only increases are recorded.
+8. **A blip released everything.** A thread missing from one check was released at once. Missing
+   or newly idle threads now get `missing_grace_ms` (default 30 s). *[tick: frees the slot of a
+   thread that no longer exists]*
+9. **A preempted thread that never stops** would hold its slot forever. After
+   `preempt_timeout_ms` the slot is freed and the thread is asked to resume later. *[gives up on a
+   preempted thread that will not stop]*
+10. **Any role could claim P0.** A P0 from thread metadata now counts only with
+    `trust_metadata_p0`, because any agent can write metadata. Director and emergency are the only
+    P0 roles. *[classify: honours metadata tiers but not a self-declared P0 unless trusted]*
 
-13. **Overlapping loop passes.** `setInterval` with an async body overlapped when room-cli was
-    slow. Passes are now chained with `setTimeout` after each finishes.
-14. **One failure stopped scheduling.** A failing `thread list` threw before `tick()`, so nothing
-    queued could start. The scheduler now runs even when reconcile fails, and the error shows on
-    the dashboard. *[keeps scheduling when room-cli list fails]*
+## Other design changes
 
-## Design changes
+- **Tier from where the thread came from.** Director threads are P0, Automations threads P3,
+  subagents P2, everything else P1; a composer message is at least P1. All configurable.
+- **Provider rate limits** hold the policy until the provider's reset time (from `turn.failed`).
+- **Tier thresholds are per policy** (spec: fixed 55%, 70%, 98%), validated so that
+  P3 ≤ P2 ≤ shared ceiling ≤ hard stop.
+- **Policies match by provider and model pattern**, most specific first, instead of one model id.
+  Seeds: `local-qwen` (any provider, `*qwen*`), `claude-code`, `codex`, `hermes`
+  (`acp-hermes-agent`).
+- **Fail open.** If the governor errors while deciding, the message proceeds and the error is
+  logged. A bug in the governor must not stall the fleet.
+- **Housekeeping.** Ledger rows older than the longest window, and events and thread records older
+  than `retention_days`, are pruned hourly.
 
-- **CLI is `cloudroom-governor …`, not `room-cli governor …`.** Cloudroom's public docs describe
-  no way for a plugin to add `room-cli` subcommands. The governor ships its own binary. If
-  Cloudroom's plugin system can register one, `room-cli governor` can point at it; the arguments
-  are the same.
-- **A daemon with its own web UI.** The spec's `src/index.ts` was only a loop. Raaj also asked for
-  a settings view and a stats dashboard, and Cloudroom documents no plugin UI surface. So the
-  daemon serves both on `127.0.0.1`, with a JSON API (docs/API.md).
-- **Schema additions:** `provider` and `cli_model` on policies (map the governor's model id to
-  room-cli's `--provider` and `--model`), per-tier pause thresholds and a hard stop per policy, SQL
-  `CHECK` constraints, `model_state`, `governor_events`, `settings`, and the queue and lease
-  columns above.
-- **Tier thresholds are per policy.** The spec hard-coded 55%, 70% and 98% for every model. They
-  are now columns with those defaults, validated so that P3 ≤ P2 ≤ shared ceiling ≤ hard stop.
-- **Seed data**: the four spec policies, with a `provider` each (qwen → `opencode`, opus →
-  `claude`, codex → `codex`, hermes → `hermes`). Seeding happens once, so a deleted seed policy
-  stays deleted.
-- **`--parent-self`** reads `ROOM_THREAD_ID` (assumed), because the daemon, not the agent, runs
-  the spawn.
-- **Housekeeping:** ledger rows older than the longest window, events and finished rows older than
-  `retention_days` are pruned hourly.
-
-## Assumptions about room-cli
-
-Checked against cloudroom.dev/docs (subagents, local threads and automations pages, Dec 18 2026).
-
-| Used by the governor | Status | If your room-cli differs |
-| --- | --- | --- |
-| `thread spawn --project --provider --model --title --prompt` | documented | — |
-| `thread list` | documented | — |
-| `$ROOM_PROJECT_ID` default for `--project` | documented | — |
-| `--json` on spawn and list | **assumed** | `settings set use_json_flag false`. Spawn output is then parsed for `id: X` or `thread X`; list needs JSON, so check `doctor` |
-| `--parent ID` on spawn | **assumed** | `settings set parent_flag <flag>` or `""` |
-| local/cloud machine flag | **assumed**, off by default | `settings set machine_flag --machine` |
-| `thread stop ID` | **assumed**; the UI has Stop | `settings set stop_args '["thread","interrupt","{id}"]'` (needed only for preemption) |
-| `thread list --json` fields: `id`/`thread_id`, `status`/`state`, `title`/`name`, `usage.total_tokens` (or `input_tokens + output_tokens`, `tokens.total`, `total_tokens`) | **assumed** | If no token field exists, budgets don't fill; feed usage with `cloudroom-governor usage record` |
-| Statuses that free a slot: `idle stopped completed done archived failed error cancelled` | **assumed** | `settings set terminal_statuses ...` |
-| `$ROOM_THREAD_ID` for `--parent-self` | **assumed** | pass `--parent THREAD_ID` |
-| `CLOUDROOM_PLUGIN_STATE_DIR` | from the spec; not in public docs | `GOVERNOR_STATE_DIR` |
-
-`cloudroom-governor doctor` checks each of these against the installed room-cli.
+What the plugin assumes about Cloudroom's behaviour is listed in
+[ARCHITECTURE.md](ARCHITECTURE.md#whats-assumed-about-cloudroom).
