@@ -63,8 +63,27 @@ export function Dashboard() {
         <div className="rounded-lg border border-amber-500/50 p-3 text-xs text-foreground" data-testid="ungoverned">
           <span className="font-semibold">Not governed:</span>{' '}
           {snap.ungoverned.map((u) => `${u.provider}${u.models.length ? ` (${u.models.join(', ')})` : ''}`).join(' · ')}. No policy covers every model of
-          these providers, so their threads run without limits. Add a policy in Settings to govern them.
+          these providers, so their threads run without limits. The governor adds a policy for each by itself unless that is turned off in Settings or you deleted its policy; you can also add one in Settings.
         </div>
+      )}
+      {snap.lanes.length > 0 && (
+        <section data-testid="lanes">
+          <h3 className="mb-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground">Moved to another model</h3>
+          <table className="w-full border-collapse text-sm">
+            <tbody>
+              {snap.lanes.map((l) => (
+                <tr key={l.thread_id} className="border-b border-border last:border-0">
+                  <td className="py-1.5 pr-3 text-foreground">{l.title ?? l.thread_id}</td>
+                  <td className="py-1.5 pr-3 text-muted-foreground">
+                    {l.home} → {l.current}
+                  </td>
+                  <td className="py-1.5 pr-3 text-muted-foreground">since {clock(l.since)}</td>
+                  <td className="py-1.5 text-muted-foreground">{l.returnTicks > 0 ? `home has room (${l.returnTicks} checks)` : 'home has no room yet'}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </section>
       )}
       <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
         {snap.policies.map((p) => (
@@ -96,6 +115,10 @@ export function Dashboard() {
       </section>
     </div>
   );
+}
+
+function round1(x: number): number {
+  return Math.round(x * 10) / 10;
 }
 
 function Kpi({ value, label }: { value: number; label: string }) {
@@ -130,6 +153,7 @@ function PolicyCard({ s }: { s: PolicyStats }) {
       <div className="flex items-baseline justify-between gap-2">
         <h2 className="text-sm font-semibold text-foreground">{p.display_name}</h2>
         {!p.enabled && <span className="rounded bg-muted px-1.5 text-xs text-muted-foreground">disabled</span>}
+        {s.auto && p.enabled ? <span className="rounded bg-muted px-1.5 text-xs text-muted-foreground">added automatically</span> : null}
       </div>
       <div className="mb-3 text-xs text-muted-foreground">
         {p.provider} / {p.model_pattern} · window {ago(p.window_seconds * 1000)} · pacing {p.min_launch_interval_ms} ms
@@ -188,6 +212,21 @@ function PolicyCard({ s }: { s: PolicyStats }) {
               </span>
             </div>
           ))}
+        </div>
+      )}
+      {s.pace && (
+        <div className="mt-2 text-xs text-muted-foreground" data-testid="pace-line">
+          <span className={s.pace.slack < s.pace.minSlack ? 'text-amber-600' : ''}>
+            Pace line ({s.pace.label}): {round1(s.pace.used)}% used of {round1(s.pace.allowance)}% allowed by now
+            {s.pace.committed > 0 ? ` · ${round1(s.pace.committed)} more forecast for running work` : ''}
+            {s.pace.slack < s.pace.minSlack && s.pace.opensAt !== null ? ` · P2/P3 start again at ${clock(s.pace.opensAt)}` : ''}
+            {s.pace.intervalFactor > 1 ? ` · starts ${round1(s.pace.intervalFactor)}x slower` : ''}
+          </span>
+        </div>
+      )}
+      {s.today && (
+        <div className="text-xs text-muted-foreground" data-testid="today">
+          Today: {round1(s.today.pct)} of {s.today.cap} points of the {s.quotaProvider} account
         </div>
       )}
       {s.budgetNote && (

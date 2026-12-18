@@ -44,9 +44,19 @@ export class FakeCloudroom implements CloudroomPort {
     const total = this.tokens.get(threadId);
     return total === undefined ? null : { total, cached: this.cached.get(threadId) ?? 0 };
   }
-  async usageLimits(providerId: string): Promise<QuotaReading> {
-    this.quotaReads.push(providerId);
-    return this.quota.get(providerId) ?? { status: 'unavailable', error: 'not signed in' };
+  async usageLimits(): Promise<Record<string, QuotaReading>> {
+    this.quotaReads.push('*');
+    return Object.fromEntries(this.quota);
+  }
+  ready: string[] = ['claude-code', 'codex', 'opencode', 'acp-hermes-agent'];
+  async providers(): Promise<string[]> {
+    return this.ready;
+  }
+  moved: { threadId: string; providerId: string; model: string | null }[] = [];
+  failUpdate = false;
+  async updateThread(threadId: string, providerId: string, model: string | null): Promise<void> {
+    if (this.failUpdate) throw new Error('thread is busy');
+    this.moved.push({ threadId, providerId, model });
   }
   async recheck(): Promise<void> {
     this.rechecks++;
@@ -100,6 +110,7 @@ export function policy(over: Partial<ModelPolicy> = {}): ModelPolicy {
     p3_pause_pct: 0.55,
     hard_stop_pct: 0.98,
     quota_provider: null,
+    fallbacks: '',
     enabled: 1,
     updated_at: T0,
     ...over,

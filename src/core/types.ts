@@ -41,6 +41,12 @@ export interface ModelPolicy {
    * `bb.sdk.system.usageLimits`. Null: the policy uses its own token budget.
    */
   quota_provider: string | null;
+  /**
+   * Alternative lanes, in order, for P2/P3/P0 work this policy can't admit: comma-separated
+   * `provider` or `provider:model` (e.g. `codex, acp-hermes-lead:custom:qwen4-think:default_model`).
+   * Empty: no alternatives; the work waits.
+   */
+  fallbacks: string;
   enabled: number;
   updated_at: number;
 }
@@ -98,7 +104,11 @@ export type EventKind =
   | 'stop_failed'
   | 'resume_failed'
   | 'hard_stop'
-  | 'quota_unavailable';
+  | 'quota_unavailable'
+  | 'rerouted'
+  | 'returned'
+  | 'reroute_failed'
+  | 'auto_policy';
 
 export interface GovernorEvent {
   id: number;

@@ -68,6 +68,38 @@ export interface GovernorSettings {
    * reading can't show yet. Stops a burst of starts between two readings overshooting a threshold.
    */
   inflight_reserve: number;
+  /** A turn's length until the governor has seen some on a policy (for the forecast of running work). */
+  turn_estimate_ms: number;
+  /** Hold P2/P3 to each account window's stepped pace line, and slow starts as slack shrinks. */
+  pace_line_enabled: boolean;
+  /** Points of each window kept back from the pace line until the window's end (route_lead RESERVE). */
+  pace_reserve_pct: number;
+  /** P2/P3 work needs at least this many points of slack below the pace line (route_lead MIN_SLACK). */
+  min_slack_pct: number;
+  /** Most of an account's longest window P2/P3 work may use per day, in points (route_lead HARNESS_DAY_CAP). */
+  account_day_cap_pct: number;
+  /** Most of an account's longest window one P2/P3 thread may use per day, in points (route_lead LEAD_DAY_CAP). */
+  thread_day_cap_pct: number;
+  /** Move held work to a policy's fallback lanes when one can take it now. */
+  reroute_enabled: boolean;
+  /** A rerouted thread goes home after this many checks in a row with its home lane eligible... */
+  return_ticks: number;
+  /** ...counted at most once per this many ms... */
+  return_tick_gap_ms: number;
+  /** ...and not before it has spent this long on the alternative. */
+  min_dwell_ms: number;
+  /** Operator switch: hold every new non-P0 start (the fleet's dispatch hold). */
+  hold_new_work: boolean;
+  /** Add a policy by itself for each ready provider that no policy covers. */
+  auto_policies: boolean;
+  /** Slots of an automatically added policy. */
+  auto_max_concurrent: number;
+  /**
+   * Account usage (0..1) at which even P0 (the Director) is held: the provider would refuse it
+   * anyway. Between a policy's hard stop and this, P0 draws on the reserve, but only when no
+   * fallback lane can take it.
+   */
+  p0_stop_pct: number;
 }
 
 export const DEFAULT_SETTINGS: GovernorSettings = {
@@ -85,7 +117,7 @@ export const DEFAULT_SETTINGS: GovernorSettings = {
   default_priority: 1,
   composer_priority: 1,
   trust_metadata_p0: false,
-  rate_limit_hold_ms: 60_000,
+  rate_limit_hold_ms: 1_800_000,
   waiter_stale_ms: 10 * 60_000,
   retention_days: 14,
   quota_poll_ms: 60_000,
@@ -102,6 +134,20 @@ export const DEFAULT_SETTINGS: GovernorSettings = {
   level_resume_gap: 0.05,
   drop_confirm_points: 5,
   inflight_reserve: 0.02,
+  turn_estimate_ms: 600_000,
+  pace_line_enabled: true,
+  pace_reserve_pct: 10,
+  min_slack_pct: 3,
+  account_day_cap_pct: 14,
+  thread_day_cap_pct: 6,
+  reroute_enabled: true,
+  return_ticks: 2,
+  return_tick_gap_ms: 240_000,
+  min_dwell_ms: 1_800_000,
+  hold_new_work: false,
+  auto_policies: true,
+  auto_max_concurrent: 4,
+  p0_stop_pct: 0.99,
 };
 
 type Validator = (v: unknown) => string | null;
@@ -145,6 +191,20 @@ const VALIDATORS: Record<keyof GovernorSettings, Validator> = {
   level_resume_gap: isFrac,
   drop_confirm_points: isInt(1, 100),
   inflight_reserve: isFrac,
+  turn_estimate_ms: isInt(10_000),
+  pace_line_enabled: isBool,
+  pace_reserve_pct: isInt(0, 50),
+  min_slack_pct: isInt(0, 50),
+  account_day_cap_pct: isInt(1, 100),
+  thread_day_cap_pct: isInt(1, 100),
+  reroute_enabled: isBool,
+  return_ticks: isInt(1, 20),
+  return_tick_gap_ms: isInt(0),
+  min_dwell_ms: isInt(0),
+  hold_new_work: isBool,
+  auto_policies: isBool,
+  auto_max_concurrent: isInt(1, 100),
+  p0_stop_pct: isFrac,
 };
 
 export const SETTING_KEYS = Object.keys(VALIDATORS) as (keyof GovernorSettings)[];

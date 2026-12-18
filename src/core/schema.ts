@@ -153,6 +153,52 @@ export const MIGRATIONS: string[] = [
     level INTEGER NOT NULL DEFAULT 0,
     below INTEGER NOT NULL DEFAULT 0
   )`,
+  // Daily burn of each account's longest window, and its share per thread (split equally among the
+  // threads running on that account when the usage rose), for the daily caps.
+  `CREATE TABLE IF NOT EXISTS quota_day_burn (
+    provider TEXT NOT NULL,
+    day TEXT NOT NULL,
+    pct REAL NOT NULL DEFAULT 0,
+    PRIMARY KEY (provider, day)
+  )`,
+  `CREATE TABLE IF NOT EXISTS thread_day_burn (
+    thread_id TEXT NOT NULL,
+    provider TEXT NOT NULL,
+    day TEXT NOT NULL,
+    pct REAL NOT NULL DEFAULT 0,
+    PRIMARY KEY (thread_id, provider, day)
+  )`,
+  // Lanes: a thread moved off its home model to an alternative, and when it may go back.
+  `CREATE TABLE IF NOT EXISTS thread_lanes (
+    thread_id TEXT PRIMARY KEY,
+    home_provider TEXT NOT NULL,
+    home_model TEXT,
+    current_provider TEXT NOT NULL,
+    current_model TEXT,
+    since INTEGER NOT NULL,
+    return_ok_ticks INTEGER NOT NULL DEFAULT 0,
+    last_tick_at INTEGER NOT NULL DEFAULT 0,
+    switching INTEGER NOT NULL DEFAULT 0
+  )`,
+  `ALTER TABLE policies ADD COLUMN fallbacks TEXT NOT NULL DEFAULT ''`,
+  `UPDATE policies SET fallbacks = 'codex' WHERE id = 'claude-code' AND fallbacks = ''`,
+  `UPDATE policies SET fallbacks = 'claude-code' WHERE id = 'codex' AND fallbacks = ''`,
+  // Providers the governor has added a policy for by itself (or found one already covered), so a
+  // policy the operator deletes is not added again.
+  `CREATE TABLE IF NOT EXISTS auto_policy_seen (
+    provider TEXT PRIMARY KEY,
+    policy_id TEXT,
+    created_at INTEGER NOT NULL
+  )`,
+  // Forecast inputs: how much of a window one running thread uses per minute (learned from
+  // readings), and how long a turn on a policy lasts (learned from leases).
+  `CREATE TABLE IF NOT EXISTS window_rates (
+    provider TEXT NOT NULL,
+    label TEXT NOT NULL,
+    per_thread_per_min REAL NOT NULL,
+    PRIMARY KEY (provider, label)
+  )`,
+  `ALTER TABLE model_state ADD COLUMN avg_turn_ms REAL`,
 ];
 
 /** Default policies, from the spec's Section 4, mapped to Cloudroom provider ids. Seeded once. */
@@ -169,6 +215,7 @@ export const SEED_POLICIES = [
     reserved_budget_pct: 0.25,
     min_launch_interval_ms: 2000,
     quota_provider: null,
+    fallbacks: '',
   },
   {
     id: 'claude-code',
@@ -182,6 +229,7 @@ export const SEED_POLICIES = [
     reserved_budget_pct: 0.2,
     min_launch_interval_ms: 5000,
     quota_provider: 'claude-code',
+    fallbacks: 'codex',
   },
   {
     id: 'codex',
@@ -195,6 +243,7 @@ export const SEED_POLICIES = [
     reserved_budget_pct: 0.2,
     min_launch_interval_ms: 4000,
     quota_provider: 'codex',
+    fallbacks: 'claude-code',
   },
   {
     id: 'hermes',
@@ -208,6 +257,7 @@ export const SEED_POLICIES = [
     reserved_budget_pct: 0.15,
     min_launch_interval_ms: 1500,
     quota_provider: null,
+    fallbacks: '',
   },
 ] as const;
 
@@ -230,9 +280,9 @@ export function seedPolicies(db: DB, now: number): void {
   const insert = db.prepare(`
     INSERT OR IGNORE INTO policies
       (id, display_name, provider, model_pattern, max_concurrent, reserved_slots, window_seconds,
-       window_token_budget, reserved_budget_pct, min_launch_interval_ms, quota_provider, updated_at)
+       window_token_budget, reserved_budget_pct, min_launch_interval_ms, quota_provider, fallbacks, updated_at)
     VALUES (@id, @display_name, @provider, @model_pattern, @max_concurrent, @reserved_slots, @window_seconds,
-            @window_token_budget, @reserved_budget_pct, @min_launch_interval_ms, @quota_provider, @now)
+            @window_token_budget, @reserved_budget_pct, @min_launch_interval_ms, @quota_provider, @fallbacks, @now)
   `);
   db.transaction(() => {
     for (const p of SEED_POLICIES) insert.run({ ...p, now });

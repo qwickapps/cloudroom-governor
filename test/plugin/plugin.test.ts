@@ -46,7 +46,8 @@ async function load() {
       system: {
         usageLimits: (args?: { providerId?: string }) => {
           const providerId = args?.providerId;
-          return providerId && usage[providerId] ? { [providerId]: usage[providerId] } : {};
+          if (!providerId) return { ...usage };
+          return usage[providerId] ? { [providerId]: usage[providerId] } : {};
         },
         providerStates: () => ({ providers: hostProviders.map((providerId) => ({ providerId, status: 'ready' })) }),
       } as never,
@@ -304,7 +305,9 @@ describe('review fixes through the plugin', () => {
     expect(card.utilization).toBeCloseTo(0.85);
     expect(card.quota?.windows.map((w) => w.label)).toEqual(['5h', 'weekly']);
     expect(s.policies.find((p) => p.policy.id === 'codex')!.budgetNote).toMatch(/account usage unavailable/);
-    expect(s.ungoverned.map((u) => u.provider)).toEqual(['opencode', 'pi']);
+    // Providers no policy covered got one of their own, so nothing runs ungoverned.
+    expect(s.ungoverned).toEqual([]);
+    expect(s.policies.map((p) => p.policy.id)).toEqual(expect.arrayContaining(['auto-opencode', 'auto-pi']));
     expect((await dispatch('w', { provider: 'claude-code', model: 'opus' })).action).toBe('wait');
     expect((await dispatch('boss', { provider: 'claude-code', model: 'opus', origin: 'director' })).action).toBe('proceed');
   });

@@ -5,52 +5,107 @@ export interface ModelLoad {
   active: number;
   /** Of those, how many are P0. */
   activeP0: number;
-  /** Tokens used in the rolling window / window_token_budget. */
+  /** How full the budget is: account usage when read, else tokens in the window / window_token_budget. */
   utilization: number;
   /** ms since the last admitted start on this policy. */
   msSinceLastLaunch: number;
   /** ms left on a provider rate-limit hold; 0 when none. */
   providerHoldMs: number;
   /**
-   * Least important tier the usage pace allows (3 = no limit from pace). At the current rate a
+   * Least important tier the usage projection allows (3 = no limit from it). At the current rate a
    * usage window would reach its limit before it resets: P3 is held; well before: P2 too.
    */
   paceMaxPriority?: Priority;
-  /** Words for the pace hold, e.g. "at this pace the 5h window is used up at 14:20, before it resets at 16:00". */
   paceReason?: string | null;
+  /**
+   * Points of slack below the stepped pace line of the tightest account window (allowance minus
+   * used). Null when no account window with a known length applies.
+   */
+  slack?: number | null;
+  /** That window's label, for the reason. */
+  slackLabel?: string | null;
+  /** How far it is used and what its pace line allows by now, in percent. */
+  slackUsed?: number | null;
+  /** Points running work and one more start are forecast to use (already taken off `slack`). */
+  slackCommitted?: number | null;
+  slackAllowance?: number | null;
+  /**
+   * The fullest account window (0..1), for the hard stop. `utilization` drives the tier
+   * thresholds and, with the pace line on, leaves out windows that have a pace line.
+   */
+  peak?: number;
+  /** Slack plus the pace reserve: P1 may use the line and the reserve, not past it. */
+  p1Slack?: number | null;
+  /** When that window's pace line next rises above what is used. */
+  opensAt?: number | null;
+  /** P2/P3 need at least this much slack (min_slack_pct). */
+  minSlack?: number;
+  /** Multiplier on min_launch_interval_ms as slack shrinks (1 = full speed). */
+  intervalFactor?: number;
+  /** The account is used up (at p0_stop_pct of a window): nothing starts, P0 included. */
+  exhausted?: { reason: string; until: number | null } | null;
+  /** The account's daily cap is reached: P2/P3 wait until the day ends. */
+  dayCap?: { reason: string; until: number } | null;
+  /** The operator's hold on new work. */
+  holdNew?: boolean;
 }
+
+/** Why work is held: lets the router tell a capacity hold (worth moving for) from a queue. */
+export type HoldKind = 'rate_limit' | 'exhausted' | 'hard_stop' | 'slots' | 'budget' | 'pace' | 'day_cap' | 'interval' | 'operator';
+
+/** Holds that mean this lane has no budget to give, so the work may move to another lane. */
+export const CAPACITY_HOLDS: readonly HoldKind[] = ['rate_limit', 'exhausted', 'hard_stop', 'budget', 'pace', 'day_cap'];
 
 export interface Admission {
   /** A P0 thread could start now. */
   p0: boolean;
+  /** Why P0 can't start (null when it can). */
+  p0Kind: HoldKind | null;
   /** Least important tier (highest number) a non-P0 thread may start at now; -1 = none. */
   maxNonP0Priority: Priority | -1;
   /** Why non-P0 work is held, in words for the dashboard and the queued card. Null when it isn't. */
   holdReason: string | null;
-  /** When the hold is a timer (pacing or a provider hold): ms until it may clear. */
+  /** The kind of hold on the tiers that are held. */
+  kind: HoldKind | null;
+  /** When the hold is a timer (pacing, a provider hold, the pace line, a day cap): ms until it may clear. */
   retryInMs: number | null;
 }
 
 /**
- * The admission rule for one policy. Pure, so the scheduler, the dashboard and tests share it.
+ * The admission rule for one policy. Pure, so the scheduler, the dashboard, the router and tests
+ * share it. In order:
  *
  *  - Provider rate-limit hold: nothing starts, P0 included (the provider would refuse it).
- *  - Hard stop: no non-P0 work starts. P0 is never held by a budget, only by slots and
- *    rate-limit holds, because the budget reserve exists for it.
+ *  - Account used up (p0_stop_pct of a window): nothing starts, P0 included, until the reset.
+ *  - Hard stop: only P0 starts (on the reserve). The router first tries to move P0 elsewhere.
  *  - P0: any free slot.
- *  - Non-P0: a free *shared* slot (max - reserved, counted against non-P0 threads only),
- *    the shared budget (below 1 - reserved_budget_pct), the pacing interval, and the tier's
- *    own budget threshold (P3 below p3_pause_pct, P2 below p2_pause_pct).
+ *  - Operator hold: no non-P0 work.
+ *  - Non-P0: a free shared slot, the shared budget, the tier's budget threshold, the account's
+ *    daily cap (P2/P3), the pace line (P2/P3 need min_slack_pct of slack; they start again when
+ *    the line opens), the projection hold, and the launch interval stretched as slack shrinks.
  */
-export function admit(policy: ModelPolicy, load: ModelLoad): Admission {
-  if (load.providerHoldMs > 0) {
-    return { p0: false, maxNonP0Priority: -1, holdReason: `provider is rate limited for ${secs(load.providerHoldMs)}`, retryInMs: load.providerHoldMs };
+export function admit(policy: ModelPolicy, load: ModelLoad, now = 0): Admission {
+  const held = (kind: HoldKind, reason: string, retryInMs: number | null, p0: boolean, p0Kind: HoldKind | null = null, max: Priority | -1 = -1): Admission => ({
+    p0,
+    p0Kind: p0 ? null : p0Kind ?? kind,
+    maxNonP0Priority: max,
+    holdReason: reason,
+    kind,
+    retryInMs,
+  });
+  if (load.providerHoldMs > 0) return held('rate_limit', `provider is rate limited for ${secs(load.providerHoldMs)}`, load.providerHoldMs, false);
+  if (load.exhausted) {
+    const left = load.exhausted.until !== null ? Math.max(1000, load.exhausted.until - now) : null;
+    return held('exhausted', load.exhausted.reason, left, false);
   }
   const free = policy.max_concurrent - load.active;
   const p0 = free > 0;
-  if (load.utilization >= policy.hard_stop_pct) {
-    return { p0, maxNonP0Priority: -1, holdReason: `budget at the hard stop (${pct(load.utilization)} used); only P0 starts`, retryInMs: null };
+  const p0Kind: HoldKind | null = p0 ? null : 'slots';
+  const peak = Math.max(load.peak ?? 0, load.utilization);
+  if (peak >= policy.hard_stop_pct) {
+    return held('hard_stop', `budget at the hard stop (${pct(peak)} used); only P0 starts`, null, p0, p0Kind);
   }
+  if (load.holdNew) return held('operator', 'new work is on hold (operator switch)', null, p0, p0Kind);
 
   let byBudget: Priority = 3;
   let budgetReason: string | null = null;
@@ -67,25 +122,46 @@ export function admit(policy: ModelPolicy, load: ModelLoad): Admission {
 
   const sharedCap = policy.max_concurrent - policy.reserved_slots;
   const nonP0Active = load.active - load.activeP0;
-  if (free <= 0) return { p0, maxNonP0Priority: -1, holdReason: `${load.active} of ${policy.max_concurrent} threads running`, retryInMs: null };
-  if (nonP0Active >= sharedCap)
-    return {
-      p0,
-      maxNonP0Priority: -1,
-      holdReason: `${nonP0Active} of ${sharedCap} shared slots in use; ${policy.reserved_slots} kept for P0`,
-      retryInMs: null,
-    };
-  if (byBudget === 0) return { p0, maxNonP0Priority: -1, holdReason: budgetReason, retryInMs: null };
-  if (load.msSinceLastLaunch < policy.min_launch_interval_ms) {
-    const left = policy.min_launch_interval_ms - load.msSinceLastLaunch;
-    return { p0, maxNonP0Priority: -1, holdReason: `pacing launches; next start in ${secs(left)}`, retryInMs: left };
+  if (free <= 0) return held('slots', `${load.active} of ${policy.max_concurrent} threads running`, null, p0, p0Kind);
+  if (nonP0Active >= sharedCap) {
+    return held('slots', `${nonP0Active} of ${sharedCap} shared slots in use; ${policy.reserved_slots} kept for P0`, null, p0, p0Kind);
+  }
+  if (byBudget === 0) return held('budget', budgetReason!, null, p0, p0Kind);
+
+  // Tiers the budget, day cap, pace line and projection allow: the strictest wins.
+  const st: { max: Priority; kind: HoldKind | null; reason: string | null; retry: number | null } = {
+    max: byBudget,
+    kind: budgetReason ? 'budget' : null,
+    reason: budgetReason,
+    retry: null,
+  };
+  const tighten = (tier: Priority, k: HoldKind, why: string, retryMs: number | null) => {
+    if (tier < st.max) Object.assign(st, { max: tier, kind: k, reason: why, retry: retryMs });
+  };
+  if (load.dayCap) tighten(1, 'day_cap', load.dayCap.reason, Math.max(1000, load.dayCap.until - now));
+  const minSlack = load.minSlack ?? 0;
+  if (load.slack !== null && load.slack !== undefined && load.slack < minSlack) {
+    const opens = load.opensAt ?? null;
+    tighten(
+      1,
+      'pace',
+      `${load.slackLabel ?? 'usage'} window is at ${round1(load.slackUsed ?? 0)}%${load.slackCommitted ? ` (${round1(load.slackCommitted)} more forecast for running work and this start)` : ''}; its pace line allows ${round1(load.slackAllowance ?? 0)}% by now, less ${minSlack} points kept spare${opens !== null ? `; P2 and P3 start again at ${hhmm(opens)}` : ''}`,
+      opens !== null ? Math.max(1000, opens - now) : null,
+    );
+  }
+  if (load.p1Slack !== null && load.p1Slack !== undefined && load.p1Slack < 0) {
+    tighten(0, 'pace', `${load.slackLabel ?? 'usage'} window is at ${round1(load.slackUsed ?? 0)}%, past its pace line and the reserve; only P0 starts`, null);
   }
   const pace = load.paceMaxPriority ?? 3;
-  if (pace < byBudget) {
-    if (pace === 0) return { p0, maxNonP0Priority: -1, holdReason: load.paceReason ?? 'usage pace too high', retryInMs: null };
-    return { p0, maxNonP0Priority: pace, holdReason: load.paceReason ?? 'usage pace too high', retryInMs: null };
+  if (pace < st.max) tighten(pace, 'pace', load.paceReason ?? 'usage pace too high', null);
+  if (st.max === 0) return held(st.kind ?? 'budget', st.reason ?? 'held', st.retry, p0, p0Kind);
+
+  const interval = policy.min_launch_interval_ms * (load.intervalFactor ?? 1);
+  if (load.msSinceLastLaunch < interval) {
+    const left = Math.ceil(interval - load.msSinceLastLaunch);
+    return held('interval', `pacing launches${(load.intervalFactor ?? 1) > 1 ? ` (${round1(load.intervalFactor!)}x slower near the pace line)` : ''}; next start in ${secs(left)}`, left, p0, p0Kind);
   }
-  return { p0, maxNonP0Priority: byBudget, holdReason: budgetReason, retryInMs: null };
+  return { p0, p0Kind, maxNonP0Priority: st.max, holdReason: st.reason, kind: st.kind, retryInMs: st.retry };
 }
 
 /** Whether a thread of this priority may start under this admission. */
@@ -93,10 +169,24 @@ export function allows(adm: Admission, priority: Priority): boolean {
   return priority === 0 ? adm.p0 : adm.maxNonP0Priority >= priority;
 }
 
+/** The kind of hold that stops this priority (null when it may start). */
+export function holdKindFor(adm: Admission, priority: Priority): HoldKind | null {
+  if (allows(adm, priority)) return null;
+  return priority === 0 ? adm.p0Kind : adm.kind;
+}
+
 function pct(x: number): string {
   return `${Math.round(x * 1000) / 10}%`;
 }
 
+function round1(x: number): number {
+  return Math.round(x * 10) / 10;
+}
+
 function secs(ms: number): string {
   return ms < 1000 ? `${ms} ms` : `${Math.ceil(ms / 1000)} s`;
+}
+
+function hhmm(t: number): string {
+  return new Date(t).toISOString().slice(11, 16) + ' UTC';
 }

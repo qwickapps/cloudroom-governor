@@ -1,6 +1,6 @@
 {
   "name": "room-plugin-usage-governor",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "private": true,
   "type": "module",
   "description": "Per-model concurrency caps, launch pacing, rolling token budgets and P0 preemption for Cloudroom threads.",

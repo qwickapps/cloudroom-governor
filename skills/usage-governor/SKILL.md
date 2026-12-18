@@ -1,6 +1,6 @@
 ---
 name: usage-governor
-description: How the usage governor holds and starts threads, and the `room-cli usage-governor` commands to check capacity, change a thread's tier, or start a thread at a chosen tier. Use when a message is held by the usage governor, before starting many subagents, or when asked about model capacity or token budgets.
+description: How the usage governor holds, paces and moves threads, and the `room-cli usage-governor` commands to check capacity, change a thread's tier, or start a thread at a chosen tier. Use when a message is held by the usage governor, when your thread was moved to another model, before starting many subagents, or when asked about model capacity, account usage or token budgets.
 ---
 
 # Usage governor
@@ -8,7 +8,13 @@ description: How the usage governor holds and starts threads, and the `room-cli 
 Every message that starts a turn passes through the usage governor. It decides per model
 whether the thread may start now. You do not need to ask it for permission; just start threads
 as usual. A held message shows "Usage governor: <reason>" on its queued card and starts on its
-own when a slot frees.
+own when a slot frees or the account's pace line opens.
+
+Each provider account is paced through its week (and each 5-hour window through its hours): day
+N may use about N/7 of the week. When an account is at its line, your thread may be moved to
+another model that has room (for example Claude Code to Codex) before its next turn, and moved
+back later. Carry on as before; the thread's history comes with it. A model you or the user
+picked for a message is never changed.
 
 ## Tiers
 

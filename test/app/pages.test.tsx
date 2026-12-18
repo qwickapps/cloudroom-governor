@@ -121,9 +121,12 @@ describe('dashboard budget and coverage', () => {
     expect(windows.querySelector('[data-window="5h"]')!.textContent).toMatch(/5h: 20\.0%/);
     expect(windows.querySelector('[data-window="weekly"]')!.textContent).toMatch(/weekly: 40\.0%/);
     expect(within(codex).getByText(/Account usage/)).toBeTruthy();
+    // The tightest window's pace line: the weekly one, a day before its reset (day 7 allows 90%).
+    expect(within(codex).getByTestId('pace-line').textContent).toMatch(/Pace line \(codex 5h\)|Pace line \(codex weekly\)/);
     const claude = screen.getByTestId('policy-card-claude-code');
     expect(within(claude).getByTestId('budget-note').textContent).toMatch(/using the token budget/);
-    expect(screen.getByTestId('ungoverned').textContent).toMatch(/pi/);
+    // pi had no policy: the governor added one by itself.
+    expect(screen.getByTestId('policy-card-auto-pi')).toBeTruthy();
     expect(screen.getByText(/not cut short/)).toBeTruthy();
   });
 });

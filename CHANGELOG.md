@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.3.0 (unreleased)
+
+Adaptive pacing from the fleet's lane router, inside the governor's queue.
+
+- Every provider account's usage windows are read in one call; a policy for one provider uses
+  its account by itself when it reports usage. Readings out of range, or resetting more than 8
+  days out, are refused.
+- Pace line per window (day N of a week allows N/7, hour N of a 5-hour window N/5, less a
+  10-point reserve). P2/P3 need 3 points of slack after a forecast of what running work will
+  still use; held work gets `sendAt` at the step that opens and starts again by itself. P1 may
+  use the line and the reserve. Starts slow down up to 4x as slack shrinks. The fixed 55/70/80%
+  thresholds now apply only to token budgets and windows of unknown length.
+- Daily caps: 14 points of an account's week per day for P2/P3, 6 per agent thread.
+- Lanes: a policy's `fallbacks` (seeded Claude Code ↔ Codex). Held agent work moves to the
+  eligible lane with the most slack per day, with `threads.update` at a turn boundary, and goes
+  home after 2 checks and 30 minutes. Picked models and messages a person sent are never moved.
+- The Director is governed: it moves rather than spend a lane's reserve, and waits when a window
+  is used up (`p0_stop_pct`).
+- Policies added by themselves for ready providers nothing covers (`auto-<provider>`).
+- Operator switches: `hold_new_work`, `pace_line_enabled`, `reroute_enabled`, `auto_policies`.
+- Rate-limit hold without a reset time: 30 minutes (was 1).
+- Dashboard and `status` show the pace line, today's use, moved threads and automatic policies.
+- Replay tests: a week of fleet work with no governor, 0.2's limits, and adaptive pacing.
+
 ## 0.2.1 (unreleased)
 
 Fixes from the review of PR #1.

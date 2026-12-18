@@ -30,6 +30,7 @@ const DEFAULTS: Omit<ModelPolicy, 'id' | 'updated_at'> = {
   p3_pause_pct: 0.55,
   hard_stop_pct: 0.98,
   quota_provider: null,
+  fallbacks: '',
   enabled: 1,
 };
 
@@ -112,6 +113,8 @@ export function validatePolicy(p: Omit<ModelPolicy, 'updated_at'>): string[] {
   if (p.enabled !== 0 && p.enabled !== 1) errs.push('enabled must be 0 or 1');
   if (p.quota_provider !== null && p.quota_provider !== undefined && (typeof p.quota_provider !== 'string' || /\s/.test(p.quota_provider)))
     errs.push('quota_provider must be a provider id, or empty for the token budget');
+  if (typeof p.fallbacks !== 'string' || (p.fallbacks.trim() !== '' && parseLanes(p.fallbacks).some((l) => !/^[a-z0-9][a-z0-9._-]*$/i.test(l.provider))))
+    errs.push('fallbacks must be comma-separated provider or provider:model entries');
   if (errs.length === 0) {
     if (p.reserved_slots > p.max_concurrent) errs.push('reserved_slots cannot exceed max_concurrent');
     if (p.p3_pause_pct > p.p2_pause_pct) errs.push('p3_pause_pct must be at most p2_pause_pct (P3 pauses first)');
@@ -133,6 +136,8 @@ export function coercePolicyInput(input: Record<string, unknown>): PolicyInput {
       else if (k === 'enabled' && typeof v === 'string' && /^(true|false|on|off|yes|no)$/i.test(v))
         out[k] = /^(true|on|yes)$/i.test(v) ? 1 : 0;
       else out[k] = typeof v === 'string' && v.trim() !== '' ? Number(v) : v;
+    } else if (k === 'fallbacks') {
+      out[k] = v === null ? '' : String(v).trim();
     } else if (k === 'quota_provider') {
       out[k] = v === null || (typeof v === 'string' && v.trim() === '') ? null : String(v).trim();
     } else {
@@ -158,17 +163,17 @@ export function upsertPolicy(db: DB, input: PolicyInput, now: number): ModelPoli
     INSERT INTO policies
       (id, display_name, provider, model_pattern, max_concurrent, reserved_slots, window_seconds,
        window_token_budget, reserved_budget_pct, min_launch_interval_ms, p2_pause_pct, p3_pause_pct,
-       hard_stop_pct, quota_provider, enabled, updated_at)
+       hard_stop_pct, quota_provider, fallbacks, enabled, updated_at)
     VALUES (@id, @display_name, @provider, @model_pattern, @max_concurrent, @reserved_slots, @window_seconds,
        @window_token_budget, @reserved_budget_pct, @min_launch_interval_ms, @p2_pause_pct, @p3_pause_pct,
-       @hard_stop_pct, @quota_provider, @enabled, @updated_at)
+       @hard_stop_pct, @quota_provider, @fallbacks, @enabled, @updated_at)
     ON CONFLICT(id) DO UPDATE SET
       display_name = excluded.display_name, provider = excluded.provider, model_pattern = excluded.model_pattern,
       max_concurrent = excluded.max_concurrent, reserved_slots = excluded.reserved_slots,
       window_seconds = excluded.window_seconds, window_token_budget = excluded.window_token_budget,
       reserved_budget_pct = excluded.reserved_budget_pct, min_launch_interval_ms = excluded.min_launch_interval_ms,
       p2_pause_pct = excluded.p2_pause_pct, p3_pause_pct = excluded.p3_pause_pct,
-      hard_stop_pct = excluded.hard_stop_pct, quota_provider = excluded.quota_provider, enabled = excluded.enabled,
+      hard_stop_pct = excluded.hard_stop_pct, quota_provider = excluded.quota_provider, fallbacks = excluded.fallbacks, enabled = excluded.enabled,
       updated_at = excluded.updated_at
   `).run({
     id: merged.id,
@@ -185,6 +190,7 @@ export function upsertPolicy(db: DB, input: PolicyInput, now: number): ModelPoli
     p3_pause_pct: merged.p3_pause_pct,
     hard_stop_pct: merged.hard_stop_pct,
     quota_provider: merged.quota_provider ?? null,
+    fallbacks: merged.fallbacks ?? '',
     enabled: merged.enabled,
     updated_at: now,
   });
@@ -206,4 +212,21 @@ export function deletePolicy(db: DB, id: string): void {
 
 function stripUndefined<T extends object>(o: T): Partial<T> {
   return Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined)) as Partial<T>;
+}
+
+export interface Lane {
+  provider: string;
+  model: string | null;
+}
+
+/** Parse a fallbacks list: "codex, acp-hermes-lead:custom:qwen4-think:default_model". */
+export function parseLanes(text: string): Lane[] {
+  return text
+    .split(',')
+    .map((x) => x.trim())
+    .filter(Boolean)
+    .map((x) => {
+      const i = x.indexOf(':');
+      return i < 0 ? { provider: x, model: null } : { provider: x.slice(0, i), model: x.slice(i + 1) || null };
+    });
 }

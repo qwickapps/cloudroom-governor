@@ -212,7 +212,7 @@ describe('rate-limit reset times', () => {
     const { core, clock } = setup();
     await core.decide(cl('t'));
     core.rateLimited('t', [{ status: 'unknown', resetsAtMs: clock.t + 86_400_000 }]);
-    expect(core.load(pol(core, 'claude-code')).providerHoldMs).toBe(60_000);
+    expect(core.load(pol(core, 'claude-code')).providerHoldMs).toBe(1_800_000); // 30 min, as the fleet's COOLDOWN
   });
 });
 
@@ -226,19 +226,21 @@ describe('budget from the account usage windows', () => {
   });
 
   it('reads the 5h and weekly windows, and the stricter one wins', async () => {
-    const { core, cloud, clock } = setup();
+    const { core, cloud, clock, db } = setup();
+    updateSettings(db, { reroute_enabled: false });
     cloud.quota.set('claude-code', ok(40, 85, clock.t + 3_600_000, clock.t + 3 * 86_400_000));
     await core.pollQuotas(clock.t, undefined, true);
     const b = core.budget(pol(core, 'claude-code'));
     expect(b.source).toBe('account');
-    expect(b.utilization).toBeCloseTo(0.85);
-    // 85% is past the 80% shared ceiling (20% kept for P0).
-    expect((await core.decide(cl('w'))).action).toBe('wait');
+    expect(b.peak).toBeCloseTo(0.85);
+    // Day 5 of the week: the line allows 64.3%, plus the 10-point reserve for P1: 85% is past both.
+    expect(await core.decide(cl('w'))).toMatchObject({ action: 'wait', reason: expect.stringContaining('past its pace line and the reserve') });
     expect((await core.decide(cl('boss', P0))).action).toBe('proceed');
   });
 
   it('usage from outside governed threads moves the decision', async () => {
-    const { core, cloud, clock } = setup();
+    const { core, cloud, clock, db } = setup();
+    updateSettings(db, { reroute_enabled: false, pace_line_enabled: false }); // the fixed thresholds
     cloud.quota.set('claude-code', ok(10, 10, clock.t + 3_600_000, clock.t + 86_400_000));
     await core.pollQuotas(clock.t, undefined, true);
     expect((await core.decide(cl('a'))).action).toBe('proceed');
@@ -273,7 +275,7 @@ describe('budget from the account usage windows', () => {
     await core.pollQuotas(clock.t, undefined, true); // not signed in
     let b = core.budget(pol(core, 'claude-code'));
     expect(b.source).toBe('tokens');
-    expect(b.fallbackReason).toMatch(/account usage unavailable \(not signed in\); using the token budget/);
+    expect(b.fallbackReason).toMatch(/account usage unavailable \(the provider reported no usage\); using the token budget/);
     cloud.quota.set('claude-code', ok(50, 50, clock.t + 3_600_000, clock.t + 86_400_000));
     await core.pollQuotas(clock.t, undefined, true);
     expect(core.budget(pol(core, 'claude-code')).source).toBe('account');
@@ -398,7 +400,8 @@ describe('pace forecast from the fleet gate (PR #1 supplement)', () => {
 
   it('budget levels go up at once and come down only after readings clearly below (no flapping)', async () => {
     const { core, cloud, clock, db } = s0();
-    const reset = clock.t + 5 * 3_600_000;
+    updateSettings(db, { pace_line_enabled: false }); // levels step on windows with no pace line
+    const reset = clock.t + 12 * 3_600_000; // stays ahead of the 11 readings an hour apart
     const pol = listPolicies(db).find((p) => p.id === 'claude-code')!; // P2 held at 70%, P0 only at 80%
     const levels: number[] = [];
     for (const u of [69, 71, 69, 71, 69, 69, 60, 64, 66, 64, 64]) {
@@ -443,6 +446,7 @@ describe('account windows as on the rupa install (Dec 18 screenshot)', () => {
   const day = 86_400_000;
   it('reads Claude 5h/7d plus a Fable-only 7d window, and Codex 7d only', async () => {
     const { core, cloud, clock, db } = setup();
+    updateSettings(db, { reroute_enabled: false }); // the holds themselves, not the moves
     cloud.quota.set('claude-code', {
       status: 'ok',
       windows: [
@@ -455,23 +459,28 @@ describe('account windows as on the rupa install (Dec 18 screenshot)', () => {
     await core.pollQuotas(clock.t, undefined, true);
     const claude = core.budget(pol(core, 'claude-code'));
     // The Fable-only window is full, but it does not hold every Claude Code thread.
-    expect(claude.utilization).toBeCloseTo(0.45);
+    expect(claude.peak).toBeCloseTo(0.45);
     expect(claude.quota!.windows.find((w) => w.label === '7d fable')!.applies).toBe(false);
     expect((await core.decide(cl('loop', { originPluginId: 'automations' }))).action).toBe('proceed');
-    // Codex at 67%: P3 held (55%), P2 still starts (70%).
+    // Codex at 67% on day 5 of its week: the pace line allows 64.3% by now, so P2 and P3 wait
+    // until day 6 opens (in 0.9 days), and a P1 thread still starts.
     const codex = (id: string, o = {}) => input(id, { providerId: 'codex', model: 'gpt-5', ...o });
-    expect((await core.decide(codex('c-loop', { originPluginId: 'automations' })))).toMatchObject({ action: 'wait', reason: expect.stringContaining('P3 held at 67') });
-    expect((await core.decide(codex('c-sub', P2))).action).toBe('proceed');
+    const held = await core.decide(codex('c-loop', { originPluginId: 'automations' }));
+    expect(held).toMatchObject({ action: 'wait', reason: expect.stringContaining('pace line allows 64.3%') });
+    expect((held as { sendAt: number }).sendAt).toBe(clock.t + 0.9 * day);
+    expect((await core.decide(codex('c-sub', P2))).action).toBe('wait');
+    expect((await core.decide(codex('c-chat'))).action).toBe('proceed');
     // A policy aimed at Fable is held by its own window.
     const { upsertPolicy, coercePolicyInput } = await import('../../src/core/policies.js');
     upsertPolicy(db, coercePolicyInput({ id: 'claude-fable', provider: 'claude-code', model_pattern: '*fable*', max_concurrent: '2', reserved_slots: '1', quota_provider: 'claude-code' }), clock.t);
-    expect(core.budget(pol(core, 'claude-fable')).utilization).toBe(1);
+    expect(core.budget(pol(core, 'claude-fable')).peak).toBe(1);
     clock.advance(5000);
     expect((await core.decide(input('f', { providerId: 'claude-code', model: 'fable-5' }))).action).toBe('wait');
   });
 
   it('reserves usage for threads started since the last reading', async () => {
-    const { core, cloud, clock } = setup();
+    const { core, cloud, clock, db } = setup();
+    updateSettings(db, { reroute_enabled: false, pace_line_enabled: false });
     cloud.quota.set('claude-code', { status: 'ok', windows: [{ label: '5h', usedPercent: 78, resetsAt: clock.t + 3_600_000 }] });
     await core.pollQuotas(clock.t, undefined, true);
     clock.advance(1000);

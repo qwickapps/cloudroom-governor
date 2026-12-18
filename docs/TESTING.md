@@ -1,6 +1,6 @@
 # Testing
 
-`npm test` runs everything below in about two seconds. CI runs typecheck, lint and tests on
+`npm test` runs everything below in about a minute (the replay is most of it). CI runs typecheck, lint and tests on
 Node 22 and 24 (Linux) and Node 22 (macOS).
 
 ## Core (`test/core`)
@@ -22,6 +22,40 @@ port (`test/helpers.ts`):
   covers the forecast taken from the fleet's usage gate: sample thinning, EWMA, the projection
   latch, the pace floor, level hysteresis (the 69/71 flapping sequence), drop confirmation, and
   pace never loosening a limit.
+
+- `adaptive.test.ts`: the fleet's pacing inside the queue: the stepped pace line for weekly
+  and 5-hour windows (a held P2 gets `sendAt` at the next step and starts on its retry), the
+  start rate slowing near the line, refused readings, binding a policy to its account by itself,
+  the account and per-thread daily caps, moving held work to a fallback lane and back home
+  (return checks, dwell, never moving a picked model or a person's message, not moving for a
+  full queue, a failed switch), the Director moving off a lane's reserve, using it only when no
+  lane can take it and waiting when a window is used up, the operator hold, and policies added
+  for uncovered providers (Raaj's acp-antigravity, acp-opencode, acp-opencode-review and
+  acp-opencode-rupa list), including not adding back one you deleted.
+
+## Replay (`test/replay`)
+
+`sim.ts` plays a week of fleet work through the real `GovernorCore` in 5-minute steps. Its
+Cloudroom keeps each account's 5-hour and weekly windows (rolling and resetting on time), runs
+turns, refuses work once a window is full (failing turns in flight, as a rate limit does, which
+the governor hears through `rateLimited` and `threadEnded`), and switches a thread's provider
+when asked. The workload: six agent leads on Claude Code that always have more work, two
+automation loops on Codex, the Director every hour, and a person every four hours; demand is
+about four times what the Claude Code account carries in a week. `replay.test.ts` runs it with
+no governor, with the governor as it was in 0.2 (slots, tiers, fixed thresholds and the hard
+stop), with adaptive pacing, with a local lane to fall back on, and with another machine using
+the same Claude account, and checks:
+
+- With no governor, Claude's week is full by day 4, thousands of turns are refused, work is cut
+  off mid-turn, and the Director can't run for three days.
+- With pacing, no window ever reaches its limit (the highest any reaches is under 95%), nothing
+  is refused or cut off, and the Director never waits more than one check.
+- The accounts are still spent: over 85% of each week by its reset (the line ends at 90%).
+- More work gets done: 36% more than 0.2, twice the leads' work of no governor, and with a local
+  lane more than twice the total work of no governor.
+- With outside use on the account, the governor gives up some Claude work and still stays clear.
+
+The test prints the comparison table (`npx vitest run test/replay --silent=false`).
 
 ## Plugin (`test/plugin`)
 

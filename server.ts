@@ -43,35 +43,19 @@ const policySchema = z.object({
   p3_pause_pct: z.number(),
   hard_stop_pct: z.number(),
   quota_provider: z.string().nullable(),
+  fallbacks: z.string(),
   enabled: z.number(),
   updated_at: z.number(),
 });
 
 const policyPatchSchema = policySchema.partial().omit({ updated_at: true }).extend({ id: z.string().min(1).max(64) }).strict();
 
-const settingsSchema = z.object({
-  tick_interval_ms: z.number(),
-  missing_grace_ms: z.number(),
-  preemption_enabled: z.boolean(),
-  preemptible_min_priority: z.number(),
-  preempt_timeout_ms: z.number(),
-  resume_after_preemption: z.boolean(),
-  resume_message: z.string(),
-  p0_origin_plugins: z.array(z.string()),
-  p3_origin_plugins: z.array(z.string()),
-  subagent_priority: z.number(),
-  default_priority: z.number(),
-  composer_priority: z.number(),
-  trust_metadata_p0: z.boolean(),
-  rate_limit_hold_ms: z.number(),
-  waiter_stale_ms: z.number(),
-  retention_days: z.number(),
-  quota_poll_ms: z.number(),
-  quota_stale_ms: z.number(),
-  pace_lookback_ms: z.number(),
-  cache_read_weight: z.number(),
-  stop_at_hard_stop: z.boolean(),
-});
+// Built from the defaults, so every setting is carried and editable.
+const settingsSchema = z.object(
+  Object.fromEntries(
+    Object.entries(DEFAULT_SETTINGS).map(([k, v]) => [k, typeof v === 'boolean' ? z.boolean() : typeof v === 'number' ? z.number() : Array.isArray(v) ? z.array(z.string()) : z.string()]),
+  ) as unknown as Record<keyof typeof DEFAULT_SETTINGS, z.ZodTypeAny>,
+);
 
 const resultSchema = z.object({ ok: z.boolean(), error: z.string().nullable() });
 
@@ -120,9 +104,16 @@ export function sdkPort(bb: RoomPluginApi): CloudroomPort {
       const cached = Math.max(num(t?.cachedInputTokens) ?? 0, num(t?.cacheReadInputTokens) ?? 0);
       return { total, cached };
     },
-    async usageLimits(providerId) {
-      const all = (await bb.sdk.system.usageLimits({ providerId })) as Record<string, unknown>;
-      return readingFromUsageLimits(all[providerId]);
+    async usageLimits() {
+      const all = (await bb.sdk.system.usageLimits()) as Record<string, unknown>;
+      return Object.fromEntries(Object.entries(all ?? {}).map(([id, entry]) => [id, readingFromUsageLimits(entry)]));
+    },
+    async providers() {
+      const r = (await bb.sdk.system.providerStates()) as { providers?: { providerId: string; status: string }[] };
+      return (r.providers ?? []).filter((p) => p.status === 'ready').map((p) => p.providerId);
+    },
+    async updateThread(threadId, providerId, model) {
+      await bb.sdk.threads.update({ threadId, providerId, ...(model ? { model } : {}), idleSessionOnly: true } as Parameters<typeof bb.sdk.threads.update>[0]);
     },
     async recheck() {
       await bb.experimental_hooks.recheck('message.dispatch');
@@ -143,6 +134,9 @@ export function toDispatchInput(ctx: MessageDispatchHookContext, metadata: Recor
     parentThreadId: ctx.thread.parentThreadId ?? ctx.parentThreadId ?? null,
     originPluginId: ctx.thread.originPluginId ?? (typeof ctx.originPluginId === 'string' && ctx.originPluginId !== 'mixed' ? ctx.originPluginId : null),
     metadata,
+    // A provider or model chosen explicitly for this message is never moved to another lane.
+    pinned: ctx.executionSources?.providerId === 'explicit' || ctx.executionSources?.model === 'explicit',
+    initiator: ctx.initiator ?? null,
   };
 }
 
@@ -175,8 +169,7 @@ export function createPlugin(options: PluginOptions = {}) {
     const hostProviders = async (): Promise<string[]> => {
       if (providersCache && clock.now() - providersCache.at < 600_000) return providersCache.ids;
       try {
-        const r = (await bb.sdk.system.providerStates()) as { providers?: { providerId: string; status: string }[] };
-        const ids = (r.providers ?? []).filter((p) => p.status === 'ready').map((p) => p.providerId);
+        const ids = await port.providers();
         providersCache = { at: clock.now(), ids };
         return ids;
       } catch {
@@ -365,17 +358,28 @@ export function buildCli(bb: RoomPluginApi, core: GovernorCore, clock: Clock, ho
           for (const p of s.policies) {
             const pol = p.policy;
             lines.push(
-              `${pol.id} (${pol.provider} / ${pol.model_pattern})${pol.enabled ? '' : ' disabled'}`,
+              `${pol.id} (${pol.provider} / ${pol.model_pattern})${pol.enabled ? '' : ' disabled'}${p.auto ? ' · added automatically' : ''}`,
               `  slots    ${p.active}/${pol.max_concurrent}  [P0 ${p.activeByPriority[0]} P1 ${p.activeByPriority[1]} P2 ${p.activeByPriority[2]} P3 ${p.activeByPriority[3]}]  ${pol.reserved_slots} kept for P0`,
               `  waiting  P0 ${p.waitingByPriority[0]}  P1 ${p.waitingByPriority[1]}  P2 ${p.waitingByPriority[2]}  P3 ${p.waitingByPriority[3]}`,
               p.budgetSource === 'account'
                 ? `  budget   account usage ${(p.utilization * 100).toFixed(1)}% (${(p.quota?.windows ?? []).map((w) => `${w.label} ${(w.used * 100).toFixed(0)}%`).join(', ')})`
                 : `  budget   ${fmtTokens(p.windowTokens)}/${fmtTokens(pol.window_token_budget)} tokens (${(p.utilization * 100).toFixed(1)}%) per ${pol.window_seconds}s${p.budgetNote ? ` · ${p.budgetNote}` : ''}`,
+              ...(p.pace
+                ? [
+                    `  pace     ${p.pace.label}: ${p.pace.used.toFixed(1)}% of ${p.pace.allowance.toFixed(1)}% allowed by now${p.pace.committed > 0 ? `, ${p.pace.committed.toFixed(1)} more forecast` : ''}${p.pace.intervalFactor > 1 ? ` · starts ${p.pace.intervalFactor.toFixed(1)}x slower` : ''}`,
+                  ]
+                : []),
+              ...(p.today ? [`  today    ${p.today.pct.toFixed(1)} of ${p.today.cap} points of the ${p.quotaProvider} account`] : []),
+              ...(pol.fallbacks ? [`  lanes    held work may move to: ${pol.fallbacks}`] : []),
               `  state    ${p.holdReason ?? 'admitting'}`,
             );
           }
+          if (s.lanes.length) {
+            lines.push('', 'moved to another model:');
+            for (const l of s.lanes) lines.push(`  ${l.title ?? l.thread_id}: ${l.home} → ${l.current}${l.returnTicks ? ` (home has room, ${l.returnTicks} checks)` : ''}`);
+          }
           if (s.ungoverned.length) {
-            lines.push('', 'not governed (no policy covers every model):');
+            lines.push('', 'not governed (no policy covers every model; the governor adds one by itself unless auto_policies is off or you deleted it):');
             for (const u of s.ungoverned) lines.push(`  ${u.provider}${u.models.length ? ` · seen: ${u.models.join(', ')}` : ''}`);
           }
           lines.push('', 'The governor holds turn starts; a turn already running is not cut short except at a hard stop (P2/P3).');

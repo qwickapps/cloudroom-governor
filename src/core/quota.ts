@@ -1,3 +1,4 @@
+import { paceLine, windowLengthMs, type PaceLine } from './pace.js';
 import { globMatch } from './policies.js';
 import type { DB } from './schema.js';
 import type { GovernorSettings } from './settings.js';
@@ -28,6 +29,10 @@ export interface QuotaWindowView {
   model: string | null;
   /** Whether this window counts for the policy viewed: model-only windows count only for a policy aimed at that model. */
   applies: boolean;
+  /** Window length from its label; null when unknown (then no pace line). */
+  lengthMs: number | null;
+  /** The stepped pace line (allowance, slack, reopening time); null when the length is unknown. */
+  pace: PaceLine | null;
 }
 
 export interface QuotaView {
@@ -42,8 +47,15 @@ export interface QuotaView {
   windows: QuotaWindowView[];
   /** The stricter (highest) window's use, 0..1. Null unless state is ok. */
   utilization: number | null;
+  /**
+   * The highest use among windows with no pace line (length unknown), 0..1: the fixed tier
+   * thresholds apply to these. Windows with a pace line are held to it instead. Null unless ok.
+   */
+  unpacedUtilization: number | null;
   paceMaxPriority: Priority;
   paceReason: string | null;
+  /** The tightest applying window's pace line (least slack). */
+  tightest: (PaceLine & { label: string }) | null;
 }
 
 interface WindowState {
@@ -117,7 +129,22 @@ function stepLatch(on: number, count: number, projected: number | null, usedPct:
  * window (later reset time) is accepted at once. Then the pace projection and its latches are
  * updated from the accepted samples.
  */
-export function recordQuota(db: DB, provider: string, reading: QuotaReading, now: number, s: GovernorSettings): void {
+export function recordQuota(db: DB, provider: string, reading: QuotaReading, now: number, s: GovernorSettings): { burn: number; day: AccountDay | null } {
+  // One definition of a usable window (pacing.py `_reading`): a finite percentage in 0..100 and a
+  // reset time in the future but no more than a week and a day away. A window that fails is
+  // dropped, never coerced, so a bad number can't look like an unspent budget. A reading with no
+  // usable window counts as unavailable.
+  if (reading.status === 'ok') {
+    const good = reading.windows.filter((w) => usableWindow(w, now));
+    if (good.length === 0) {
+      const w = reading.windows[0];
+      reading = { status: 'unavailable', error: w ? `refused reading for ${w.label}: ${String(w.usedPercent)}% resetting ${w.resetsAt === null ? 'never' : new Date(w.resetsAt).toISOString()}` : 'no usage windows' };
+    } else if (good.length !== reading.windows.length) {
+      reading = { status: 'ok', windows: good };
+    }
+  }
+  let burn = 0;
+  const dayBefore = reading.status === 'ok' ? dayWindowState(db, provider) : null;
   db.transaction(() => {
     if (reading.status !== 'ok') {
       // Keep the time of the last good reading, so staleness is measured from it.
@@ -207,7 +234,80 @@ export function recordQuota(db: DB, provider: string, reading: QuotaReading, now
       if (!seen.has(r.label)) db.prepare(`DELETE FROM quota_window_state WHERE provider = ? AND label = ?`).run(provider, r.label);
     }
     db.prepare(`DELETE FROM quota_samples WHERE provider = ? AND at < ?`).run(provider, now - SAMPLE_KEEP_MS);
+    // What the account's longest window rose by since the last reading counts toward today's burn.
+    const after = dayWindowState(db, provider);
+    if (after && after.accepted_pct !== null) {
+      if (dayBefore && dayBefore.label === after.label && dayBefore.accepted_pct !== null && dayBefore.accepted_resets_at === after.accepted_resets_at) {
+        burn = Math.max(0, after.accepted_pct - dayBefore.accepted_pct);
+      } else if (dayBefore && dayBefore.label === after.label && dayBefore.accepted_resets_at !== null && after.accepted_resets_at !== null && after.accepted_resets_at > dayBefore.accepted_resets_at) {
+        burn = after.accepted_pct; // a new window: everything in it is new
+      }
+      if (burn > 0) {
+        const day = accountDay(db, provider, now);
+        db.prepare(
+          `INSERT INTO quota_day_burn (provider, day, pct) VALUES (?, ?, ?) ON CONFLICT(provider, day) DO UPDATE SET pct = pct + excluded.pct`,
+        ).run(provider, day.key, burn);
+      }
+    }
   })();
+  return { burn, day: reading.status === 'ok' ? accountDay(db, provider, now) : null };
+}
+
+function usableWindow(w: { usedPercent: unknown; resetsAt: number | null }, now: number): boolean {
+  if (typeof w.usedPercent !== 'number' || !Number.isFinite(w.usedPercent) || w.usedPercent < 0 || w.usedPercent > 100) return false;
+  return w.resetsAt === null || (Number.isFinite(w.resetsAt) && w.resetsAt > now && w.resetsAt <= now + 8 * DAY);
+}
+
+/** One day of an account, for the daily caps. */
+export interface AccountDay {
+  key: string;
+  start: number;
+  endsAt: number;
+}
+
+/** The account's longest window that limits the whole account (not one model). */
+function dayWindowState(db: DB, provider: string): WindowState | null {
+  const rows = db.prepare(`SELECT * FROM quota_window_state WHERE provider = ? AND model IS NULL`).all(provider) as WindowState[];
+  let best: WindowState | null = null;
+  let bestLen = -1;
+  for (const r of rows) {
+    const len = windowLengthMs(r.label) ?? 0;
+    if (len > bestLen) {
+      best = r;
+      bestLen = len;
+    }
+  }
+  return best;
+}
+
+/**
+ * The account's current day: a day step of its weekly window (so a day ends when the pace line
+ * steps up), else the UTC day.
+ */
+export function accountDay(db: DB, provider: string, now: number): AccountDay {
+  const w = dayWindowState(db, provider);
+  const len = w ? windowLengthMs(w.label) : null;
+  if (w && len !== null && len >= 2 * DAY && w.accepted_resets_at !== null && w.accepted_resets_at > now) {
+    const start = w.accepted_resets_at - len;
+    const dayStart = start + Math.max(0, Math.floor((now - start) / DAY)) * DAY;
+    return { key: `${w.label}@${dayStart}`, start: dayStart, endsAt: Math.min(dayStart + DAY, w.accepted_resets_at) };
+  }
+  const dayStart = Math.floor(now / DAY) * DAY;
+  return { key: `utc@${dayStart}`, start: dayStart, endsAt: dayStart + DAY };
+}
+
+/** Points of the account's longest window used today. */
+export function accountDayBurn(db: DB, provider: string, now: number): { pct: number; day: AccountDay } {
+  const day = accountDay(db, provider, now);
+  const r = db.prepare(`SELECT pct FROM quota_day_burn WHERE provider = ? AND day = ?`).get(provider, day.key) as { pct: number } | undefined;
+  return { pct: r?.pct ?? 0, day };
+}
+
+/** Points of an account's longest window one thread used today. */
+export function threadDayBurn(db: DB, threadId: string, provider: string, now: number): { pct: number; day: AccountDay } {
+  const day = accountDay(db, provider, now);
+  const r = db.prepare(`SELECT pct FROM thread_day_burn WHERE thread_id = ? AND provider = ? AND day = ?`).get(threadId, provider, day.key) as { pct: number } | undefined;
+  return { pct: r?.pct ?? 0, day };
 }
 
 /**
@@ -227,8 +327,10 @@ export function quotaView(db: DB, provider: string, now: number, s: GovernorSett
     error: state?.error ?? (state ? null : 'not read yet'),
     windows: [],
     utilization: null,
+    unpacedUtilization: null,
     paceMaxPriority: 3,
     paceReason: null,
+    tightest: null,
   };
   if (!state || state.observed_at <= 0) return view;
   const rows = db.prepare(`SELECT * FROM quota_window_state WHERE provider = ? ORDER BY label`).all(provider) as WindowState[];
@@ -237,7 +339,10 @@ export function quotaView(db: DB, provider: string, now: number, s: GovernorSett
     .map((r) => {
       const used = clamp01(r.accepted_pct! / 100);
       const perMs = r.rate_per_min !== null ? r.rate_per_min / 100 / 60_000 : null;
+      const lengthMs = windowLengthMs(r.label);
       return {
+        lengthMs,
+        pace: r.accepted_resets_at !== null ? paceLine(r.accepted_pct!, r.accepted_resets_at, lengthMs, now, s.pace_reserve_pct) : null,
         label: r.label,
         used,
         resetsAt: r.accepted_resets_at,
@@ -255,6 +360,11 @@ export function quotaView(db: DB, provider: string, now: number, s: GovernorSett
   view.state = now - state.observed_at <= s.quota_stale_ms ? 'ok' : 'stale';
   if (view.state !== 'ok') return view;
   view.utilization = view.windows.filter((w) => w.applies).reduce((m, w) => Math.max(m, w.used), 0);
+  view.unpacedUtilization = view.windows.filter((w) => w.applies && !w.pace).reduce((m, w) => Math.max(m, w.used), 0);
+  for (const w of view.windows) {
+    if (!w.applies || !w.pace) continue;
+    if (!view.tightest || w.pace.slack < view.tightest.slack) view.tightest = { ...w.pace, label: w.label };
+  }
   // Pace is advisory pressure: it only holds P3 and P2. Hard limits stay with admission.
   for (const w of view.windows.filter((x) => x.applies)) {
     const tier: Priority | null = w.holdsP2 ? 1 : w.holdsP3 ? 2 : null;

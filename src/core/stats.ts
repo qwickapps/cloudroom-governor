@@ -1,7 +1,7 @@
 import { admit } from './admission.js';
 import type { GovernorCore } from './governor.js';
 import { governsProvider, listPolicies } from './policies.js';
-import type { QuotaView } from './quota.js';
+import { accountDayBurn, type QuotaView } from './quota.js';
 import { getSettings } from './settings.js';
 import type { GovernorEvent, ModelPolicy } from './types.js';
 
@@ -32,6 +32,23 @@ export interface PolicyStats {
   rateLimited24h: number;
   /** Token use per time bucket across the window, oldest first (about 24 buckets). */
   usageSeries: { at: number; tokens: number }[];
+  /** The account the budget is read from (its own setting, or found by itself). */
+  quotaProvider: string | null;
+  /** The tightest window's pace line, in percent; null without one. */
+  pace: { label: string; used: number; allowance: number; slack: number; committed: number; minSlack: number; opensAt: number | null; intervalFactor: number } | null;
+  /** Points of the account's longest window used today, and the daily cap. */
+  today: { pct: number; cap: number; endsAt: number } | null;
+  /** Added by the governor for a provider nothing covered. */
+  auto: boolean;
+}
+
+export interface LaneRow {
+  thread_id: string;
+  title: string | null;
+  home: string;
+  current: string;
+  since: number;
+  returnTicks: number;
 }
 
 export interface ThreadRow {
@@ -53,6 +70,8 @@ export interface StatusSnapshot {
   running: ThreadRow[];
   waiting: ThreadRow[];
   recentEvents: GovernorEvent[];
+  /** Threads moved off their home model, and how close each is to going back. */
+  lanes: LaneRow[];
   /** Providers (offered by the host, or seen in the last 24 h) that no policy covers for every model. */
   ungoverned: { provider: string; models: string[] }[];
   totals: { running: number; waiting: number; admitted24h: number; preempted24h: number; rateLimited24h: number };
@@ -90,7 +109,9 @@ export function snapshot(gov: GovernorCore, opts: { eventsLimit?: number; hostPr
     const recent = (db.prepare(`SELECT COALESCE(SUM(tokens_used),0) AS t FROM usage_ledger WHERE policy_id = ? AND recorded_at >= ?`).get(policy.id, now - 15 * 60_000) as { t: number }).t;
     const burnRatePerHour = recent * 4;
     const remaining = policy.window_token_budget * policy.hard_stop_pct - windowTokens;
-    const adm = admit(policy, load);
+    const adm = admit(policy, load, now);
+    const qp = gov.quotaProviderFor(policy);
+    const day = qp && budget.source === 'account' ? accountDayBurn(db, qp, now) : null;
     const count = (kind: string) =>
       (db.prepare(`SELECT COUNT(*) AS n FROM governor_events WHERE policy_id = ? AND kind = ? AND at >= ?`).get(policy.id, kind, now - DAY) as { n: number }).n;
 
@@ -113,7 +134,7 @@ export function snapshot(gov: GovernorCore, opts: { eventsLimit?: number; hostPr
       waitingByPriority,
       oldestWaitingMs: oldest === null ? null : now - oldest,
       windowTokens,
-      utilization: budget.utilization,
+      utilization: budget.peak ?? budget.utilization,
       budgetSource: budget.source,
       budgetNote: budget.fallbackReason ?? (budget.inflight ? `includes ${Math.round(budget.inflight * 100)} points reserved for threads started since the last reading` : null),
       quota: budget.quota,
@@ -133,6 +154,22 @@ export function snapshot(gov: GovernorCore, opts: { eventsLimit?: number; hostPr
       preempted24h: count('preempted'),
       rateLimited24h: count('rate_limited'),
       usageSeries,
+      quotaProvider: qp,
+      pace:
+        load.slack !== null && load.slack !== undefined && load.slackUsed !== null && load.slackUsed !== undefined
+          ? {
+              label: load.slackLabel ?? '',
+              used: load.slackUsed,
+              allowance: load.slackAllowance ?? 0,
+              slack: load.slack,
+              committed: load.slackCommitted ?? 0,
+              minSlack: settings.min_slack_pct,
+              opensAt: load.opensAt ?? null,
+              intervalFactor: load.intervalFactor ?? 1,
+            }
+          : null,
+      today: day ? { pct: day.pct, cap: settings.account_day_cap_pct, endsAt: day.day.endsAt } : null,
+      auto: !!db.prepare(`SELECT 1 FROM auto_policy_seen WHERE policy_id = ?`).get(policy.id),
     });
   }
 
@@ -169,12 +206,27 @@ export function snapshot(gov: GovernorCore, opts: { eventsLimit?: number; hostPr
   }
   const ungoverned = [...byProvider.entries()].sort(([a], [b]) => (a < b ? -1 : 1)).map(([provider, models]) => ({ provider, models: [...models].sort() }));
 
+  const laneRows = db
+    .prepare(
+      `SELECT t.*, c.title FROM thread_lanes t LEFT JOIN thread_class c ON c.thread_id = t.thread_id ORDER BY t.since`,
+    )
+    .all() as { thread_id: string; title: string | null; home_provider: string; home_model: string | null; current_provider: string; current_model: string | null; since: number; return_ok_ticks: number }[];
+  const lanes: LaneRow[] = laneRows.map((r) => ({
+    thread_id: r.thread_id,
+    title: r.title,
+    home: r.home_model ? `${r.home_provider} (${r.home_model})` : r.home_provider,
+    current: r.current_model ? `${r.current_provider} (${r.current_model})` : r.current_provider,
+    since: r.since,
+    returnTicks: r.return_ok_ticks,
+  }));
+
   return {
     generatedAt: now,
     policies,
     running,
     waiting,
     recentEvents,
+    lanes,
     ungoverned,
     totals: {
       running: running.length,

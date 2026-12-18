@@ -93,5 +93,46 @@ Fixed after Raaj's review; each has a test in `test/core/review-fixes.test.ts` o
 10. Rate-limit holds took the first window's reset. They now use the blocked window's (the latest
     of several).
 
+Two review points were left open in 0.2.1 and are settled in 0.3.0:
+
+- A P0 could not be moved to another model by the checkpoint. It now moves with `threads.update`
+  (below).
+- The guard on CLI commands from inside a thread is a guard, not a security boundary: on a
+  single-user install the app, a terminal and an agent share one sign-in. That is unchanged and
+  documented in [ARCHITECTURE.md](ARCHITECTURE.md#who-can-change-what).
+
+## Adaptive pacing from the fleet (0.3.0)
+
+Raaj asked for the fleet's pacing (`fleet-ops` `router/leads/route_lead.py`, `route-lead-tick`,
+`router/hermes-sdlc/role-guard/pacing.py` and their tests) combined with this governor's queue,
+priorities, preemption and hard limits. Nothing was copied in; the rules were re-implemented
+against Cloudroom's checkpoint and the plugin SDK. How each maps:
+
+| Fleet | Here |
+|---|---|
+| Stepped pace line, `RESERVE` 10, `MIN_SLACK` 3 | `pace.ts` `paceLine`; `pace_reserve_pct`, `min_slack_pct`. Applied to every account window with a known length, 5-hour windows by the hour. |
+| `opens_at` | A held P2/P3 gets `sendAt` at the step that opens; Cloudroom retries it then, so it resumes by itself. |
+| `HARNESS_DAY_CAP` 14, `LEAD_DAY_CAP` 6 | `account_day_cap_pct`, `thread_day_cap_pct`; days are steps of the weekly window. A lead's share is split from the account's rise by the tokens each thread was charged. |
+| `COOLDOWN` 30 min | `rate_limit_hold_ms` default raised from 1 to 30 minutes when a rate limit gives no reset time. |
+| Lane eligibility, score slack / ttr days, sticky lanes | `GovernorCore.laneCapacity` / `bestLane`; a policy's `fallbacks` lists the lanes. |
+| `RETURN_TICKS` 2, `TICK_GAP` 240 s, `MIN_DWELL` 30 min | `return_ticks`, `return_tick_gap_ms`, `min_dwell_ms`. |
+| `room-cli thread update` at a task boundary | `bb.sdk.threads.update` with `idleSessionOnly` while the thread's message is held. |
+| Free fallback lane (qwen4) | Any lane with no account limit, tried after lanes with account slack, in the order listed. |
+| Kill switch, dispatch hold | `pace_line_enabled`, `reroute_enabled`, `hold_new_work`. |
+| `_reading` never guessed | Windows outside 0..100 or resetting outside the next 8 days are dropped. |
+
+What is different, and why:
+
+- The fleet routes leads on a timer; here every start is a decision, so the line also gates
+  starts, with a forecast of what running turns will still use. The replay showed that without
+  the forecast a burst of starts near the end of a 5-hour window ran it to 100%.
+- The fleet has no P1 or P0. Here P1 (a person) may use the line and the reserve, and P0 may use
+  the reserve up to the hard stop, but first tries a lane with room.
+- With the pace line on, the fixed tier thresholds (55/70/80%) apply only to token budgets and
+  to windows of unknown length. The replay showed them starving the weekly window: at 70% on
+  day 6 they held P2 although the line allowed 77%.
+- A message someone picked a model for, or a person sent, is never moved.
+- Providers nothing covers get a policy by themselves, so no agent runs ungoverned.
+
 What the plugin assumes about Cloudroom's behaviour is listed in
 [ARCHITECTURE.md](ARCHITECTURE.md#whats-assumed-about-cloudroom).

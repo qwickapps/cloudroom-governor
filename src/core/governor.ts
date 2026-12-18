@@ -1,7 +1,17 @@
-import { admit, allows, type Admission, type ModelLoad } from './admission.js';
+import { admit, allows, CAPACITY_HOLDS, holdKindFor, type Admission, type ModelLoad } from './admission.js';
 import { classify, type ClassifyInput } from './classify.js';
-import { listPolicies, matchPolicies } from './policies.js';
-import { levelFloor, quotaView, recordQuota, stepBudgetLevel, type QuotaReading, type QuotaView } from './quota.js';
+import { launchIntervalFactor } from './pace.js';
+import { globMatch, listPolicies, matchPolicies, parseLanes, upsertPolicy, type Lane } from './policies.js';
+import {
+  accountDayBurn,
+  levelFloor,
+  quotaView,
+  recordQuota,
+  stepBudgetLevel,
+  threadDayBurn,
+  type QuotaReading,
+  type QuotaView,
+} from './quota.js';
 import type { DB } from './schema.js';
 import { getSettings, type GovernorSettings } from './settings.js';
 import type { EventKind, LeaseRow, ModelPolicy, Priority, Role, ThreadClassRow, WaiterRow } from './types.js';
@@ -24,8 +34,18 @@ export interface CloudroomPort {
    * input part of it), or null when the provider hasn't reported any.
    */
   tokenCounters(threadId: string): Promise<TokenCounters | null>;
-  /** The provider account's usage windows (5h, weekly, ...). */
-  usageLimits(providerId: string): Promise<QuotaReading>;
+  /**
+   * Every provider account's usage windows (5h, weekly, model-only ...), keyed by provider id.
+   * A provider that reports no usage is absent or unavailable.
+   */
+  usageLimits(): Promise<Record<string, QuotaReading>>;
+  /** Providers configured on the host and ready to run. */
+  providers(): Promise<string[]>;
+  /**
+   * Switch an idle thread to another provider and model (Cloudroom's `threads.update` with
+   * idleSessionOnly), so its next turn runs there. Throws when the thread is busy.
+   */
+  updateThread(threadId: string, providerId: string, model: string | null): Promise<void>;
   /** Ask Cloudroom to re-ask the dispatch checkpoint about every held message. */
   recheck(): Promise<void>;
 }
@@ -50,9 +70,15 @@ export interface BudgetState {
   utilization: number;
   /** Part of `utilization` reserved for threads started since the last account reading. */
   inflight?: number;
+  /** The fullest window (in-flight reserve included), for the hard stop; `utilization` when not from the account. */
+  peak?: number;
   quota: QuotaView | null;
   paceMaxPriority: Priority;
   paceReason: string | null;
+  /** The account the budget is read from (the policy's own, or its provider when that reports usage). */
+  quotaProvider?: string | null;
+  /** A window at p0_stop_pct: nothing starts until it resets. */
+  exhausted?: { reason: string; until: number | null } | null;
 }
 
 export interface DispatchInput extends ClassifyInput {
@@ -63,6 +89,10 @@ export interface DispatchInput extends ClassifyInput {
   fromComposer: boolean;
   title: string | null;
   projectId: string | null;
+  /** The provider or model was chosen explicitly for this message: never move it to another lane. */
+  pinned?: boolean;
+  /** Who sent the messages: a person (`user`), an agent, the system, or a mix. */
+  initiator?: 'user' | 'agent' | 'system' | 'mixed' | null;
 }
 
 export type Decision = { action: 'proceed' } | { action: 'wait'; reason: string; sendAt?: number | null };
@@ -116,10 +146,25 @@ export class GovernorCore {
 
     const checks = policies.map((policy) => {
       const load = this.load(policy, now, settings);
-      return { policy, load, adm: admit(policy, load) };
+      return { policy, load, adm: admit(policy, load, now) };
     });
     const waiter = this.touchWaiter(input.threadId, primary.id, priority, cls.role, now);
     const blocking = checks.filter((c) => !allows(c.adm, priority));
+
+    // Agent work (not a message a person sent) is held to its share of each account per day,
+    // and may move to an alternative lane when its own can't take it.
+    const agentWork = !input.fromComposer && input.initiator !== 'user';
+    const overCap = agentWork ? this.threadOverDayCap(input.threadId, policies, now, settings) : null;
+    if (settings.reroute_enabled && agentWork && !input.pinned) {
+      const moved = await this.route(input, priority, checks, overCap !== null, waiter, now, settings);
+      if (moved) return moved;
+    }
+    if (overCap && priority > 0) {
+      // It waits on its own cap, not in the queue: it must not hold up threads behind it.
+      const d = this.hold(waiter, overCap.reason, overCap.until, now);
+      this.removeWaiter(input.threadId);
+      return d;
+    }
 
     if (blocking.length === 0) {
       for (const c of checks) {
@@ -314,6 +359,207 @@ export class GovernorCore {
     }
   }
 
+  // ---------------------------------------------------------------- lanes
+
+  /**
+   * Decide whether a thread's next turn should run on another lane, and switch it there. Adapted
+   * from the fleet's route_lead: a lane is eligible when its policies would admit work of this
+   * tier on budget alone (slots and the launch interval are a queue, not a reason to move); the
+   * thread stays on its lane while that is eligible (sticky); an ineligible lane moves at once
+   * to the eligible lane with the most slack per day to its reset, then to a lane with no
+   * account limit, in the order the home policy lists its fallbacks; a thread away from home goes
+   * back once home has been eligible for return_ticks checks and it has spent min_dwell_ms away.
+   * P0 moves too: rather than draw on a lane's reserve, it takes a lane with budget to spare.
+   * Returns the hold to answer with after a switch, or null to decide on the current lane.
+   */
+  private async route(
+    input: DispatchInput,
+    priority: Priority,
+    checks: { policy: ModelPolicy; load: ModelLoad; adm: Admission }[],
+    overCap: boolean,
+    waiter: WaiterRow,
+    now: number,
+    s: GovernorSettings,
+  ): Promise<Decision | null> {
+    const current: Lane = { provider: input.providerId, model: input.model };
+    const row = this.laneRow(input.threadId);
+    const home: Lane = row ? { provider: row.home_provider, model: row.home_model } : current;
+    const capacityHold = checks.some((c) => {
+      const k = holdKindFor(c.adm, priority);
+      return k !== null && CAPACITY_HOLDS.includes(k);
+    });
+    const p0OnReserve = priority === 0 && checks.some((c) => Math.max(c.load.peak ?? 0, c.load.utilization) >= c.policy.hard_stop_pct);
+    let target: Lane | null = null;
+    let why = '';
+    if (capacityHold || p0OnReserve || overCap) {
+      target = this.bestLane(input.threadId, priority, home, current, now, s);
+      why = overCap ? 'its daily share of this account is used' : p0OnReserve && !capacityHold ? 'this lane is down to its P0 reserve' : 'this lane has no budget to spare';
+    } else if (row && !covers(home, current) && row.return_ok_ticks >= s.return_ticks && now - row.since >= s.min_dwell_ms && this.laneCapacity(home, input.threadId, priority, now, s).ok) {
+      target = home;
+      why = 'its home lane has budget again';
+    }
+    if (!target || covers(target, current)) return null;
+    try {
+      await this.port.updateThread(input.threadId, target.provider, target.model);
+    } catch (err) {
+      this.event('reroute_failed', { thread_id: input.threadId, priority, detail: `to ${laneName(target)}: ${msg(err)}` });
+      return null;
+    }
+    const back = sameLane(target, home);
+    if (back) {
+      this.db.prepare(`DELETE FROM thread_lanes WHERE thread_id = ?`).run(input.threadId);
+      this.event('returned', { thread_id: input.threadId, priority, detail: `back to ${laneName(home)}: ${why}` });
+    } else {
+      this.db
+        .prepare(
+          `INSERT INTO thread_lanes (thread_id, home_provider, home_model, current_provider, current_model, since, return_ok_ticks, last_tick_at)
+           VALUES (?, ?, ?, ?, ?, ?, 0, 0)
+           ON CONFLICT(thread_id) DO UPDATE SET current_provider = excluded.current_provider, current_model = excluded.current_model,
+             since = excluded.since, return_ok_ticks = 0, last_tick_at = 0`,
+        )
+        .run(input.threadId, home.provider, home.model, target.provider, target.model, now);
+      this.event('rerouted', { thread_id: input.threadId, priority, detail: `${laneName(current)} → ${laneName(target)}: ${why}` });
+    }
+    return this.hold(waiter, back ? `going back to ${laneName(home)}` : `moved to ${laneName(target)} because ${why}`, now + 1000, now);
+  }
+
+  /** The lanes a thread may use: its home, then the home policy's fallbacks, best eligible first. */
+  private bestLane(threadId: string, priority: Priority, home: Lane, current: Lane, now: number, s: GovernorSettings): Lane | null {
+    const homePolicy = matchPolicies(listPolicies(this.db, { enabledOnly: true }), home.provider, home.model)[0];
+    const lanes: Lane[] = [home, ...parseLanes(homePolicy?.fallbacks ?? '')].filter(
+      (l, i, all) => !covers(l, current) && all.findIndex((x) => sameLane(x, l)) === i,
+    );
+    const scored = lanes
+      .map((lane, order) => ({ lane, order, ...this.laneCapacity(lane, threadId, priority, now, s) }))
+      .filter((x) => x.ok);
+    scored.sort((a, b) => (a.score === null) !== (b.score === null) ? (a.score === null ? 1 : -1) : a.score !== null && b.score !== null && a.score !== b.score ? b.score - a.score : a.order - b.order);
+    return scored[0]?.lane ?? null;
+  }
+
+  /**
+   * Whether a lane could take this thread's work on budget alone, and its score: slack per day
+   * to the reset of its tightest account window (null for a lane with no account limit).
+   * P0 is judged as P1, so it only moves to a lane that has budget beyond its reserve.
+   */
+  laneCapacity(lane: Lane, threadId: string, priority: Priority, now = this.clock.now(), s = this.settings()): { ok: boolean; score: number | null } {
+    if (this.readyProviders && !this.readyProviders.has(lane.provider)) return { ok: false, score: null };
+    const policies = matchPolicies(listPolicies(this.db, { enabledOnly: true }), lane.provider, lane.model);
+    const tier: Priority = priority === 0 ? 1 : priority;
+    let score: number | null = null;
+    for (const policy of policies) {
+      const load = this.load(policy, now, s);
+      const adm = admit(policy, { ...load, active: 0, activeP0: 0, msSinceLastLaunch: Number.MAX_SAFE_INTEGER, intervalFactor: 1 }, now);
+      if (!allows(adm, tier)) return { ok: false, score: null };
+      const q = this.quotaProviderFor(policy);
+      if (q && threadDayBurn(this.db, threadId, q, now).pct >= s.thread_day_cap_pct) return { ok: false, score: null };
+      const t = this.budget(policy, now, s).quota?.tightest;
+      if (t) score = Math.min(score ?? Infinity, t.slack / t.ttrDays);
+    }
+    return { ok: true, score };
+  }
+
+  /** A thread past its daily share of an account it would run on (thread_day_cap_pct). */
+  private threadOverDayCap(threadId: string, policies: ModelPolicy[], now: number, s: GovernorSettings): { reason: string; until: number } | null {
+    for (const q of new Set(policies.map((p) => this.quotaProviderFor(p)).filter((x): x is string => !!x))) {
+      const b = threadDayBurn(this.db, threadId, q, now);
+      if (b.pct >= s.thread_day_cap_pct) {
+        return { reason: `this thread used ${round1(b.pct)} points of the ${q} account today (its daily share is ${s.thread_day_cap_pct})`, until: b.day.endsAt };
+      }
+    }
+    return null;
+  }
+
+  private laneRow(threadId: string): LaneRow | undefined {
+    return this.db.prepare(`SELECT * FROM thread_lanes WHERE thread_id = ?`).get(threadId) as LaneRow | undefined;
+  }
+
+  /** Count checks in a row on which each moved thread's home lane is eligible again. */
+  private laneTicks(now: number, s: GovernorSettings): void {
+    for (const row of this.db.prepare(`SELECT * FROM thread_lanes`).all() as LaneRow[]) {
+      const home: Lane = { provider: row.home_provider, model: row.home_model };
+      const priority = this.threadPriority(row.thread_id) ?? 2;
+      if (this.laneCapacity(home, row.thread_id, priority, now, s).ok) {
+        if (now - row.last_tick_at >= s.return_tick_gap_ms) {
+          this.db.prepare(`UPDATE thread_lanes SET return_ok_ticks = return_ok_ticks + 1, last_tick_at = ? WHERE thread_id = ?`).run(now, row.thread_id);
+        }
+      } else if (row.return_ok_ticks !== 0) {
+        this.db.prepare(`UPDATE thread_lanes SET return_ok_ticks = 0, last_tick_at = ? WHERE thread_id = ?`).run(now, row.thread_id);
+      }
+    }
+  }
+
+  /**
+   * The account a policy's budget comes from: its own quota_provider, else its provider when that
+   * is one exact provider whose account reports usage. Null: the token budget.
+   */
+  quotaProviderFor(policy: ModelPolicy): string | null {
+    if (policy.quota_provider) return policy.quota_provider;
+    if (policy.provider.includes('*')) return null;
+    const r = this.db.prepare(`SELECT observed_at FROM quota_state WHERE provider = ?`).get(policy.provider) as { observed_at: number } | undefined;
+    return r && r.observed_at > 0 ? policy.provider : null;
+  }
+
+  // ---------------------------------------------------------------- providers
+
+  /** Providers the host reported ready at the last check; null until the first check. */
+  private readyProviders: Set<string> | null = null;
+
+  /**
+   * Read which providers the host has ready, and give each one that no policy covers (and each
+   * provider a thread has run on) a policy of its own, so nothing runs ungoverned. A provider is
+   * given one only once: a policy the operator deletes is not added again.
+   */
+  async syncProviders(now = this.clock.now(), s = this.settings()): Promise<string[]> {
+    let ready: string[];
+    try {
+      ready = await this.port.providers();
+    } catch (err) {
+      this.log('warn', `listing providers failed: ${msg(err)}`);
+      return [];
+    }
+    this.readyProviders = new Set(ready);
+    if (!s.auto_policies) return [];
+    const seen = (this.db.prepare(`SELECT DISTINCT provider FROM thread_class WHERE provider IS NOT NULL`).all() as { provider: string }[]).map((r) => r.provider);
+    const all = listPolicies(this.db);
+    const added: string[] = [];
+    for (const provider of new Set([...ready, ...seen])) {
+      if (all.some((p) => p.model_pattern === '*' && globMatch(p.provider, provider))) continue;
+      if (this.db.prepare(`SELECT 1 FROM auto_policy_seen WHERE provider = ?`).get(provider)) continue;
+      const id = `auto-${provider.toLowerCase().replace(/[^a-z0-9._-]+/g, '-').replace(/^[^a-z0-9]+/, '')}`;
+      try {
+        upsertPolicy(
+          this.db,
+          {
+            id,
+            display_name: `${provider} (added automatically)`,
+            provider,
+            model_pattern: '*',
+            max_concurrent: s.auto_max_concurrent,
+            reserved_slots: Math.min(1, s.auto_max_concurrent - 1),
+            window_seconds: 18000,
+            window_token_budget: 20_000_000,
+            reserved_budget_pct: 0.1,
+            min_launch_interval_ms: 2000,
+            p3_pause_pct: 0.7,
+            p2_pause_pct: 0.85,
+            hard_stop_pct: 0.97,
+            quota_provider: null,
+            fallbacks: '',
+            enabled: 1,
+          },
+          now,
+        );
+      } catch (err) {
+        this.log('warn', `adding a policy for ${provider} failed: ${msg(err)}`);
+        continue;
+      }
+      this.db.prepare(`INSERT OR REPLACE INTO auto_policy_seen (provider, policy_id, created_at) VALUES (?, ?, ?)`).run(provider, id, now);
+      this.event('auto_policy', { policy_id: id, detail: `${provider} had no policy; added one with ${s.auto_max_concurrent} slots` });
+      added.push(id);
+    }
+    return added;
+  }
+
   // ---------------------------------------------------------------- lifecycle events
 
   /** A thread's turn ended (idle/failed), or it was archived or deleted. Frees its slot. */
@@ -389,7 +635,19 @@ export class GovernorCore {
   }
 
   private release(lease: LeaseRow, why: string): void {
+    const ran = this.clock.now() - lease.acquired_at;
     this.db.transaction(() => {
+      // Learn how long a turn lasts here, for the forecast of what running work will still use.
+      if (lease.status === 'running' && ran > 0) {
+        for (const pid of this.threadPolicies(lease.thread_id)) {
+          this.db
+            .prepare(
+              `INSERT INTO model_state (policy_id, avg_turn_ms) VALUES (?, ?)
+               ON CONFLICT(policy_id) DO UPDATE SET avg_turn_ms = CASE WHEN avg_turn_ms IS NULL THEN excluded.avg_turn_ms ELSE 0.8 * avg_turn_ms + 0.2 * excluded.avg_turn_ms END`,
+            )
+            .run(pid, ran);
+        }
+      }
       this.db.prepare(`DELETE FROM leases WHERE thread_id = ?`).run(lease.thread_id);
       this.db.prepare(`DELETE FROM lease_policies WHERE thread_id = ?`).run(lease.thread_id);
     })();
@@ -406,7 +664,12 @@ export class GovernorCore {
   async tick(): Promise<{ released: number; tokens: number; waiting: number }> {
     const now = this.clock.now();
     const s = this.settings();
+    if (now - this.lastProviderSync >= s.quota_poll_ms) {
+      this.lastProviderSync = now;
+      await this.syncProviders(now, s);
+    }
     await this.pollQuotas(now, s);
+    this.laneTicks(now, s);
     let released = 0;
     let tokens = 0;
     for (const lease of this.db.prepare(`SELECT * FROM leases`).all() as LeaseRow[]) {
@@ -487,7 +750,8 @@ export class GovernorCore {
   private async enforceHardStops(now: number, s: GovernorSettings): Promise<void> {
     for (const policy of listPolicies(this.db, { enabledOnly: true })) {
       const b = this.budget(policy, now, s);
-      if (b.utilization < policy.hard_stop_pct) continue;
+      const used = Math.max(b.peak ?? 0, b.utilization);
+      if (used < policy.hard_stop_pct) continue;
       const victims = this.db
         .prepare(
           `SELECT l.* FROM leases l JOIN lease_policies lp ON lp.thread_id = l.thread_id
@@ -495,39 +759,128 @@ export class GovernorCore {
         )
         .all(policy.id) as LeaseRow[];
       for (const v of victims) {
-        this.event('hard_stop', { policy_id: policy.id, thread_id: v.thread_id, priority: v.priority, detail: `${Math.round(b.utilization * 1000) / 10}% of the ${b.source === 'account' ? 'account usage' : 'token budget'} used` });
+        this.event('hard_stop', { policy_id: policy.id, thread_id: v.thread_id, priority: v.priority, detail: `${Math.round(used * 1000) / 10}% of the ${b.source === 'account' ? 'account usage' : 'token budget'} used` });
         await this.stopForPreemption(v, 'the hard stop', s, now, policy.id);
       }
     }
   }
 
   private lastQuotaPoll = 0;
+  private lastProviderSync = -Infinity;
 
-  /** Read account usage for every provider a policy takes its budget from. */
+  /**
+   * Read every provider account's usage windows in one call, record each reading (refusing bad
+   * windows), split the rise of each account's longest window among the threads that used it,
+   * and step each policy's budget level.
+   */
   async pollQuotas(now = this.clock.now(), s = this.settings(), force = false): Promise<void> {
     if (!force && now - this.lastQuotaPoll < s.quota_poll_ms) return;
+    const since = this.lastQuotaPoll;
     this.lastQuotaPoll = now;
-    const providers = new Set(listPolicies(this.db, { enabledOnly: true }).map((p) => p.quota_provider).filter((p): p is string => !!p));
+    let all: Record<string, QuotaReading>;
+    try {
+      all = await this.port.usageLimits();
+    } catch (err) {
+      all = {};
+      this.log('warn', `reading account usage failed: ${msg(err)}`);
+    }
+    const policies = listPolicies(this.db, { enabledOnly: true });
+    const bound = new Set(policies.map((p) => p.quota_provider).filter((p): p is string => !!p));
+    const providers = new Set([...Object.keys(all), ...bound]);
     for (const provider of providers) {
-      let reading: QuotaReading;
-      try {
-        reading = await this.port.usageLimits(provider);
-      } catch (err) {
-        reading = { status: 'unavailable', error: msg(err) };
-      }
-      const before = this.db.prepare(`SELECT status FROM quota_state WHERE provider = ?`).get(provider) as { status: string } | undefined;
-      recordQuota(this.db, provider, reading, now, s);
-      if (reading.status !== 'ok' && before?.status !== 'unavailable') {
+      const reading: QuotaReading = all[provider] ?? { status: 'unavailable', error: 'the provider reported no usage' };
+      // A provider that never reported usage and no policy names is simply not an account.
+      const known = this.db.prepare(`SELECT status FROM quota_state WHERE provider = ?`).get(provider) as { status: string } | undefined;
+      if (reading.status !== 'ok' && !bound.has(provider) && !known) continue;
+      const before = this.windowSnapshot(provider);
+      const { burn } = recordQuota(this.db, provider, reading, now, s);
+      if (reading.status === 'ok') this.learnRates(provider, before, since, now);
+      if (reading.status !== 'ok' && known?.status !== 'unavailable' && bound.has(provider)) {
         this.event('quota_unavailable', { detail: `${provider}: ${reading.error}` });
       }
-      // Budget levels move once per reading (with hysteresis), not on every decision.
-      if (reading.status === 'ok') {
-        for (const policy of listPolicies(this.db, { enabledOnly: true }).filter((p) => p.quota_provider === provider)) {
-          const view = quotaView(this.db, provider, now, s, policy);
-          if (view.state === 'ok' && view.utilization !== null) stepBudgetLevel(this.db, policy, view.utilization, s);
-        }
-      }
+      if (burn > 0) this.attributeBurn(provider, burn, since, now);
     }
+    // Budget levels move once per reading (with hysteresis), not on every decision.
+    for (const policy of policies) {
+      const q = this.quotaProviderFor(policy);
+      if (!q || all[q]?.status !== 'ok') continue;
+      const view = quotaView(this.db, q, now, s, policy);
+      const use = s.pace_line_enabled ? view.unpacedUtilization : view.utilization;
+      if (view.state === 'ok' && use !== null) stepBudgetLevel(this.db, policy, use, s);
+    }
+  }
+
+  private runningOn = new Map<string, number>();
+
+  private windowSnapshot(provider: string): Map<string, { pct: number; reset: number | null }> {
+    const rows = this.db.prepare(`SELECT label, accepted_pct, accepted_resets_at FROM quota_window_state WHERE provider = ?`).all(provider) as {
+      label: string;
+      accepted_pct: number | null;
+      accepted_resets_at: number | null;
+    }[];
+    return new Map(rows.filter((r) => r.accepted_pct !== null).map((r) => [r.label, { pct: r.accepted_pct!, reset: r.accepted_resets_at }]));
+  }
+
+  /**
+   * Learn how much of each window one running thread uses per minute: the rise between two
+   * readings over the threads that ran on the account meanwhile (the mean of the counts at both
+   * readings). Usage from outside the governor raises it too, which only makes the forecast careful.
+   */
+  private learnRates(provider: string, before: Map<string, { pct: number; reset: number | null }>, since: number, now: number): void {
+    const ids = listPolicies(this.db).filter((p) => this.quotaProviderFor(p) === provider).map((p) => p.id);
+    const n = ids.length
+      ? (
+          this.db
+            .prepare(`SELECT COUNT(DISTINCT l.thread_id) AS n FROM leases l JOIN lease_policies lp ON lp.thread_id = l.thread_id WHERE lp.policy_id IN (${ids.map(() => '?').join(',')})`)
+            .get(...ids) as { n: number }
+        ).n
+      : 0;
+    const prevN = this.runningOn.get(provider);
+    this.runningOn.set(provider, n);
+    if (prevN === undefined || since <= 0 || now <= since) return;
+    const threads = (prevN + n) / 2;
+    if (threads <= 0) return;
+    const minutes = (now - since) / 60_000;
+    for (const [label, after] of this.windowSnapshot(provider)) {
+      const b = before.get(label);
+      if (!b || b.reset !== after.reset) continue;
+      const sample = Math.max(0, after.pct - b.pct) / threads / minutes;
+      this.db
+        .prepare(
+          `INSERT INTO window_rates (provider, label, per_thread_per_min) VALUES (?, ?, ?)
+           ON CONFLICT(provider, label) DO UPDATE SET per_thread_per_min = 0.7 * per_thread_per_min + 0.3 * excluded.per_thread_per_min`,
+        )
+        .run(provider, label, sample);
+    }
+  }
+
+  /**
+   * Split a rise in an account's usage among the threads that ran on it since the last reading,
+   * in proportion to the tokens each was charged (equally when none were), for the per-thread
+   * daily cap.
+   */
+  private attributeBurn(provider: string, pct: number, since: number, now: number): void {
+    const policyIds = listPolicies(this.db).filter((p) => this.quotaProviderFor(p) === provider).map((p) => p.id);
+    if (!policyIds.length) return;
+    const marks = policyIds.map(() => '?').join(',');
+    let shares = this.db
+      .prepare(`SELECT thread_id, SUM(tokens_used) AS w FROM usage_ledger WHERE policy_id IN (${marks}) AND recorded_at > ? GROUP BY thread_id`)
+      .all(...policyIds, since) as { thread_id: string; w: number }[];
+    if (!shares.length) {
+      shares = (
+        this.db.prepare(`SELECT DISTINCT l.thread_id FROM leases l JOIN lease_policies lp ON lp.thread_id = l.thread_id WHERE lp.policy_id IN (${marks})`).all(...policyIds) as {
+          thread_id: string;
+        }[]
+      ).map((r) => ({ thread_id: r.thread_id, w: 1 }));
+    }
+    const total = shares.reduce((t, r) => t + r.w, 0);
+    if (!(total > 0)) return;
+    const day = accountDayBurn(this.db, provider, now).day;
+    const put = this.db.prepare(
+      `INSERT INTO thread_day_burn (thread_id, provider, day, pct) VALUES (?, ?, ?, ?)
+       ON CONFLICT(thread_id, provider, day) DO UPDATE SET pct = pct + excluded.pct`,
+    );
+    for (const r of shares) put.run(r.thread_id, provider, day.key, (pct * r.w) / total);
   }
 
   /**
@@ -579,6 +932,12 @@ export class GovernorCore {
 
   // ---------------------------------------------------------------- reads
 
+  /** Learned points of a window one running thread uses per minute; null until learned. */
+  windowRate(provider: string, label: string): number | null {
+    const r = this.db.prepare(`SELECT per_thread_per_min FROM window_rates WHERE provider = ? AND label = ?`).get(provider, label) as { per_thread_per_min: number } | undefined;
+    return r ? r.per_thread_per_min : null;
+  }
+
   lease(threadId: string): LeaseRow | undefined {
     return this.db.prepare(`SELECT * FROM leases WHERE thread_id = ?`).get(threadId) as LeaseRow | undefined;
   }
@@ -594,8 +953,9 @@ export class GovernorCore {
   /** How full a policy's budget is: from the account's usage windows when available, else its token budget. */
   budget(policy: ModelPolicy, now = this.clock.now(), s = this.settings()): BudgetState {
     const tokens = this.windowTokens(policy, now) / policy.window_token_budget;
-    if (!policy.quota_provider) return { source: 'tokens', fallbackReason: null, utilization: tokens, quota: null, paceMaxPriority: 3, paceReason: null };
-    const q = quotaView(this.db, policy.quota_provider, now, s, policy);
+    const qp = this.quotaProviderFor(policy);
+    if (!qp) return { source: 'tokens', fallbackReason: null, utilization: tokens, quota: null, paceMaxPriority: 3, paceReason: null, quotaProvider: null };
+    const q = quotaView(this.db, qp, now, s, policy);
     if (q.state === 'ok' && q.utilization !== null) {
       // A level reached stays until usage has been clearly below it for several readings.
       // Threads started since the reading reserve inflight_reserve each, as the reading can't show them yet.
@@ -605,11 +965,20 @@ export class GovernorCore {
           .get(policy.id, q.observedAt ?? now) as { n: number }
       ).n;
       const inflight = startedSince * s.inflight_reserve;
-      const utilization = Math.max(q.utilization + inflight, levelFloor(this.db, policy));
-      return { source: 'account', fallbackReason: null, utilization, inflight, quota: q, paceMaxPriority: q.paceMaxPriority, paceReason: q.paceReason };
+      // With the pace line on, windows that have one are held to it (P2/P3 by its slack, P1 by
+      // the line plus the reserve); the fixed tier thresholds apply to the other windows. Without
+      // this a weekly window at 70% on day 6 would hold P2 although the line allows 77%.
+      const thresholdUse = s.pace_line_enabled ? (q.unpacedUtilization ?? 0) : q.utilization;
+      const utilization = Math.max(thresholdUse + inflight, levelFloor(this.db, policy));
+      const peak = Math.max(q.utilization + inflight, utilization);
+      const full = q.windows.filter((w) => w.applies && w.used >= s.p0_stop_pct).sort((x, y) => (y.resetsAt ?? Infinity) - (x.resetsAt ?? Infinity))[0];
+      const exhausted = full
+        ? { reason: `the ${qp} ${full.label} window is used up (${Math.round(full.used * 100)}%)${full.resetsAt !== null ? `; it resets at ${new Date(full.resetsAt).toISOString().slice(0, 16).replace('T', ' ')} UTC` : ''}`, until: full.resetsAt }
+        : null;
+      return { source: 'account', fallbackReason: null, utilization, peak, inflight, quota: q, paceMaxPriority: q.paceMaxPriority, paceReason: q.paceReason, quotaProvider: qp, exhausted };
     }
     const why = q.state === 'stale' ? `account usage last read ${Math.round((now - (q.observedAt ?? now)) / 60_000)} min ago` : `account usage unavailable (${q.error ?? 'unknown'})`;
-    return { source: 'tokens', fallbackReason: `${why}; using the token budget`, utilization: tokens, quota: q, paceMaxPriority: 3, paceReason: null };
+    return { source: 'tokens', fallbackReason: `${why}; using the token budget`, utilization: tokens, quota: q, paceMaxPriority: 3, paceReason: null, quotaProvider: qp };
   }
 
   load(policy: ModelPolicy, now = this.clock.now(), s = this.settings()): ModelLoad {
@@ -619,10 +988,31 @@ export class GovernorCore {
          FROM leases l JOIN lease_policies lp ON lp.thread_id = l.thread_id WHERE lp.policy_id = ?`,
       )
       .get(policy.id) as { active: number; p0: number };
-    const st = this.db.prepare(`SELECT last_launch_at, provider_hold_until FROM model_state WHERE policy_id = ?`).get(policy.id) as
-      | { last_launch_at: number; provider_hold_until: number }
+    const st = this.db.prepare(`SELECT last_launch_at, provider_hold_until, avg_turn_ms FROM model_state WHERE policy_id = ?`).get(policy.id) as
+      | { last_launch_at: number; provider_hold_until: number; avg_turn_ms: number | null }
       | undefined;
     const b = this.budget(policy, now, s);
+    // The pace line of each account window, less what work already running will still use
+    // (running threads x a thread's rate x half a turn) and what one more start would use (a
+    // turn), so a burst of starts can't run past the line. The tightest window decides.
+    let t: (NonNullable<QuotaView['tightest']> & { committed: number }) | null = null;
+    if (b.source === 'account' && s.pace_line_enabled && b.quota) {
+      const turnMs = st?.avg_turn_ms ?? s.turn_estimate_ms;
+      for (const w of b.quota.windows) {
+        if (!w.applies || !w.pace) continue;
+        const rate = this.windowRate(b.quotaProvider!, w.label);
+        const committed = rate !== null ? rate * (turnMs / 60_000) * (c.active / 2 + 1) : (b.inflight ?? 0) * 100;
+        if (!t || w.pace.slack - committed < t.slack - t.committed) t = { ...w.pace, label: w.label, committed };
+      }
+    }
+    const slack = t ? t.slack - t.committed : null;
+    let dayCap: ModelLoad['dayCap'] = null;
+    if (b.source === 'account' && b.quotaProvider) {
+      const d = accountDayBurn(this.db, b.quotaProvider, now);
+      if (d.pct >= s.account_day_cap_pct) {
+        dayCap = { reason: `${round1(d.pct)} points of the ${b.quotaProvider} account used today (daily cap ${s.account_day_cap_pct}); P2 and P3 wait for tomorrow`, until: d.day.endsAt };
+      }
+    }
     return {
       active: c.active,
       activeP0: c.p0,
@@ -631,6 +1021,19 @@ export class GovernorCore {
       providerHoldMs: Math.max(0, (st?.provider_hold_until ?? 0) - now),
       paceMaxPriority: b.paceMaxPriority,
       paceReason: b.paceReason,
+      peak: b.peak ?? b.utilization,
+      slack,
+      p1Slack: slack !== null ? slack + s.pace_reserve_pct : null,
+      slackLabel: t ? `${b.quotaProvider} ${t.label}` : null,
+      slackUsed: t ? t.allowance - t.slack : null,
+      slackCommitted: t ? t.committed : null,
+      slackAllowance: t ? t.allowance : null,
+      opensAt: t ? t.opensAt : null,
+      minSlack: s.min_slack_pct,
+      intervalFactor: launchIntervalFactor(slack, s.min_slack_pct),
+      exhausted: b.exhausted ?? null,
+      dayCap,
+      holdNew: s.hold_new_work,
     };
   }
 
@@ -654,6 +1057,34 @@ export class GovernorCore {
       )
       .run(cutoff);
   }
+}
+
+interface LaneRow {
+  thread_id: string;
+  home_provider: string;
+  home_model: string | null;
+  current_provider: string;
+  current_model: string | null;
+  since: number;
+  return_ok_ticks: number;
+  last_tick_at: number;
+}
+
+function sameLane(a: Lane, b: Lane): boolean {
+  return a.provider === b.provider && (a.model ?? null) === (b.model ?? null);
+}
+
+/** A lane names a provider and, optionally, one model: without one it covers every model of the provider. */
+function covers(lane: Lane, actual: Lane): boolean {
+  return lane.provider === actual.provider && (lane.model === null || lane.model === actual.model);
+}
+
+function laneName(l: Lane): string {
+  return l.model ? `${l.provider} (${l.model})` : l.provider;
+}
+
+function round1(x: number): number {
+  return Math.round(x * 10) / 10;
 }
 
 export function msg(err: unknown): string {
