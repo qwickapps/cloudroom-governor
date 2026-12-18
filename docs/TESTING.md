@@ -18,7 +18,10 @@ port (`test/helpers.ts`):
 - `review-fixes.test.ts`: the repros from the PR #1 review, each asserting the fix: token
   baselines, cache weighting, counter restarts, model switches, failed stops and resumes,
   multi-policy counting, ungoverned providers, hand-set tiers, hard stop, rate-limit resets,
-  account usage windows and pace, stale/unreadable usage, and the upgrade migration.
+  account usage windows and pace, stale/unreadable usage, and the upgrade migration. It also
+  covers the forecast taken from the fleet's usage gate: sample thinning, EWMA, the projection
+  latch, the pace floor, level hysteresis (the 69/71 flapping sequence), drop confirmation, and
+  pace never loosening a limit.
 
 ## Plugin (`test/plugin`)
 

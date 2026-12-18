@@ -68,9 +68,21 @@ A held message is not lost: Cloudroom keeps it queued and asks again on `recheck
   `bb.sdk.system.usageLimits({ providerId })`, read every `quota_poll_ms`. Utilization is the
   highest window's used percent, so the stricter of 5h and weekly wins. Usage from outside
   governed threads counts, because it is the account's own figure.
-- **Pace**: each window's rate over `pace_lookback_ms` (at least 5 minutes of samples within the
-  same window). If the window would reach 100% before its reset, P3 is held; if in under half the
-  time left, P2 too.
+- **Readings**: a reading that falls by more than `drop_confirm_points` within the same window is
+  held back until three readings in a row agree (within a point); a new window (later reset time)
+  is accepted at once. Only accepted readings feed the budget and the pace.
+- **Pace** (from the fleet's `paid_usage.py` gate): per window, an EWMA (`pace_alpha`) of the
+  per-minute rate over consecutive samples within the lookback (`pace_lookback_ms`, or 12x that
+  for windows resetting more than a day out), after thinning samples closer than lookback/6 so a
+  one-point step can't read as a huge rate. Projected use at the reset = used + rate x time left.
+  A latch holds P3 at a projection of `pace_p3_at_pct` (100%), and P2 too at `pace_p2_at_pct`
+  (125%), once the window is at least `pace_floor` used. A hold lifts only after
+  `pace_release_reads` (3) readings in a row below 90% of its threshold. Pace is advisory pressure:
+  it only ever holds P3 and P2 and never loosens a limit.
+- **Hysteresis**: each account-usage policy keeps a budget level (P3 held, P2 held, P0 only, hard
+  stop). It rises at once and falls only after `level_resume_reads` (2) readings in a row more than
+  `level_resume_gap` (5 points) below the level's threshold, so usage hovering at a threshold
+  doesn't flap.
 - **Stale or unreadable**: a failed read keeps the last good reading until it is `quota_stale_ms`
   old. After that, or before any good reading, the policy uses its token budget, and the
   dashboard and `status` say so and why.

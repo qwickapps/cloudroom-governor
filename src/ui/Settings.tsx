@@ -59,6 +59,14 @@ const SETTING_LABELS: Record<keyof GovernorSettings, [string, string?]> = {
   pace_lookback_ms: ['Work out the usage pace over (ms)'],
   cache_read_weight: ['Weight of cached input in token budgets', '0 = not counted, 1 = counted fully'],
   stop_at_hard_stop: ['At a hard stop, stop running P2/P3 threads', 'they are asked to carry on later'],
+  pace_alpha: ['Pace smoothing (0 to 1)', 'weight of the newest step in the usage rate'],
+  pace_p3_at_pct: ['Hold P3 when use at reset is projected at (%)'],
+  pace_p2_at_pct: ['Hold P2 too when projected at (%)'],
+  pace_release_reads: ['Lift a pace hold after this many readings under 90% of it'],
+  pace_floor: ['Ignore the pace until the window is this used (0 to 1)'],
+  level_resume_reads: ['Drop a budget level after this many readings below it'],
+  level_resume_gap: ['…and this far below its threshold (0 to 1)'],
+  drop_confirm_points: ['Believe a drop of more than this many points after 3 matching readings'],
 };
 
 export function SettingsView() {

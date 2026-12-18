@@ -47,6 +47,22 @@ export interface GovernorSettings {
   cache_read_weight: number;
   /** At a policy's hard stop, stop its running P2/P3 threads (they are asked to carry on later). */
   stop_at_hard_stop: boolean;
+  /** EWMA weight of the newest step in the usage-rate estimate (0..1). */
+  pace_alpha: number;
+  /** Projected use at reset (in %) at which P3 is held. */
+  pace_p3_at_pct: number;
+  /** Projected use at reset (in %) at which P2 is held too. */
+  pace_p2_at_pct: number;
+  /** A pace hold lifts after this many readings in a row below 90% of its threshold. */
+  pace_release_reads: number;
+  /** Ignore the pace until the window is at least this used (0..1), so early noise can't hold work. */
+  pace_floor: number;
+  /** A budget level drops only after this many readings in a row below its threshold minus level_resume_gap. */
+  level_resume_reads: number;
+  /** How far (0..1) usage must fall below a level's threshold to count towards dropping it. */
+  level_resume_gap: number;
+  /** A reading that drops by more than this many points within the same window needs 3 matching readings to be believed. */
+  drop_confirm_points: number;
 }
 
 export const DEFAULT_SETTINGS: GovernorSettings = {
@@ -72,6 +88,14 @@ export const DEFAULT_SETTINGS: GovernorSettings = {
   pace_lookback_ms: 30 * 60_000,
   cache_read_weight: 0.1,
   stop_at_hard_stop: true,
+  pace_alpha: 0.5,
+  pace_p3_at_pct: 100,
+  pace_p2_at_pct: 125,
+  pace_release_reads: 3,
+  pace_floor: 0.1,
+  level_resume_reads: 2,
+  level_resume_gap: 0.05,
+  drop_confirm_points: 5,
 };
 
 type Validator = (v: unknown) => string | null;
@@ -106,6 +130,14 @@ const VALIDATORS: Record<keyof GovernorSettings, Validator> = {
   pace_lookback_ms: isInt(5 * 60_000, 24 * 3_600_000),
   cache_read_weight: isFrac,
   stop_at_hard_stop: isBool,
+  pace_alpha: isFrac,
+  pace_p3_at_pct: isInt(50, 1000),
+  pace_p2_at_pct: isInt(50, 1000),
+  pace_release_reads: isInt(1, 20),
+  pace_floor: isFrac,
+  level_resume_reads: isInt(1, 20),
+  level_resume_gap: isFrac,
+  drop_confirm_points: isInt(1, 100),
 };
 
 export const SETTING_KEYS = Object.keys(VALIDATORS) as (keyof GovernorSettings)[];

@@ -1,7 +1,7 @@
 import { admit, allows, type Admission, type ModelLoad } from './admission.js';
 import { classify, type ClassifyInput } from './classify.js';
 import { listPolicies, matchPolicies } from './policies.js';
-import { quotaView, recordQuota, type QuotaReading, type QuotaView } from './quota.js';
+import { levelFloor, quotaView, recordQuota, stepBudgetLevel, type QuotaReading, type QuotaView } from './quota.js';
 import type { DB } from './schema.js';
 import { getSettings, type GovernorSettings } from './settings.js';
 import type { EventKind, LeaseRow, ModelPolicy, Priority, Role, ThreadClassRow, WaiterRow } from './types.js';
@@ -514,9 +514,16 @@ export class GovernorCore {
         reading = { status: 'unavailable', error: msg(err) };
       }
       const before = this.db.prepare(`SELECT status FROM quota_state WHERE provider = ?`).get(provider) as { status: string } | undefined;
-      recordQuota(this.db, provider, reading, now);
+      recordQuota(this.db, provider, reading, now, s);
       if (reading.status !== 'ok' && before?.status !== 'unavailable') {
         this.event('quota_unavailable', { detail: `${provider}: ${reading.error}` });
+      }
+      // Budget levels move once per reading (with hysteresis), not on every decision.
+      const view = quotaView(this.db, provider, now, s);
+      if (reading.status === 'ok' && view.state === 'ok' && view.utilization !== null) {
+        for (const policy of listPolicies(this.db, { enabledOnly: true }).filter((p) => p.quota_provider === provider)) {
+          stepBudgetLevel(this.db, policy, view.utilization, s);
+        }
       }
     }
   }
@@ -588,7 +595,9 @@ export class GovernorCore {
     if (!policy.quota_provider) return { source: 'tokens', fallbackReason: null, utilization: tokens, quota: null, paceMaxPriority: 3, paceReason: null };
     const q = quotaView(this.db, policy.quota_provider, now, s);
     if (q.state === 'ok' && q.utilization !== null) {
-      return { source: 'account', fallbackReason: null, utilization: q.utilization, quota: q, paceMaxPriority: q.paceMaxPriority, paceReason: q.paceReason };
+      // A level reached stays until usage has been clearly below it for several readings.
+      const utilization = Math.max(q.utilization, levelFloor(this.db, policy));
+      return { source: 'account', fallbackReason: null, utilization, quota: q, paceMaxPriority: q.paceMaxPriority, paceReason: q.paceReason };
     }
     const why = q.state === 'stale' ? `account usage last read ${Math.round((now - (q.observedAt ?? now)) / 60_000)} min ago` : `account usage unavailable (${q.error ?? 'unknown'})`;
     return { source: 'tokens', fallbackReason: `${why}; using the token budget`, utilization: tokens, quota: q, paceMaxPriority: 3, paceReason: null };

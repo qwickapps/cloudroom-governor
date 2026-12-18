@@ -18,6 +18,9 @@ Fixes from the review of PR #1.
 - A thread counts against every matching policy; providers no policy covers are listed.
 - Rate-limit holds use the blocked window's reset (the latest, if several).
 - Hand-set tiers no longer expire.
+- Pace forecast and recovery adopted from the fleet's usage gate: thinned EWMA projection to the
+  reset, a projection latch (hold at 100%, release after 3 readings under 90%), budget-level
+  hysteresis, and big drops within a window believed only after 3 matching readings.
 - P0, policy and setting changes are refused from inside a thread.
 
 ## 0.2.0 (unreleased)

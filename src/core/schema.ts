@@ -130,6 +130,28 @@ export const MIGRATIONS: string[] = [
   `DELETE FROM usage_ledger`,
   `UPDATE thread_tokens SET tokens_seen = -1`,
   `UPDATE policies SET quota_provider = provider WHERE id IN ('claude-code', 'codex') AND provider IN ('claude-code', 'codex')`,
+  // Per account-usage window: the last accepted reading, an unconfirmed drop, and the pace latches.
+  `CREATE TABLE IF NOT EXISTS quota_window_state (
+    provider TEXT NOT NULL,
+    label TEXT NOT NULL,
+    accepted_pct REAL,
+    accepted_resets_at INTEGER,
+    pending_pct REAL,
+    pending_count INTEGER NOT NULL DEFAULT 0,
+    projected_pct REAL,
+    rate_per_min REAL,
+    latch_p3 INTEGER NOT NULL DEFAULT 0,
+    latch_p3_count INTEGER NOT NULL DEFAULT 0,
+    latch_p2 INTEGER NOT NULL DEFAULT 0,
+    latch_p2_count INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (provider, label)
+  )`,
+  // Budget level per policy with hysteresis: up at once, down only after several readings below.
+  `CREATE TABLE IF NOT EXISTS budget_levels (
+    policy_id TEXT PRIMARY KEY,
+    level INTEGER NOT NULL DEFAULT 0,
+    below INTEGER NOT NULL DEFAULT 0
+  )`,
 ];
 
 /** Default policies, from the spec's Section 4, mapped to Cloudroom provider ids. Seeded once. */

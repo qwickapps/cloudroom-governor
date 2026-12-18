@@ -178,9 +178,11 @@ function PolicyCard({ s }: { s: PolicyStats }) {
                 {qw.label}: {pct(qw.used)}
                 {qw.resetsAt !== null ? ` · resets ${clock(qw.resetsAt)}` : ''}
               </span>
-              <span className={qw.limitAt !== null && qw.resetsAt !== null && qw.limitAt < qw.resetsAt ? 'text-amber-600' : ''}>
+              <span className={qw.holdsP3 || qw.holdsP2 ? 'text-amber-600' : ''}>
                 {qw.ratePerHour !== null ? `${pct(qw.ratePerHour)}/h` : 'pace not known yet'}
-                {qw.limitAt !== null ? ` · limit at ${clock(qw.limitAt)}` : ''}
+                {qw.projected !== null ? ` · ${pct(qw.projected)} at reset` : ''}
+                {qw.holdsP2 ? ' · holding P2 and P3' : qw.holdsP3 ? ' · holding P3' : ''}
+                {qw.unconfirmedDrop !== null ? ` · drop to ${pct(qw.unconfirmedDrop)} not confirmed yet` : ''}
               </span>
             </div>
           ))}

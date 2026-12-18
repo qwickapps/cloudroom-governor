@@ -2,7 +2,7 @@
 import { describe, expect, it } from 'vitest';
 import { GovernorCore } from '../../src/core/governor.js';
 import { listPolicies, matchPolicies, matchPolicy } from '../../src/core/policies.js';
-import { quotaView, type QuotaReading } from '../../src/core/quota.js';
+import { projection, quotaView, type QuotaReading } from '../../src/core/quota.js';
 import { getSettings, updateSettings } from '../../src/core/settings.js';
 import { snapshot } from '../../src/core/stats.js';
 import type { ModelPolicy } from '../../src/core/types.js';
@@ -259,9 +259,10 @@ describe('budget from the account usage windows', () => {
     await core.pollQuotas(clock.t, undefined, true);
     const q = quotaView(core.db, 'claude-code', clock.t, getSettings(core.db));
     expect(q.utilization).toBeCloseTo(0.35);
-    // 50%/h: the 5h window is used up in 1.3 h, under half of the 3.5 h left before it resets.
+    // 50%/h with 3.5 h left: about 210% projected at the reset, past both pace thresholds.
+    expect(q.windows.find((w) => w.label === '5h')!.projected).toBeCloseTo(2.1, 1);
     expect(q.paceMaxPriority).toBe(1);
-    expect(q.paceReason).toContain('5h window is used up');
+    expect(q.paceReason).toContain('5h window reaches 210%');
     expect((await core.decide(cl('loop', { originPluginId: 'automations' }))).action).toBe('wait');
     expect((await core.decide(cl('sub', P2))).action).toBe('wait');
     expect((await core.decide(cl('chat'))).action).toBe('proceed');
@@ -320,5 +321,120 @@ describe('upgrade from 0.2.0', () => {
       { id: 'codex', quota_provider: 'codex' },
       { id: 'local-qwen', quota_provider: null },
     ]);
+  });
+});
+
+describe('pace forecast from the fleet gate (PR #1 supplement)', () => {
+  const s0 = () => {
+    const ctx = setup();
+    return { ...ctx, s: getSettings(ctx.db) };
+  };
+  const read = (cloud: { quota: Map<string, QuotaReading> }, used: number, reset: number) =>
+    cloud.quota.set('claude-code', { status: 'ok', windows: [{ label: '5h', usedPercent: used, resetsAt: reset }] });
+
+  it('thins samples so a one-point step inside a minute is not a huge burn rate', () => {
+    const t = 0;
+    const samples = [
+      { at: t, used: 20 },
+      { at: t + 30_000, used: 21 }, // 30 s later: dropped (min gap 5 min)
+      { at: t + 10 * 60_000, used: 22 },
+    ];
+    const p = projection(samples, 22, t + 70 * 60_000, t + 10 * 60_000, 0.5, 5 * 60_000);
+    expect(p.ratePerMin).toBeCloseTo(0.2); // 2 points over 10 minutes, not 1 point per 30 s
+    expect(p.projected).toBeCloseTo(22 + 0.2 * 60);
+  });
+
+  it('smooths the rate with an EWMA and ignores steps that go down', () => {
+    const m = 60_000;
+    const p = projection(
+      [
+        { at: 0, used: 10 },
+        { at: 10 * m, used: 20 }, // 1.0/min
+        { at: 20 * m, used: 19 }, // down: skipped
+        { at: 30 * m, used: 21 }, // 0.2/min
+      ],
+      21,
+      90 * m,
+      30 * m,
+      0.5,
+      5 * m,
+    );
+    expect(p.ratePerMin).toBeCloseTo(0.5 * 0.2 + 0.5 * 1.0);
+  });
+
+  it('latches a pace hold at a 100% projection and lifts it only after 3 readings under 90%', async () => {
+    const { core, cloud, clock } = s0();
+    const reset = clock.t + 5 * 3_600_000;
+    const series = [10, 20, 30]; // 1%/min with 300+ min left: projected far past 100%
+    for (const u of series) {
+      read(cloud, u, reset);
+      await core.pollQuotas(clock.t, undefined, true);
+      clock.advance(10 * 60_000);
+    }
+    const view = () => quotaView(core.db, 'claude-code', clock.t, getSettings(core.db));
+    expect(view().windows[0]!.holdsP3).toBe(true);
+    // Flat from here. The first flat read still sees the climb in its lookback; after that the
+    // projection is the used value (< 90%), and the hold lifts on the third such read.
+    const holds: boolean[] = [];
+    for (let i = 0; i < 4; i++) {
+      read(cloud, 30, reset);
+      await core.pollQuotas(clock.t, undefined, true);
+      holds.push(view().windows[0]!.holdsP3);
+      clock.advance(31 * 60_000); // past the lookback, so the rate is only from flat samples
+    }
+    expect(holds).toEqual([true, true, true, false]);
+  });
+
+  it('does not hold on pace while the window is barely used', async () => {
+    const { core, cloud, clock } = s0();
+    const reset = clock.t + 5 * 3_600_000;
+    for (const u of [1, 3, 5]) {
+      read(cloud, u, reset);
+      await core.pollQuotas(clock.t, undefined, true);
+      clock.advance(10 * 60_000);
+    }
+    expect(quotaView(core.db, 'claude-code', clock.t, getSettings(core.db)).paceMaxPriority).toBe(3);
+  });
+
+  it('budget levels go up at once and come down only after readings clearly below (no flapping)', async () => {
+    const { core, cloud, clock, db } = s0();
+    const reset = clock.t + 5 * 3_600_000;
+    const pol = listPolicies(db).find((p) => p.id === 'claude-code')!; // P2 held at 70%, P0 only at 80%
+    const levels: number[] = [];
+    for (const u of [69, 71, 69, 71, 69, 69, 60, 64, 66, 64, 64]) {
+      read(cloud, u, reset);
+      await core.pollQuotas(clock.t, undefined, true);
+      levels.push((db.prepare(`SELECT level FROM budget_levels WHERE policy_id = ?`).get(pol.id) as { level: number }).level);
+      clock.advance(60 * 60_000); // keep the pace out of it
+    }
+    // 1 = P3 held (55%), 2 = P2 held (70%). Down only after 2 reads below 65%; 69 and 66 do not count.
+    expect(levels).toEqual([1, 2, 2, 2, 2, 2, 2, 2, 2, 2, 1]);
+  });
+
+  it('believes a big drop within the same window only after 3 matching readings', async () => {
+    const { core, cloud, clock } = s0();
+    const reset = clock.t + 5 * 3_600_000;
+    const used: number[] = [];
+    for (const u of [80, 40, 40, 40, 41]) {
+      read(cloud, u, reset);
+      await core.pollQuotas(clock.t, undefined, true);
+      used.push(Math.round(quotaView(core.db, 'claude-code', clock.t, getSettings(core.db)).windows[0]!.used * 100));
+      clock.advance(60_000);
+    }
+    expect(used).toEqual([80, 80, 80, 40, 41]);
+    // A new window (later reset) is believed at once.
+    read(cloud, 2, reset + 5 * 3_600_000);
+    await core.pollQuotas(clock.t, undefined, true);
+    expect(quotaView(core.db, 'claude-code', clock.t, getSettings(core.db)).windows[0]!.used).toBeCloseTo(0.02);
+  });
+
+  it('pace never loosens a hard limit: it only holds P3/P2, and P0 still preempts on slots', async () => {
+    const { core, cloud, clock } = s0();
+    const reset = clock.t + 5 * 3_600_000;
+    read(cloud, 85, reset); // past the 80% shared ceiling; no pace yet
+    await core.pollQuotas(clock.t, undefined, true);
+    expect(core.budget(listPolicies(core.db).find((p) => p.id === 'claude-code')!).paceMaxPriority).toBe(3);
+    expect((await core.decide(cl('chat'))).action).toBe('wait'); // the limit holds although pace is fine
+    expect((await core.decide(cl('boss', P0))).action).toBe('proceed');
   });
 });
