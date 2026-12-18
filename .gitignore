@@ -1,0 +1,8 @@
+node_modules/
+dist/
+coverage/
+.state/
+*.db
+*.db-wal
+*.db-shm
+.e2e-tmp/
