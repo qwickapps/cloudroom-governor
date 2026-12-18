@@ -1,0 +1,16 @@
+# systemd user unit for the governor daemon on Linux (e.g. a self-hosted Cloudroom on Ubuntu).
+# Install: edit the paths, copy to ~/.config/systemd/user/, then:
+#   systemctl --user daemon-reload && systemctl --user enable --now cloudroom-governor
+# Run it as the same user that runs Cloudroom, so room-cli talks to the same backend.
+[Unit]
+Description=Cloudroom usage governor
+After=network.target
+
+[Service]
+ExecStart=/usr/bin/env node /ABSOLUTE/PATH/TO/cloudroom-governor/dist/cli/main.js daemon
+Environment=GOVERNOR_PORT=39890
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target

@@ -1,0 +1,59 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: ${{ matrix.os }} / node ${{ matrix.node }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest]
+        node: [22, 24]
+        include:
+          - os: macos-latest
+            node: 22
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+      - run: npm ci
+      - name: Lint
+        run: npm run lint
+      - name: Typecheck (source and tests)
+        run: npm run typecheck
+      - name: Unit tests
+        run: npm test
+      - name: Build
+        run: npm run build
+      - name: End-to-end tests (real CLI and daemon, fake room-cli)
+        run: npx vitest run test/e2e
+      - name: Spec 7.6 live-validation script against the fake room-cli
+        run: |
+          export GOVERNOR_ROOM_CLI="$PWD/test/fixtures/fake-room-cli.mjs"
+          export FAKE_ROOM_STATE="$RUNNER_TEMP/fake-room.json"
+          node scripts/validate-live.mjs --project ci --model ci-qwen
+      - name: Package
+        if: matrix.node == 22 && matrix.os == 'ubuntu-latest'
+        run: npm pack
+      - uses: actions/upload-artifact@v4
+        if: matrix.node == 22 && matrix.os == 'ubuntu-latest'
+        with:
+          name: cloudroom-governor-package
+          path: qwickapps-cloudroom-governor-*.tgz
+          retention-days: 14

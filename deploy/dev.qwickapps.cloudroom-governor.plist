@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  launchd agent for the governor daemon on macOS.
+  Install: replace the two /ABSOLUTE/PATH placeholders, copy to ~/Library/LaunchAgents/,
+  then: launchctl load -w ~/Library/LaunchAgents/dev.qwickapps.cloudroom-governor.plist
+  launchd starts with a minimal PATH, so PATH below must include the folder room-cli is in.
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>dev.qwickapps.cloudroom-governor</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/ABSOLUTE/PATH/TO/node</string>
+    <string>/ABSOLUTE/PATH/TO/cloudroom-governor/dist/cli/main.js</string>
+    <string>daemon</string>
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key><string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
+    <key>GOVERNOR_PORT</key><string>39890</string>
+  </dict>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>StandardOutPath</key><string>/tmp/cloudroom-governor.log</string>
+  <key>StandardErrorPath</key><string>/tmp/cloudroom-governor.log</string>
+</dict>
+</plist>

@@ -1,0 +1,190 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Usage governor · Dashboard</title>
+<style>
+  :root { --bg:#f7f7f5; --panel:#fff; --text:#1d1d1b; --muted:#6b6b66; --border:#e3e2dd; --p0:#c2410c; --p1:#2563eb; --p2:#0d9488; --p3:#7c3aed; --warn:#b45309; --bad:#b91c1c; --ok:#15803d; --track:#ecebe6; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#151514; --panel:#1f1f1d; --text:#ecebe6; --muted:#a3a29c; --border:#33332f; --track:#2c2c29; --p0:#fb923c; --p1:#60a5fa; --p2:#2dd4bf; --p3:#a78bfa; --warn:#f59e0b; --bad:#f87171; --ok:#4ade80; } }
+  * { box-sizing: border-box; }
+  body { margin:0; font:14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; background:var(--bg); color:var(--text); }
+  header { display:flex; align-items:center; gap:16px; padding:14px 24px; border-bottom:1px solid var(--border); background:var(--panel); position:sticky; top:0; z-index:1; }
+  header h1 { font-size:16px; margin:0; font-weight:600; }
+  nav a { color:var(--muted); text-decoration:none; margin-right:14px; }
+  nav a.active { color:var(--text); font-weight:600; }
+  .health { margin-left:auto; color:var(--muted); font-size:12px; }
+  .dot { display:inline-block; width:8px; height:8px; border-radius:50%; margin-right:6px; background:var(--muted); }
+  .dot.ok { background:var(--ok); } .dot.bad { background:var(--bad); }
+  main { padding:20px 24px 40px; max-width:1400px; margin:0 auto; }
+  .kpis { display:grid; grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); gap:12px; margin-bottom:20px; }
+  .kpi { background:var(--panel); border:1px solid var(--border); border-radius:10px; padding:12px 14px; }
+  .kpi .v { font-size:24px; font-weight:600; font-variant-numeric:tabular-nums; }
+  .kpi .l { color:var(--muted); font-size:12px; }
+  .models { display:grid; grid-template-columns:repeat(auto-fill,minmax(360px,1fr)); gap:14px; margin-bottom:24px; }
+  .card { background:var(--panel); border:1px solid var(--border); border-radius:10px; padding:14px 16px; }
+  .card h2 { font-size:14px; margin:0; }
+  .card .sub { color:var(--muted); font-size:12px; margin-bottom:10px; }
+  .row { display:flex; justify-content:space-between; font-size:12px; color:var(--muted); margin:8px 0 4px; }
+  .row b { color:var(--text); font-weight:600; font-variant-numeric:tabular-nums; }
+  .slots { display:flex; gap:4px; }
+  .slot { flex:1; height:18px; border-radius:4px; background:var(--track); position:relative; }
+  .slot.reserved { outline:1px dashed var(--p0); outline-offset:-1px; }
+  .slot.p0 { background:var(--p0); } .slot.p1 { background:var(--p1); } .slot.p2 { background:var(--p2); } .slot.p3 { background:var(--p3); }
+  .bar { height:10px; border-radius:5px; background:var(--track); position:relative; overflow:visible; }
+  .bar > .fill { height:100%; border-radius:5px; background:var(--ok); }
+  .bar > .fill.warn { background:var(--warn); } .bar > .fill.bad { background:var(--bad); }
+  .bar > .mark { position:absolute; top:-3px; width:1px; height:16px; background:var(--muted); }
+  .queue { display:flex; gap:6px; }
+  .chip { font-size:12px; padding:2px 8px; border-radius:10px; background:var(--track); font-variant-numeric:tabular-nums; }
+  .chip i { display:inline-block; width:8px; height:8px; border-radius:2px; margin-right:5px; vertical-align:0; }
+  .hold { font-size:12px; margin-top:10px; color:var(--warn); min-height:18px; }
+  .hold.none { color:var(--ok); }
+  svg.spark { width:100%; height:36px; display:block; margin-top:6px; }
+  svg.spark rect { fill:var(--p1); opacity:.7; }
+  section h3 { font-size:13px; text-transform:uppercase; letter-spacing:.04em; color:var(--muted); margin:24px 0 8px; }
+  table { width:100%; border-collapse:collapse; background:var(--panel); border:1px solid var(--border); border-radius:10px; overflow:hidden; font-size:13px; }
+  th, td { text-align:left; padding:7px 10px; border-bottom:1px solid var(--border); vertical-align:top; }
+  th { font-weight:600; color:var(--muted); font-size:12px; }
+  tr:last-child td { border-bottom:none; }
+  td.num { font-variant-numeric:tabular-nums; }
+  .pri { font-weight:600; } .pri0 { color:var(--p0); } .pri1 { color:var(--p1); } .pri2 { color:var(--p2); } .pri3 { color:var(--p3); }
+  .empty { color:var(--muted); padding:12px; }
+  button { font:inherit; font-size:12px; padding:3px 10px; border-radius:6px; border:1px solid var(--border); background:var(--panel); color:var(--text); cursor:pointer; }
+  button:hover { border-color:var(--muted); }
+  .legend { display:flex; gap:12px; font-size:12px; color:var(--muted); margin:-8px 0 14px; }
+  .legend i { display:inline-block; width:10px; height:10px; border-radius:2px; margin-right:4px; vertical-align:-1px; }
+  .err { color:var(--bad); font-size:12px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Usage governor</h1>
+  <nav><a href="/dashboard" class="active">Dashboard</a><a href="/settings">Settings</a></nav>
+  <div class="health" id="health"><span class="dot"></span>connecting…</div>
+</header>
+<main>
+  <div class="kpis" id="kpis"></div>
+  <div class="legend">
+    <span><i style="background:var(--p0)"></i>P0 director/emergency</span>
+    <span><i style="background:var(--p1)"></i>P1 interactive</span>
+    <span><i style="background:var(--p2)"></i>P2 subagent</span>
+    <span><i style="background:var(--p3)"></i>P3 batch/loop</span>
+    <span><i style="outline:1px dashed var(--p0);background:transparent"></i>reserved for P0</span>
+  </div>
+  <div class="models" id="models"></div>
+  <section><h3>Running threads</h3><div id="leases"></div></section>
+  <section><h3>Queue</h3><div id="queue"></div></section>
+  <section><h3>Recent activity</h3><div id="events"></div></section>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
+const fmtN = (n) => n >= 1e6 ? (n/1e6).toFixed(2)+'M' : n >= 1e3 ? (n/1e3).toFixed(1)+'k' : String(Math.round(n));
+const pct = (x) => (x*100).toFixed(1)+'%';
+const ago = (ms) => { const s = Math.max(0, Math.round(ms/1000)); return s < 60 ? s+'s' : s < 3600 ? Math.round(s/60)+'m' : (s/3600).toFixed(1)+'h'; };
+const dur = (ms) => ms == null ? '—' : ago(ms);
+const time = (t) => new Date(t).toLocaleTimeString();
+const P = ['P0','P1','P2','P3'];
+
+function api(path, init = {}) {
+  const token = sessionStorage.getItem('governorToken');
+  const headers = { ...(init.body ? { 'Content-Type': 'application/json' } : {}), ...(token ? { Authorization: 'Bearer ' + token } : {}) };
+  return fetch(path, { ...init, headers }).then(async (r) => {
+    if (r.status === 401) { const t = prompt('API token'); if (t) { sessionStorage.setItem('governorToken', t); return api(path, init); } }
+    const body = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(body.error || r.statusText);
+    return body;
+  });
+}
+
+function modelCard(m) {
+  const p = m.policy;
+  const slots = [];
+  const order = [];
+  // Shared-pool work fills from the left; P0 fills from the right, where the reserved slots are drawn.
+  [1, 2, 3].forEach((pr) => { for (let i = 0; i < m.activeByPriority[pr]; i++) order.push(pr); });
+  const p0At = p.max_concurrent - m.activeByPriority[0];
+  for (let i = 0; i < m.activeByPriority[0]; i++) order[p0At + i] = 0;
+  for (let i = 0; i < p.max_concurrent; i++) {
+    const reserved = i >= p.max_concurrent - p.reserved_slots;
+    const pr = order[i];
+    slots.push(`<div class="slot ${pr !== undefined ? 'p'+pr : ''} ${reserved ? 'reserved' : ''}" title="${pr !== undefined ? P[pr]+' running' : reserved ? 'free, reserved for P0' : 'free'}"></div>`);
+  }
+  const u = Math.min(1, m.utilization);
+  const cls = m.utilization >= 1 - p.reserved_budget_pct ? 'bad' : m.utilization >= p.p3_pause_pct ? 'warn' : '';
+  const marks = [[p.p3_pause_pct,'P3 pauses'],[p.p2_pause_pct,'P2 pauses'],[1-p.reserved_budget_pct,'reserve starts (P0 only)'],[p.hard_stop_pct,'hard stop']]
+    .map(([x,t]) => `<div class="mark" style="left:${(x*100).toFixed(2)}%" title="${t} at ${pct(x)}"></div>`).join('');
+  const max = Math.max(1, ...m.usageSeries.map((s) => s.tokens));
+  const w = 100 / Math.max(1, m.usageSeries.length);
+  const bars = m.usageSeries.map((s, i) => `<rect x="${(i*w+0.4).toFixed(2)}" width="${(w-0.8).toFixed(2)}" y="${(36 - 34*s.tokens/max).toFixed(2)}" height="${(34*s.tokens/max).toFixed(2)}"><title>${time(s.at)}: ${fmtN(s.tokens)} tokens</title></rect>`).join('');
+  const queued = m.queuedByPriority.map((n, pr) => `<span class="chip"><i style="background:var(--p${pr})"></i>${P[pr]} ${n}</span>`).join('');
+  return `<div class="card" data-model="${esc(p.model_id)}">
+    <h2>${esc(p.display_name)}${p.enabled ? '' : ' <span class="chip">disabled</span>'}</h2>
+    <div class="sub">${esc(p.model_id)} · ${esc(p.provider)} · window ${dur(p.window_seconds*1000)} · pacing ${p.min_launch_interval_ms} ms</div>
+    <div class="row"><span>Slots</span><b>${m.active} / ${p.max_concurrent} <span style="color:var(--muted);font-weight:400">(${m.sharedCap} shared, ${p.reserved_slots} P0)</span></b></div>
+    <div class="slots">${slots.join('')}</div>
+    <div class="row"><span>Queued</span><b>${m.queuedByPriority.reduce((a,b)=>a+b,0)}${m.oldestQueuedMs != null ? ' · oldest '+ago(m.oldestQueuedMs) : ''}</b></div>
+    <div class="queue">${queued}</div>
+    <div class="row"><span>Window usage</span><b>${fmtN(m.windowTokens)} / ${fmtN(p.window_token_budget)} · ${pct(m.utilization)}</b></div>
+    <div class="bar"><div class="fill ${cls}" style="width:${(u*100).toFixed(2)}%"></div>${marks}</div>
+    <svg class="spark" viewBox="0 0 100 36" preserveAspectRatio="none" aria-label="token usage across the window">${bars}</svg>
+    <div class="row"><span>Burn rate (last 15 min)</span><b>${fmtN(m.burnRatePerHour)}/h${m.projectedExhaustionMs != null ? ' · hard stop in ~'+ago(m.projectedExhaustionMs) : ''}</b></div>
+    <div class="row"><span>Last 24h</span><b>${m.dispatches24h} started · ${m.preemptions24h} preempted · ${m.failures24h} failed</b></div>
+    <div class="hold ${m.holdReason ? '' : 'none'}">${m.holdReason ? 'Holding: '+esc(m.holdReason) : 'Admitting work'}</div>
+  </div>`;
+}
+
+function table(rows, cols, empty) {
+  if (!rows.length) return `<div class="card empty">${empty}</div>`;
+  return `<table><thead><tr>${cols.map((c) => `<th>${c[0]}</th>`).join('')}</tr></thead><tbody>${rows.map((r) => `<tr>${cols.map((c) => `<td class="${c[2]||''}">${c[1](r)}</td>`).join('')}</tr>`).join('')}</tbody></table>`;
+}
+const pri = (p) => `<span class="pri pri${p}">${P[p] ?? '—'}</span>`;
+
+async function refresh() {
+  try {
+    const s = await api('/api/status');
+    const now = s.generatedAt;
+    const d = s.daemon;
+    const healthy = d && d.lastLoopAt && (Date.now() - d.lastLoopAt < 60000) && d.roomCliReachable !== false;
+    $('health').innerHTML = `<span class="dot ${d ? (healthy ? 'ok' : 'bad') : ''}"></span>` + (d
+      ? `loop ${d.lastLoopAt ? ago(now - d.lastLoopAt)+' ago' : 'starting'} · room-cli ${d.roomCliReachable === false ? 'unreachable' : 'ok'}${d.lastError ? ` · <span class="err" title="${esc(d.lastError)}">last error ${d.lastErrorAt ? ago(now-d.lastErrorAt)+' ago' : ''}</span>` : ''}`
+      : 'daemon not running (read-only view)');
+    const t = s.totals;
+    $('kpis').innerHTML = [[t.active,'Running threads'],[t.queued,'Queued tasks'],[t.dispatches24h,'Started (24h)'],[t.preemptions24h,'Preempted (24h)'],[t.failures24h,'Spawn failures (24h)']]
+      .map(([v,l]) => `<div class="kpi"><div class="v">${v}</div><div class="l">${l}</div></div>`).join('');
+    $('models').innerHTML = s.models.map(modelCard).join('') || '<div class="card empty">No model policies. Add one in Settings.</div>';
+    $('leases').innerHTML = table(s.leases, [
+      ['Priority', (r) => pri(r.priority)], ['Model', (r) => esc(r.model_id)], ['Thread', (r) => esc(r.thread_id ?? 'starting…')],
+      ['Title', (r) => esc(r.title ?? '')], ['Role', (r) => esc(r.role)], ['Project', (r) => esc(r.project_id)],
+      ['Running', (r) => ago(now - r.acquired_at), 'num'], ['Tokens', (r) => fmtN(r.tokens_seen), 'num'],
+    ], 'Nothing running.');
+    $('queue').innerHTML = table(s.queue, [
+      ['Priority', (r) => pri(r.priority)], ['Model', (r) => esc(r.model_id)], ['Title', (r) => esc(r.title ?? '') + (r.resumed_from_thread ? ' <span class="chip">resumed</span>' : '')],
+      ['Role', (r) => esc(r.role)], ['Waiting', (r) => ago(now - r.enqueued_at), 'num'],
+      ['Next try', (r) => r.not_before > now ? 'in '+ago(r.not_before - now) : 'now', 'num'],
+      ['Attempts', (r) => r.attempts + (r.last_error ? ` <span class="err" title="${esc(r.last_error)}">!</span>` : ''), 'num'],
+      ['', (r) => `<button data-cancel="${esc(r.queue_id)}">Cancel</button>`],
+    ], 'Queue is empty.');
+    $('events').innerHTML = table(s.recentEvents, [
+      ['Time', (r) => time(r.at)], ['Event', (r) => esc(r.kind)], ['Model', (r) => esc(r.model_id ?? '')],
+      ['Priority', (r) => r.priority == null ? '' : pri(r.priority)], ['Thread', (r) => esc(r.thread_id ?? '')], ['Detail', (r) => esc(r.detail ?? '')],
+    ], 'No activity yet.');
+  } catch (e) {
+    $('health').innerHTML = `<span class="dot bad"></span><span class="err">${esc(e.message)}</span>`;
+  }
+}
+
+document.addEventListener('click', async (e) => {
+  const id = e.target?.dataset?.cancel;
+  if (!id) return;
+  if (!confirm('Cancel this queued task?')) return;
+  try { await api(`/api/queue/${encodeURIComponent(id)}/cancel`, { method: 'POST', body: '{}' }); } catch (err) { alert(err.message); }
+  refresh();
+});
+
+refresh();
+setInterval(refresh, 3000);
+</script>
+</body>
+</html>
