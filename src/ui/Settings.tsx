@@ -67,6 +67,7 @@ const SETTING_LABELS: Record<keyof GovernorSettings, [string, string?]> = {
   level_resume_reads: ['Drop a budget level after this many readings below it'],
   level_resume_gap: ['…and this far below its threshold (0 to 1)'],
   drop_confirm_points: ['Believe a drop of more than this many points after 3 matching readings'],
+  inflight_reserve: ['Account usage reserved per thread started since the last reading (0 to 1)', '0.02 = 2 points each'],
 };
 
 export function SettingsView() {

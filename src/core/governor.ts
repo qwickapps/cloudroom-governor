@@ -48,6 +48,8 @@ export interface BudgetState {
   /** Why the token budget is used although the policy names a quota provider. */
   fallbackReason: string | null;
   utilization: number;
+  /** Part of `utilization` reserved for threads started since the last account reading. */
+  inflight?: number;
   quota: QuotaView | null;
   paceMaxPriority: Priority;
   paceReason: string | null;
@@ -519,10 +521,10 @@ export class GovernorCore {
         this.event('quota_unavailable', { detail: `${provider}: ${reading.error}` });
       }
       // Budget levels move once per reading (with hysteresis), not on every decision.
-      const view = quotaView(this.db, provider, now, s);
-      if (reading.status === 'ok' && view.state === 'ok' && view.utilization !== null) {
+      if (reading.status === 'ok') {
         for (const policy of listPolicies(this.db, { enabledOnly: true }).filter((p) => p.quota_provider === provider)) {
-          stepBudgetLevel(this.db, policy, view.utilization, s);
+          const view = quotaView(this.db, provider, now, s, policy);
+          if (view.state === 'ok' && view.utilization !== null) stepBudgetLevel(this.db, policy, view.utilization, s);
         }
       }
     }
@@ -593,11 +595,18 @@ export class GovernorCore {
   budget(policy: ModelPolicy, now = this.clock.now(), s = this.settings()): BudgetState {
     const tokens = this.windowTokens(policy, now) / policy.window_token_budget;
     if (!policy.quota_provider) return { source: 'tokens', fallbackReason: null, utilization: tokens, quota: null, paceMaxPriority: 3, paceReason: null };
-    const q = quotaView(this.db, policy.quota_provider, now, s);
+    const q = quotaView(this.db, policy.quota_provider, now, s, policy);
     if (q.state === 'ok' && q.utilization !== null) {
       // A level reached stays until usage has been clearly below it for several readings.
-      const utilization = Math.max(q.utilization, levelFloor(this.db, policy));
-      return { source: 'account', fallbackReason: null, utilization, quota: q, paceMaxPriority: q.paceMaxPriority, paceReason: q.paceReason };
+      // Threads started since the reading reserve inflight_reserve each, as the reading can't show them yet.
+      const startedSince = (
+        this.db
+          .prepare(`SELECT COUNT(*) AS n FROM leases l JOIN lease_policies lp ON lp.thread_id = l.thread_id WHERE lp.policy_id = ? AND l.acquired_at > ?`)
+          .get(policy.id, q.observedAt ?? now) as { n: number }
+      ).n;
+      const inflight = startedSince * s.inflight_reserve;
+      const utilization = Math.max(q.utilization + inflight, levelFloor(this.db, policy));
+      return { source: 'account', fallbackReason: null, utilization, inflight, quota: q, paceMaxPriority: q.paceMaxPriority, paceReason: q.paceReason };
     }
     const why = q.state === 'stale' ? `account usage last read ${Math.round((now - (q.observedAt ?? now)) / 60_000)} min ago` : `account usage unavailable (${q.error ?? 'unknown'})`;
     return { source: 'tokens', fallbackReason: `${why}; using the token budget`, utilization: tokens, quota: q, paceMaxPriority: 3, paceReason: null };

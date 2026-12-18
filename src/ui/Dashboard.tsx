@@ -174,8 +174,10 @@ function PolicyCard({ s }: { s: PolicyStats }) {
         <div className="mt-2 flex flex-col gap-1" data-testid="quota-windows">
           {s.quota.windows.map((qw) => (
             <div key={qw.label} className="flex justify-between gap-2 text-xs text-muted-foreground" data-window={qw.label}>
-              <span>
-                {qw.label}: {pct(qw.used)}
+              <span className={qw.applies ? '' : 'opacity-60'} title={qw.applies ? undefined : 'limits one model only; does not hold this policy'}>
+                {qw.label}
+                {qw.model && !qw.label.toLowerCase().includes(qw.model.toLowerCase()) ? ` (${qw.model})` : ''}: {pct(qw.used)}
+                {qw.applies ? '' : ' · one model only'}
                 {qw.resetsAt !== null ? ` · resets ${clock(qw.resetsAt)}` : ''}
               </span>
               <span className={qw.holdsP3 || qw.holdsP2 ? 'text-amber-600' : ''}>

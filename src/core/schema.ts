@@ -147,6 +147,7 @@ export const MIGRATIONS: string[] = [
     PRIMARY KEY (provider, label)
   )`,
   // Budget level per policy with hysteresis: up at once, down only after several readings below.
+  `ALTER TABLE quota_window_state ADD COLUMN model TEXT`,
   `CREATE TABLE IF NOT EXISTS budget_levels (
     policy_id TEXT PRIMARY KEY,
     level INTEGER NOT NULL DEFAULT 0,

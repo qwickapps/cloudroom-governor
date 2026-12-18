@@ -68,6 +68,12 @@ A held message is not lost: Cloudroom keeps it queued and asks again on `recheck
   `bb.sdk.system.usageLimits({ providerId })`, read every `quota_poll_ms`. Utilization is the
   highest window's used percent, so the stricter of 5h and weekly wins. Usage from outside
   governed threads counts, because it is the account's own figure.
+- **Model-only windows**: a window that limits one model (Claude's "7d fable", for example)
+  counts only for a policy whose model pattern is aimed at that model, so a full Fable window
+  holds a `*fable*` policy and not every Claude Code thread. It still shows on the dashboard.
+- **In-flight reservation**: each thread a policy started since the last account reading adds
+  `inflight_reserve` (2 points) to its utilization, because the reading can't show that work
+  yet. This keeps a burst of starts between two readings from overshooting a threshold.
 - **Readings**: a reading that falls by more than `drop_confirm_points` within the same window is
   held back until three readings in a row agree (within a point); a new window (later reset time)
   is accepted at once. Only accepted readings feed the budget and the pace.
@@ -77,7 +83,8 @@ A held message is not lost: Cloudroom keeps it queued and asks again on `recheck
   one-point step can't read as a huge rate. Projected use at the reset = used + rate x time left.
   A latch holds P3 at a projection of `pace_p3_at_pct` (100%), and P2 too at `pace_p2_at_pct`
   (125%), once the window is at least `pace_floor` used. A hold lifts only after
-  `pace_release_reads` (3) readings in a row below 90% of its threshold. Pace is advisory pressure:
+  `pace_release_reads` (3) readings in a row below 90% of its threshold, and at once when a new
+  window starts (a later reset time). Pace is advisory pressure:
   it only ever holds P3 and P2 and never loosens a limit.
 - **Hysteresis**: each account-usage policy keeps a budget level (P3 held, P2 held, P0 only, hard
   stop). It rises at once and falls only after `level_resume_reads` (2) readings in a row more than

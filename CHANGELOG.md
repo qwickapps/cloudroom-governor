@@ -20,7 +20,10 @@ Fixes from the review of PR #1.
 - Hand-set tiers no longer expire.
 - Pace forecast and recovery adopted from the fleet's usage gate: thinned EWMA projection to the
   reset, a projection latch (hold at 100%, release after 3 readings under 90%), budget-level
-  hysteresis, and big drops within a window believed only after 3 matching readings.
+  hysteresis, and big drops within a window believed only after 3 matching readings. A new
+  window clears the pace hold.
+- Model-only usage windows (e.g. "7d fable") count only for policies aimed at that model.
+- Threads started since the last account reading reserve 2 points each (`inflight_reserve`).
 - P0, policy and setting changes are refused from inside a thread.
 
 ## 0.2.0 (unreleased)

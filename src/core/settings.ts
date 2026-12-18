@@ -63,6 +63,11 @@ export interface GovernorSettings {
   level_resume_gap: number;
   /** A reading that drops by more than this many points within the same window needs 3 matching readings to be believed. */
   drop_confirm_points: number;
+  /**
+   * Account usage (0..1) reserved for each thread started since the last reading, which the
+   * reading can't show yet. Stops a burst of starts between two readings overshooting a threshold.
+   */
+  inflight_reserve: number;
 }
 
 export const DEFAULT_SETTINGS: GovernorSettings = {
@@ -96,6 +101,7 @@ export const DEFAULT_SETTINGS: GovernorSettings = {
   level_resume_reads: 2,
   level_resume_gap: 0.05,
   drop_confirm_points: 5,
+  inflight_reserve: 0.02,
 };
 
 type Validator = (v: unknown) => string | null;
@@ -138,6 +144,7 @@ const VALIDATORS: Record<keyof GovernorSettings, Validator> = {
   level_resume_reads: isInt(1, 20),
   level_resume_gap: isFrac,
   drop_confirm_points: isInt(1, 100),
+  inflight_reserve: isFrac,
 };
 
 export const SETTING_KEYS = Object.keys(VALIDATORS) as (keyof GovernorSettings)[];

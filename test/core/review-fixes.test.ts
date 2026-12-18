@@ -438,3 +438,61 @@ describe('pace forecast from the fleet gate (PR #1 supplement)', () => {
     expect((await core.decide(cl('boss', P0))).action).toBe('proceed');
   });
 });
+
+describe('account windows as on the rupa install (Dec 18 screenshot)', () => {
+  const day = 86_400_000;
+  it('reads Claude 5h/7d plus a Fable-only 7d window, and Codex 7d only', async () => {
+    const { core, cloud, clock, db } = setup();
+    cloud.quota.set('claude-code', {
+      status: 'ok',
+      windows: [
+        { label: '5h', usedPercent: 5, resetsAt: clock.t + 4.7 * 3_600_000 },
+        { label: '7d', usedPercent: 45, resetsAt: clock.t + 3.6 * day },
+        { label: '7d fable', usedPercent: 100, resetsAt: clock.t + 3.6 * day, model: 'fable' },
+      ],
+    });
+    cloud.quota.set('codex', { status: 'ok', windows: [{ label: '7d', usedPercent: 67, resetsAt: clock.t + 2.9 * day }] });
+    await core.pollQuotas(clock.t, undefined, true);
+    const claude = core.budget(pol(core, 'claude-code'));
+    // The Fable-only window is full, but it does not hold every Claude Code thread.
+    expect(claude.utilization).toBeCloseTo(0.45);
+    expect(claude.quota!.windows.find((w) => w.label === '7d fable')!.applies).toBe(false);
+    expect((await core.decide(cl('loop', { originPluginId: 'automations' }))).action).toBe('proceed');
+    // Codex at 67%: P3 held (55%), P2 still starts (70%).
+    const codex = (id: string, o = {}) => input(id, { providerId: 'codex', model: 'gpt-5', ...o });
+    expect((await core.decide(codex('c-loop', { originPluginId: 'automations' })))).toMatchObject({ action: 'wait', reason: expect.stringContaining('P3 held at 67') });
+    expect((await core.decide(codex('c-sub', P2))).action).toBe('proceed');
+    // A policy aimed at Fable is held by its own window.
+    const { upsertPolicy, coercePolicyInput } = await import('../../src/core/policies.js');
+    upsertPolicy(db, coercePolicyInput({ id: 'claude-fable', provider: 'claude-code', model_pattern: '*fable*', max_concurrent: '2', reserved_slots: '1', quota_provider: 'claude-code' }), clock.t);
+    expect(core.budget(pol(core, 'claude-fable')).utilization).toBe(1);
+    clock.advance(5000);
+    expect((await core.decide(input('f', { providerId: 'claude-code', model: 'fable-5' }))).action).toBe('wait');
+  });
+
+  it('reserves usage for threads started since the last reading', async () => {
+    const { core, cloud, clock } = setup();
+    cloud.quota.set('claude-code', { status: 'ok', windows: [{ label: '5h', usedPercent: 78, resetsAt: clock.t + 3_600_000 }] });
+    await core.pollQuotas(clock.t, undefined, true);
+    clock.advance(1000);
+    expect((await core.decide(cl('a'))).action).toBe('proceed'); // 78% < 80% ceiling
+    clock.advance(5000);
+    const d = await core.decide(cl('b')); // 78% + 2 points reserved for 'a' = 80%
+    expect(d).toMatchObject({ action: 'wait', reason: expect.stringContaining('kept for P0') });
+    expect(snapshot(core).policies.find((p) => p.policy.id === 'claude-code')!.budgetNote).toMatch(/2 points reserved/);
+  });
+
+  it('a new window clears the pace hold at once', async () => {
+    const { core, cloud, clock } = setup();
+    const reset = clock.t + 5 * 3_600_000;
+    for (const u of [10, 20, 30]) {
+      cloud.quota.set('claude-code', { status: 'ok', windows: [{ label: '5h', usedPercent: u, resetsAt: reset }] });
+      await core.pollQuotas(clock.t, undefined, true);
+      clock.advance(10 * 60_000);
+    }
+    expect(quotaView(core.db, 'claude-code', clock.t, getSettings(core.db)).paceMaxPriority).toBeLessThan(3);
+    cloud.quota.set('claude-code', { status: 'ok', windows: [{ label: '5h', usedPercent: 1, resetsAt: reset + 5 * 3_600_000 }] });
+    await core.pollQuotas(clock.t, undefined, true);
+    expect(quotaView(core.db, 'claude-code', clock.t, getSettings(core.db)).paceMaxPriority).toBe(3);
+  });
+});

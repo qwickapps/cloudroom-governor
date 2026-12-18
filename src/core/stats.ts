@@ -115,7 +115,7 @@ export function snapshot(gov: GovernorCore, opts: { eventsLimit?: number; hostPr
       windowTokens,
       utilization: budget.utilization,
       budgetSource: budget.source,
-      budgetNote: budget.fallbackReason,
+      budgetNote: budget.fallbackReason ?? (budget.inflight ? `includes ${Math.round(budget.inflight * 100)} points reserved for threads started since the last reading` : null),
       quota: budget.quota,
       burnRatePerHour,
       projectedHardStopMs:

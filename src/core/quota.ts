@@ -1,10 +1,11 @@
+import { globMatch } from './policies.js';
 import type { DB } from './schema.js';
 import type { GovernorSettings } from './settings.js';
 import type { ModelPolicy, Priority } from './types.js';
 
 /** One read of a provider account's usage windows (`bb.sdk.system.usageLimits`). */
 export type QuotaReading =
-  | { status: 'ok'; windows: { label: string; usedPercent: number; resetsAt: number | null }[] }
+  | { status: 'ok'; windows: { label: string; usedPercent: number; resetsAt: number | null; model?: string | null }[] }
   | { status: 'unavailable'; error: string };
 
 export interface QuotaWindowView {
@@ -23,6 +24,10 @@ export interface QuotaWindowView {
   /** Pace holds in force for this window. */
   holdsP3: boolean;
   holdsP2: boolean;
+  /** Set for a window that limits one model only (e.g. "7d fable"). */
+  model: string | null;
+  /** Whether this window counts for the policy viewed: model-only windows count only for a policy aimed at that model. */
+  applies: boolean;
 }
 
 export interface QuotaView {
@@ -54,6 +59,7 @@ interface WindowState {
   latch_p3_count: number;
   latch_p2: number;
   latch_p2_count: number;
+  model: string | null;
 }
 
 const SAMPLE_KEEP_MS = 8 * 86_400_000;
@@ -141,6 +147,7 @@ export function recordQuota(db: DB, provider: string, reading: QuotaReading, now
         latch_p3_count: 0,
         latch_p2: 0,
         latch_p2_count: 0,
+        model: null,
       };
       const sameWindow = st.accepted_resets_at === w.resetsAt || (st.accepted_resets_at !== null && w.resetsAt !== null && w.resetsAt <= st.accepted_resets_at);
       let accept = true;
@@ -151,6 +158,10 @@ export function recordQuota(db: DB, provider: string, reading: QuotaReading, now
         accept = st.pending_count >= 3;
       }
       if (accept) {
+        // A new window (later reset) starts with no pace hold.
+        if (st.accepted_resets_at !== null && w.resetsAt !== null && w.resetsAt > st.accepted_resets_at) {
+          st.latch_p3 = st.latch_p3_count = st.latch_p2 = st.latch_p2_count = 0;
+        }
         st.accepted_pct = w.usedPercent;
         st.accepted_resets_at = w.resetsAt;
         st.pending_pct = null;
@@ -187,9 +198,9 @@ export function recordQuota(db: DB, provider: string, reading: QuotaReading, now
       db.prepare(
         `INSERT OR REPLACE INTO quota_window_state
            (provider, label, accepted_pct, accepted_resets_at, pending_pct, pending_count, projected_pct, rate_per_min,
-            latch_p3, latch_p3_count, latch_p2, latch_p2_count)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      ).run(provider, w.label, st.accepted_pct, st.accepted_resets_at, st.pending_pct, st.pending_count, st.projected_pct, st.rate_per_min, l3.on, l3.count, l2.on, l2.count);
+            latch_p3, latch_p3_count, latch_p2, latch_p2_count, model)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ).run(provider, w.label, st.accepted_pct, st.accepted_resets_at, st.pending_pct, st.pending_count, st.projected_pct, st.rate_per_min, l3.on, l3.count, l2.on, l2.count, w.model ?? null);
     }
     // Windows the provider no longer reports are dropped.
     for (const r of db.prepare(`SELECT label FROM quota_window_state WHERE provider = ?`).all(provider) as { label: string }[]) {
@@ -199,7 +210,13 @@ export function recordQuota(db: DB, provider: string, reading: QuotaReading, now
   })();
 }
 
-export function quotaView(db: DB, provider: string, now: number, s: GovernorSettings): QuotaView {
+/**
+ * The account usage as it bears on a policy. A window that limits one model only (such as a
+ * "7d fable" window) counts only for a policy whose model pattern is aimed at that model, so a
+ * full model-only window can't hold every thread of the provider. Without a policy, every
+ * window counts.
+ */
+export function quotaView(db: DB, provider: string, now: number, s: GovernorSettings, policy?: ModelPolicy): QuotaView {
   const state = db.prepare(`SELECT * FROM quota_state WHERE provider = ?`).get(provider) as
     | { status: string; observed_at: number; error: string | null }
     | undefined;
@@ -230,14 +247,16 @@ export function quotaView(db: DB, provider: string, now: number, s: GovernorSett
         unconfirmedDrop: r.pending_pct !== null ? r.pending_pct / 100 : null,
         holdsP3: r.latch_p3 === 1,
         holdsP2: r.latch_p2 === 1,
+        model: r.model,
+        applies: !r.model || !policy || (policy.model_pattern !== '*' && globMatch(policy.model_pattern, r.model)),
       };
     });
   // A failed read after a good one keeps using the good one until it is quota_stale_ms old.
   view.state = now - state.observed_at <= s.quota_stale_ms ? 'ok' : 'stale';
   if (view.state !== 'ok') return view;
-  view.utilization = view.windows.reduce((m, w) => Math.max(m, w.used), 0);
+  view.utilization = view.windows.filter((w) => w.applies).reduce((m, w) => Math.max(m, w.used), 0);
   // Pace is advisory pressure: it only holds P3 and P2. Hard limits stay with admission.
-  for (const w of view.windows) {
+  for (const w of view.windows.filter((x) => x.applies)) {
     const tier: Priority | null = w.holdsP2 ? 1 : w.holdsP3 ? 2 : null;
     if (tier !== null && tier < view.paceMaxPriority) {
       view.paceMaxPriority = tier;
@@ -286,10 +305,15 @@ export function readingFromUsageLimits(entry: unknown): QuotaReading {
   }
   if (!Array.isArray(e.windows) || e.windows.length === 0) return { status: 'unavailable', error: 'the plan reports no usage limits' };
   const windows = [];
-  for (const w of e.windows as { label?: unknown; usedPercent?: unknown; resetsAt?: unknown }[]) {
+  for (const w of e.windows as { label?: unknown; usedPercent?: unknown; resetsAt?: unknown; model?: unknown }[]) {
     if (typeof w.usedPercent !== 'number' || !Number.isFinite(w.usedPercent)) continue;
     const reset = typeof w.resetsAt === 'string' ? Date.parse(w.resetsAt) : typeof w.resetsAt === 'number' ? w.resetsAt : NaN;
-    windows.push({ label: typeof w.label === 'string' && w.label ? w.label : 'window', usedPercent: w.usedPercent, resetsAt: Number.isFinite(reset) ? reset : null });
+    windows.push({
+      label: typeof w.label === 'string' && w.label ? w.label : 'window',
+      usedPercent: w.usedPercent,
+      resetsAt: Number.isFinite(reset) ? reset : null,
+      model: typeof w.model === 'string' && w.model ? w.model : null,
+    });
   }
   return windows.length ? { status: 'ok', windows } : { status: 'unavailable', error: 'usage windows could not be read' };
 }
