@@ -854,11 +854,12 @@ export class GovernorCore {
       const marks = policyIds.map(() => '?').join(',');
       const recent = (
         this.db
-          .prepare(`SELECT COUNT(*) AS n FROM recovery_attempts WHERE action = 'retry' AND at >= ? AND policy_id IN (${marks})`)
+          // Stall restarts share the limit, as they do when a stall is restarted.
+          .prepare(`SELECT COUNT(*) AS n FROM recovery_attempts WHERE action IN ('retry', 'restart') AND at >= ? AND policy_id IN (${marks})`)
           .get(now - 3_600_000, ...policyIds) as { n: number }
       ).n;
       if (recent >= s.recovery_storm_limit) {
-        return escalate(`not retried: ${recent} retries on ${policyIds.join(', ')} in the last hour (limit ${s.recovery_storm_limit}); ${v.why}`);
+        return escalate(`not retried: ${recent} retries and restarts on ${policyIds.join(', ')} in the last hour (limit ${s.recovery_storm_limit}); ${v.why}`);
       }
     }
 

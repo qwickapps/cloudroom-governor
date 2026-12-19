@@ -101,6 +101,54 @@ could run anything, so its account is unknown and it is never a fallback.
 
 The test prints the comparison table (`npx vitest run test/replay --silent=false`).
 
+### Recovery replay (`recovery-replay.test.ts`)
+
+`RecoveryWorld` in `sim.ts` plays Cloudroom for recovery, in 30-second steps through the real
+`GovernorCore`. Each thread's turns make progress, end, fail (with a category, an HTTP status or a
+rate limit's reset), get stuck, or sit quiet for a reason (an open command, a question for a
+person, background agents). Its queue sends a message (new work, a retry, a restart, a carry-on
+message) through `decide` at its `sendAt`, and asks a held one again at the `sendAt` it was given
+or on a recheck. A failure arrives as `turnFailed` then `threadEnded`, optionally more than once.
+A stop ends the turn at once and its idle (and its `turn.failed`: `manual-stop`, or
+`provider-turn-idle` when Cloudroom's watchdog stopped it too) reaches the plugin a step later,
+after a queued restart was already dispatched. Cloudroom's own idle watchdog can stop a quiet
+turn by itself.
+
+After every step it checks: no policy has more slots taken than its cap; every running turn
+holds exactly one lease and no lease is left without a running turn (a thread being preempted
+aside); no agent turn starts on a provider held as down or beside another turn's one try; no
+failed request is retried twice; retries and restarts per policy stay within the storm limit in
+any hour; and `retry_scheduled`, `recovery_escalated`, `stall_restarted`, `stall_escalated`,
+`stall_left` and `director_stalled` events match their `recovery_attempts` rows (and the retries
+Cloudroom was asked for). At the end no attempt is left `pending` or `stop_failed`.
+
+- **A network blip storm.** 20 subagents on local Qwen fail with `connection-failed` in two blips
+  an hour apart, each `turn.failed` delivered three times (twice at once, once a step later). Each
+  request is handled once; 12 retries per blip (the storm limit) and the rest escalated, and the
+  limit opens again after the hour; backoffs within 30 s ±20% (doubling per retry) and jittered
+  apart; the provider marked down in each blip (the pause doubling when its try fails), no retry
+  run while it is down, and every thread not escalated working again afterwards.
+- **A provider outage, then recovery.** Claude Code fails for 8 minutes: three failures trip the
+  breaker; movable subagents move to Codex and keep working, then return home; pinned ones wait;
+  a person's message goes through while it is down (its failure left for them); after each pause
+  exactly one agent turn tries it while the other is told so; the try failing doubles the pause,
+  a try that works clears it (`provider_up`); held work then resumes one start per step.
+- **Stalled turns.** Among a long command, a question waiting on a person, background agents and
+  a slow but steady turn (none stopped), a turn stuck every time is restarted twice and then left
+  running with `stall_escalated`, and after a day (the 24-hour window) restarted again; a turn
+  stuck once is restarted and finishes; the Director is restarted with `director_stalled`; a
+  person's own stuck thread is left with `stall_left`. Each restart is dispatched before the
+  stopped turn's idle, admitted with a new lease, and that late idle frees nothing.
+- **Recovery paths that meet.** Cloudroom's own idle stop of a turn the governor is restarting is
+  not retried again; on its own it is retried once as a stall; a person's stop is never retried;
+  a rate-limited failure's retry is due when the limit lifts, and no turn starts on that provider
+  until then (held, not moved, for pinned threads).
+- **A mixed day.** A seeded random mix on 20 threads over 10 hours (transient and outage failures,
+  rate limits, full contexts, unfixable and unknown failures, stalls, long commands and waits,
+  two Claude Code outages, people stopping turns and asking again), checked by the invariants.
+  It found that a failed turn's retry counted only earlier retries against the storm limit, not
+  stall restarts, so the two together could pass it; they now share it.
+
 ## Plugin (`test/plugin`)
 
 Loads `server.ts` into the SDK's fake plugin host (`@cloudroom-dev/plugin-sdk/testing`) with the
