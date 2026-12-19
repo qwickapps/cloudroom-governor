@@ -329,6 +329,9 @@ export const MIGRATIONS: string[] = [
   `UPDATE presets SET lanes = 'claude-code:claude-haiku-5-5'
      WHERE id = 'lightweight' AND updated_at = 0 AND lanes = 'acp-hermes-lead:custom:qwen4-local:default_model, claude-code:claude-haiku-5-5'
        AND NOT EXISTS (SELECT 1 FROM thread_class)`,
+  // 0.6.5: a model list made from the models a harness's threads run on (an ACP agent that reports
+  // none), so the real list replaces it as soon as the harness reports one.
+  `ALTER TABLE model_caps ADD COLUMN observed_from TEXT`,
 ];
 
 /** One policy as seeded. */

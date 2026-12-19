@@ -28,7 +28,7 @@ import {
   type QuotaView,
 } from './quota.js';
 import type { DB } from './schema.js';
-import { defaultModel, getPreset, laneFits, presetLanes, presetNeeds, recordCatalog, type CatalogModel, type Preset } from './presets.js';
+import { catalogKnown, defaultModel, getPreset, laneFits, presetLanes, presetNeeds, recordCatalog, type CatalogModel, type Preset } from './presets.js';
 import { getSettings, type GovernorSettings } from './settings.js';
 import { providerLabel } from './labels.js';
 import { repointRemovedHarnesses } from './repoint.js';
@@ -42,6 +42,20 @@ export const systemClock: Clock = { now: () => Date.now() };
 
 /** What the governor needs from Cloudroom. The plugin server implements it with `bb.sdk`. */
 /** A provider as Cloudroom shows it. */
+/** One thread as Cloudroom's `threads.list` returns it (the fields Optimus reads). */
+export interface ListedThread {
+  id: string;
+  title: string | null;
+  titleFallback?: string | null;
+  status: string;
+  providerId: string;
+  model?: string | null;
+  projectId?: string | null;
+  parentThreadId?: string | null;
+  updatedAt?: number;
+  lastActivityAt?: number | null;
+}
+
 export interface ProviderInfo {
   id: string;
   name: string;
@@ -83,6 +97,8 @@ export interface CloudroomPort {
   updateThread(threadId: string, providerId: string, model: string | null, effort?: string | null): Promise<void>;
   /** A provider's model catalog (models, vision, context window, efforts). Optional: without it, presets can't check needs. */
   models?(providerId: string): Promise<CatalogModel[]>;
+  /** Every thread that isn't archived, newest activity first (Cloudroom's `threads.list`). */
+  listThreads?(): Promise<ListedThread[]>;
   /** Ask Cloudroom to re-ask the dispatch checkpoint about every held message. */
   recheck(): Promise<void>;
   /**
@@ -862,6 +878,8 @@ export class GovernorCore {
 
   /** How Cloudroom shows each provider (null until read). */
   providerInfoList: ProviderInfo[] | null = null;
+  /** Threads Cloudroom listed at the last read: you can give any of them a preset or priority. */
+  listedThreads = new Set<string>();
 
   readyProviderList(): string[] | null {
     return this.readyProviders ? [...this.readyProviders] : null;
@@ -899,7 +917,7 @@ export class GovernorCore {
     // Every provider's model list, ready or not: a harness Cloudroom can't call ready yet (still
     // starting, or one that reports readiness its own way) still shows its models, marked not ready.
     if (this.port.models) {
-      for (const provider of new Set([...ready, ...(listed ?? [])])) {
+      for (const provider of new Set([...ready, ...(listed ?? []), ...(this.providerInfoList ?? []).map((p) => p.id)])) {
         try {
           const models = await this.port.models(provider);
           if (models.length) {
@@ -909,6 +927,28 @@ export class GovernorCore {
         } catch (err) {
           if (this.readyProviders.has(provider)) this.log('warn', `reading ${provider}'s models failed: ${msg(err)}`);
         }
+      }
+    }
+    // A harness whose model list Cloudroom can't read (an ACP agent such as Hermes often reports
+    // none) still offers the models its threads run on: count those as its list, so a preset can
+    // pick them. A harness with a real list keeps only that list.
+    if (this.port.listThreads) {
+      try {
+        const seen = new Map<string, Set<string>>();
+        for (const t of await this.port.listThreads()) {
+          this.listedThreads.add(t.id);
+          if (!t.providerId || !t.model) continue;
+          const set = seen.get(t.providerId) ?? new Set<string>();
+          set.add(t.model);
+          seen.set(t.providerId, set);
+        }
+        for (const [provider, models] of seen) {
+          if (catalogKnown(this.db, provider) && !this.db.prepare(`SELECT 1 FROM model_caps WHERE provider = ? AND in_catalog = 1 AND observed_from = 'threads'`).get(provider)) continue;
+          recordCatalog(this.db, provider, [...models].map((model) => ({ model })), now, 'threads');
+          noteSourcesFor(this.db, provider, [...models], now);
+        }
+      } catch (err) {
+        this.log('warn', `listing threads failed: ${msg(err)}`);
       }
     }
     if (listed) {

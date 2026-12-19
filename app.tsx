@@ -30,19 +30,31 @@ const TABS = [
   { id: 'logs', name: 'Logs' },
 ] as const;
 
+function safeDecode(v: string): string {
+  try {
+    return decodeURIComponent(v);
+  } catch {
+    return v;
+  }
+}
+
 /** subPath "threads/abc?x=1" → tab "threads", rest "abc", params x=1. */
 export function parseRoute(subPath: string): {
   tab: string;
   rest: string | null;
   params: URLSearchParams;
 } {
-  const [path = '', query = ''] = subPath.replace(/^\/+/, '').split('?');
+  // Cloudroom puts each segment through encodeURIComponent and hands the panel the route's raw,
+  // still-encoded remainder (matchPath on location.pathname), so "logs?thread=x" arrives as
+  // "logs%3Fthread%3Dx". Decode each segment once before reading the path and the query.
+  const decoded = subPath.replace(/^\/+/, '').split('/').map(safeDecode).join('/');
+  const [path = '', query = ''] = decoded.split('?');
   const [tab = '', ...rest] = path.split('/');
   // "ask" is no tab: it opens the Ask panel over the overview (kept for old links).
   const known = TABS.some((t) => t.id === tab) || tab === 'ask' || tab === 'terms' || tab === 'privacy' ? tab : '';
   return {
     tab: known,
-    rest: rest.length ? decodeURIComponent(rest.join('/')) : null,
+    rest: rest.length ? safeDecode(rest.join('/')) : null,
     params: new URLSearchParams(query),
   };
 }

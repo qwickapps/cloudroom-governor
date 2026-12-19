@@ -22,6 +22,8 @@ export interface ThreadLive {
   step: { n: number; of: number; text: string } | null;
   /** The start of its newest reply, kept short. */
   said: string | null;
+  /** Its newest items, newest first: what it did, in plain words, and whether each is still going. */
+  feed: { id: string; text: string; at: number | null; active: boolean }[];
 }
 
 const base = (p: unknown): string => (typeof p === 'string' ? (p.split(/[\\/]/).pop() ?? p) : '');
@@ -106,7 +108,21 @@ export function liveFrom(events: ItemEvent[]): ThreadLive {
     if (i >= 0) step = { n: i + 1, of: steps.length, text: shortText(String(steps[i]!.step ?? ''), 70) };
   }
   const reply = rows.find((e) => e.data!.item!.type === 'agentMessage' && typeof e.data!.item!.text === 'string' && String(e.data!.item!.text).trim());
+  const feed: ThreadLive['feed'] = [];
+  const seen = new Set<string>();
+  for (const e of rows) {
+    const item = e.data!.item!;
+    const id = String(item.id);
+    if (seen.has(id) || item.type === 'userMessage') continue;
+    seen.add(id);
+    const said = item.type === 'agentMessage' && typeof item.text === 'string' && item.text.trim() ? `Said: ${shortText(item.text)}` : null;
+    const text = said ?? itemWords(item);
+    if (!text) continue;
+    feed.push({ id, text, at: e.createdAt ?? null, active: e.type === 'item/started' && !done.has(id) });
+    if (feed.length >= 12) break;
+  }
   return {
+    feed,
     doing: last ? itemWords(last.data!.item!) : null,
     active: !!open,
     at: last?.createdAt ?? null,

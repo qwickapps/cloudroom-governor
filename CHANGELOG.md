@@ -1,6 +1,17 @@
 # Changelog
 
-## 0.6.5 (unreleased)
+## 0.6.6 (unreleased)
+
+- **Every thread on the Threads page:** the list shows every thread that isn't archived, idle ones
+  too, busy ones first, with a box to find one by name. You can give any of them a preset and a
+  priority, including threads Optimus has never seen start.
+- **A running feed of a thread's activity:** a thread's page shows its newest items as they
+  happen (what it ran, edited, read, and said), not one line, read every few seconds.
+- **"This thread's log" opens that thread's log:** Cloudroom hands a plugin page its path still
+  encoded, so the link fell back to the overview. Optimus now reads the encoded path.
+- **Models for a harness that lists none:** an ACP agent such as Hermes may report no model list,
+  so its local models couldn't be picked in a preset. Optimus now counts the models its threads
+  run on as that harness's list, until the harness reports a real one.
 
 - **Moving a thread to another harness works:** Optimus used Cloudroom's idle-session shortcut for
   every move, and that shortcut only changes the model within a harness, so a move such as Claude

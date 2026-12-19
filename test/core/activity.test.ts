@@ -24,9 +24,16 @@ describe('what a thread is doing, in plain words', () => {
       ev('item/started', 4, { type: 'planSteps', id: 'p', steps: [{ step: 'A', status: 'completed' }, { step: 'B' }] }),
       ev('item/started', 5, { type: 'fileChange', id: 'f', changes: [{ path: 'lib/parse.ts' }] }),
     ]);
-    expect(live).toEqual({ doing: 'Editing parse.ts', active: true, at: 1005, step: { n: 2, of: 2, text: 'B' }, said: 'Done with the parser.' });
+    expect(live).toMatchObject({ doing: 'Editing parse.ts', active: true, at: 1005, step: { n: 2, of: 2, text: 'B' }, said: 'Done with the parser.' });
+    // The running feed, newest first: one line per item, whether it is still going, its reply in short.
+    expect(live.feed).toEqual([
+      { id: 'f', text: 'Editing parse.ts', at: 1005, active: true },
+      { id: 'p', text: 'Planning', at: 1004, active: true },
+      { id: 'm', text: 'Said: Done with the parser.', at: 1003, active: false },
+      { id: 'r', text: 'Reading x.ts', at: 1002, active: false },
+    ]);
     const idle = liveFrom([ev('item/started', 1, { type: 'commandExecution', id: 'c', command: 'npm test' }), ev('item/completed', 2, { type: 'commandExecution', id: 'c', command: 'npm test' })]);
     expect(idle).toMatchObject({ doing: 'Running tests', active: false });
-    expect(liveFrom([])).toEqual({ doing: null, active: false, at: null, step: null, said: null });
+    expect(liveFrom([])).toEqual({ doing: null, active: false, at: null, step: null, said: null, feed: [] });
   });
 });

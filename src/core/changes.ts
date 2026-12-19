@@ -227,7 +227,8 @@ export function validateOps(core: GovernorCore, ops: unknown): ChangeOp[] {
   if (!Array.isArray(ops) || ops.length === 0) throw new ChangeError('a change needs at least one operation');
   if (ops.length > 30) throw new ChangeError('a change has at most 30 operations');
   const out: ChangeOp[] = [];
-  const hasThread = (id: unknown) => typeof id === 'string' && !!core.db.prepare(`SELECT 1 FROM thread_class WHERE thread_id = ?`).get(id);
+  // A thread Optimus has seen start, or one Cloudroom listed (Threads shows every thread, idle ones too).
+  const hasThread = (id: unknown) => typeof id === 'string' && (core.listedThreads.has(id) || !!core.db.prepare(`SELECT 1 FROM thread_class WHERE thread_id = ?`).get(id));
   for (const raw of ops as Record<string, unknown>[]) {
     const kind = raw?.kind;
     switch (kind) {

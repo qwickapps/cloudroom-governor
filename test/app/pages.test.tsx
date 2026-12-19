@@ -17,8 +17,10 @@ afterEach(() => {
 });
 
 /** A real plugin backend in the SDK's fake host; the pages talk to it through rpc. */
-async function backend(opts: { complete?: Complete | null; harnesses?: boolean; events?: Record<string, unknown[]> } = {}) {
+async function backend(opts: { complete?: Complete | null; harnesses?: boolean; hermes?: boolean; events?: Record<string, unknown[]>; listed?: Record<string, unknown>[] } = {}) {
   const clock = new FakeClock(Date.now());
+  // Cloudroom's GET /threads: ThreadResponse-shaped entries plus the picked model (domain/thread.ts threadListEntrySchema).
+  const listed: Record<string, unknown>[] = [...(opts.listed ?? [])];
   const host = createFakePluginHost({
     pluginId: 'usage-governor',
     sdk: {
@@ -27,6 +29,7 @@ async function backend(opts: { complete?: Complete | null; harnesses?: boolean; 
         stop: () => ({ ok: true }),
         send: () => ({ ok: true }),
         getPluginMetadata: () => ({}),
+        list: (({ archived }: { archived?: boolean }) => (archived ? [] : listed)) as never,
         events: { list: (({ threadId, types }: { threadId: string; types?: readonly string[] }) => (types?.includes('item/started') && types.includes('item/completed') ? (opts.events?.[threadId] ?? []) : [])) as never },
       },
       providers: {
@@ -38,14 +41,18 @@ async function backend(opts: { complete?: Complete | null; harnesses?: boolean; 
                   { model: 'codex-mini', displayName: 'Codex Mini' },
                 ],
               }
-            : opts.harnesses && providerId === 'opencode'
+            : opts.hermes && providerId === 'acp-hermes'
+              ? { models: [] }
+              : opts.harnesses && providerId === 'opencode'
               ? { models: [{ model: 'opencode/flint-v1.1-free', displayName: 'Flint V1.1 Free' }] }
               : opts.harnesses && providerId === 'acp-opencode'
                 ? { models: [{ model: 'lmstudio/qwen4-think', displayName: 'Qwen4 Think' }] }
                 : { models: [] },
         // Two harnesses Cloudroom names alike, and one (not ready) with no logo.
         list: () =>
-          opts.harnesses
+          opts.hermes
+            ? [{ id: 'acp-hermes', displayName: 'Hermes', logoUrl: null, pluginId: 'provider-acp' }]
+            : opts.harnesses
             ? [
                 { id: 'codex', displayName: 'Codex', logoUrl: '/logos/codex.svg', pluginId: 'provider-codex' },
                 { id: 'opencode', displayName: 'OpenCode', logoUrl: null, pluginId: 'provider-opencode' },
@@ -58,6 +65,7 @@ async function backend(opts: { complete?: Complete | null; harnesses?: boolean; 
           providers: [
             { providerId: 'pi', status: 'ready' },
             { providerId: 'codex', status: 'ready' },
+            ...(opts.hermes ? [{ providerId: 'acp-hermes', status: 'ready' }] : []),
             ...(opts.harnesses
               ? [
                   { providerId: 'opencode', status: 'ready' },
@@ -82,8 +90,10 @@ async function backend(opts: { complete?: Complete | null; harnesses?: boolean; 
   });
   await createPlugin({ clock, complete: opts.complete ?? null, seedPolicies: TEST_POLICIES })(host.bb);
   const hook = host.harness.registrations.hooks['message.dispatch']!;
-  const dispatch = (id: string, over: { parent?: string; origin?: string; title?: string } = {}) =>
-    hook(
+  const dispatch = (id: string, over: { parent?: string; origin?: string; title?: string } = {}) => {
+    if (!listed.some((t) => t.id === id))
+      listed.push({ ...makeThreadResponse({ id, title: over.title ?? `Thread ${id}`, status: 'active', providerId: 'opencode' }), parentThreadId: over.parent ?? null, model: 'qwen3-coder-30b' });
+    return hook(
       makeMessageDispatchHookContext({
         thread: { id, title: over.title ?? `Thread ${id}`, parentThreadId: over.parent ?? null, originPluginId: over.origin ?? null },
         requestedExecution: { providerId: 'opencode', model: 'qwen3-coder-30b' },
@@ -91,9 +101,10 @@ async function backend(opts: { complete?: Complete | null; harnesses?: boolean; 
         originPluginId: over.origin ?? null,
       }),
     );
+  };
   const methods = host.harness.registrations.rpcMethods;
   const rpc = Object.fromEntries(methods.map((m) => [m, (input: unknown) => host.harness.callRpc(m, input)])) as unknown as PluginRpcTestHandlers<typeof rpcContract>;
-  return { host, clock, dispatch, rpc };
+  return { host, clock, dispatch, rpc, listed };
 }
 
 describe('app registration', () => {
@@ -230,7 +241,7 @@ describe('threads', () => {
 });
 
 describe('live threads (Raaj, Dec 19: "a live view of the thread\'s activity, with the option to go to the thread")', () => {
-  it("shows what each thread is doing now, its plan step and last words, and opens the thread", async () => {
+  it("shows what each thread is doing now, its plan step and last words, and opens the thread", { timeout: 15_000 }, async () => {
     const t = Date.now();
     const item = (type: string, seq: number, data: Record<string, unknown>) => ({ type, seq, createdAt: t - 90_000 + seq, data: { item: data } });
     const events = {
@@ -247,14 +258,82 @@ describe('live threads (Raaj, Dec 19: "a live view of the thread\'s activity, wi
     const list = screen.getByRole('list', { name: 'Threads, live' });
     await within(list).findByText(/^Running tests · (a moment|\d+ min)$/);
     expect(within(list).getByText('Step 2 of 3: Fix the parser')).toBeTruthy();
-    // The thread's page: the same, its last words, and a way into the thread itself.
-    await screen.findByText("“I've found the flaky test.”");
+    // The thread's page: a running feed of its newest items, its last words among them, that keeps
+    // up as the thread works (read every few seconds), and a way into the thread itself.
+    const feed = await screen.findByRole('list', { name: 'Its newest activity' });
+    await within(feed).findByText('Running tests');
+    expect(within(feed).getByText("Said: I've found the flaky test.")).toBeTruthy();
+    events.w.push(item('item/started', 4, { type: 'fileChange', id: 'f1', changes: [{ path: 'src/parser.ts' }] }));
+    await within(feed).findByText('Editing parser.ts', {}, { timeout: 8000 });
     fireEvent.click(screen.getByRole('button', { name: 'Open thread' }));
     fireEvent.click(within(list).getByRole('button', { name: 'Open Fix the flaky delivery test' }));
     expect(view.inspection.navigateCalls.filter((c) => c.method === 'toThread')).toEqual([
       { method: 'toThread', threadId: 'w' },
       { method: 'toThread', threadId: 'w' },
     ]);
+  });
+});
+
+/**
+ * Cloudroom's route for a panel: getPluginPanelRoutePath (app/src/lib/routes) puts each segment of
+ * subPath through encodeURIComponent, and SplitWorkspaceRoute hands the panel matchPath's raw "*",
+ * which react-router does not decode. So the panel gets the encoded remainder back.
+ */
+const cloudroomSubPath = (subPath: string) =>
+  subPath
+    .split('/')
+    .filter(Boolean)
+    .map((seg) => encodeURIComponent(seg))
+    .join('/');
+
+describe("what failed on Raaj's install of 0.6.5 (Dec 19)", () => {
+  it('"This thread\'s log" opens the Logs page filtered to that thread, as Cloudroom routes it', async () => {
+    expect(parseRoute(cloudroomSubPath('logs?thread=thr_9'))).toMatchObject({ tab: 'logs' });
+    expect(parseRoute(cloudroomSubPath('logs?thread=thr_9')).params.get('thread')).toBe('thr_9');
+    expect(parseRoute(cloudroomSubPath('ask?q=what is running')).params.get('q')).toBe('what is running');
+    const b = await backend();
+    await b.dispatch('w', { title: 'Fix the flaky delivery test' });
+    const view = await open('threads/w', b);
+    fireEvent.click(await screen.findByRole('button', { name: "This thread's log" }));
+    const call = view.inspection.navigateCalls.at(-1) as { method: string; options?: { subPath?: string } };
+    expect(call.method).toBe('toPluginPanel');
+    cleanup();
+    await open(cloudroomSubPath(call.options!.subPath!), b);
+    await screen.findByTestId('optimus-logs');
+  });
+
+  it('lists every thread that is not archived, idle ones too, and sets a preset and priority on one Optimus never saw start', async () => {
+    const t0 = Date.now();
+    const idle = { ...makeThreadResponse({ id: 'idle1', title: 'Write the release notes', status: 'idle', providerId: 'claude-code' }), model: 'claude-sonnet-5-5', updatedAt: t0 - 3_600_000, lastActivityAt: t0 - 3_600_000 };
+    const b = await backend({ listed: [idle] });
+    await b.dispatch('w', { title: 'Fix the flaky delivery test' });
+    await open('threads', b);
+    const list = await screen.findByRole('list', { name: 'Threads, live' });
+    await within(list).findByRole('button', { name: /^Write the release notes/ });
+    expect(within(list).getByRole('button', { name: /^Fix the flaky delivery test/ })).toBeTruthy();
+    expect(screen.getByText('2 threads · 1 busy')).toBeTruthy();
+    // Busy first, then idle.
+    const names = within(list).getAllByRole('button', { name: /^(Write|Fix)/ }).map((x) => x.textContent ?? '');
+    expect(names[0]).toMatch(/^Fix/);
+    fireEvent.click(within(list).getByRole('button', { name: /^Write the release notes/ }));
+    cleanup();
+    await open('threads/idle1', b);
+    await screen.findByRole('heading', { level: 2, name: 'Write the release notes' });
+    fireEvent.change(screen.getByLabelText('Priority'), { target: { value: '1' } });
+    await waitFor(() => expect(screen.getByRole('status').textContent).toMatch(/Priority is /));
+    const presets = (await b.host.harness.callRpc('presets.list', null)) as { presets: { id: string }[] };
+    fireEvent.change(screen.getByLabelText('Preset'), { target: { value: presets.presets[0]!.id } });
+    await waitFor(() => expect(screen.getByRole('status').textContent).toMatch(/Preset is /));
+    const all = (await b.host.harness.callRpc('threads.all', null)) as { threads: { id: string; priority: number | null; preset: string | null }[] };
+    expect(all.threads.find((x) => x.id === 'idle1')).toMatchObject({ priority: 1, preset: presets.presets[0]!.id });
+  });
+
+  it("offers a Hermes model in Presets when Hermes reports no model list, from the model its threads run on", async () => {
+    const hermes = { ...makeThreadResponse({ id: 'h1', title: 'Local work', status: 'idle', providerId: 'acp-hermes' }), model: 'custom:qwen4-local:default_model' };
+    const b = await backend({ hermes: true, listed: [hermes] });
+    await readQuota(b.host);
+    const m = (await b.host.harness.callRpc('models.list', null)) as { models: { provider: string; model: string; in_catalog: number }[] };
+    expect(m.models).toContainEqual(expect.objectContaining({ provider: 'acp-hermes', model: 'custom:qwen4-local:default_model', in_catalog: 1 }));
   });
 });
 

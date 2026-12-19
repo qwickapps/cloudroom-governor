@@ -5,7 +5,6 @@ import type { ChangeOp, ChangeRecord } from '../core/changes.js';
 import type { Explanation } from '../core/insight.js';
 import { laneLabel, PRIORITY_HELP, PRIORITY_NAMES, shortTitle } from '../core/labels.js';
 import type { Preset } from '../core/presets.js';
-import type { StatusSnapshot, ThreadRow } from '../core/stats.js';
 import type { Priority } from '../core/types.js';
 import { at, forWords, inTime } from './format.js';
 import { useAsk } from './OptimusAsk.js';
@@ -16,15 +15,13 @@ function whereWords(t: { provider: string | null; model: string | null }): strin
   return t.provider ? laneLabel({ provider: t.provider, model: t.model }).split(' (')[0]! : null;
 }
 
-/** One plain line on what a thread is doing now. */
-export function threadLine(t: ThreadRow, waiting: boolean, snap: StatusSnapshot): string {
-  const span = forWords(snap.generatedAt - t.since);
+/** One plain line for a thread Optimus holds: how long it has waited for room, or worked. */
+export function heldLine(t: { governed: string | null; since: number | null; provider: string | null; model: string | null }, now: number): string | null {
+  if (!t.governed || t.since === null) return null;
+  const span = forWords(now - t.since);
   const where = whereWords(t);
-  if (waiting) {
-    const account = snap.policies.find((p) => p.policy.id === t.policy_id)?.policy.display_name ?? where;
-    return account ? `Waiting ${span} for room on ${account}` : `Waiting ${span} for room`;
-  }
-  if (t.status === 'preempting') return 'Stopping to make room for more urgent work';
+  if (t.governed === 'waiting') return where ? `Waiting ${span} for room on ${where}` : `Waiting ${span} for room`;
+  if (t.governed === 'stopping') return 'Stopping to make room for more urgent work';
   return where ? `Working on ${where} for ${span}` : `Working for ${span}`;
 }
 
@@ -42,17 +39,58 @@ function useThreadLive(ids: string[]) {
   return useLive(async () => (ids.length ? ((await rpc.call('threads.live', { threadIds: ids.slice(0, 40) })) as { live: Record<string, ThreadLive | null> }).live : {}), [rpc, key], 5_000);
 }
 
+/** One thread as `threads.all` lists it: Cloudroom's thread, with its Optimus preset and priority. */
+export interface ListedRow {
+  id: string;
+  title: string | null;
+  status: string;
+  provider: string | null;
+  model: string | null;
+  updatedAt: number | null;
+  child: boolean;
+  priority: number | null;
+  preset: string | null;
+  governed: 'running' | 'waiting' | 'stopping' | null;
+  /** Since when Optimus has held it (started, or waiting for room). */
+  since: number | null;
+}
+
+const BUSY = new Set(['active', 'running', 'starting', 'queued', 'waiting']);
+
+/** Its state in a word: Optimus's own when it holds the thread, else Cloudroom's. */
+function stateWord(t: ListedRow): { text: string; tone: 'ok' | 'warn' | undefined } {
+  if (t.governed === 'waiting') return { text: 'Waiting', tone: 'warn' };
+  if (t.governed === 'stopping') return { text: 'Stopping', tone: 'warn' };
+  if (t.governed === 'running' || t.status === 'active') return { text: 'Running', tone: 'ok' };
+  if (t.status === 'failed' || t.status === 'error') return { text: 'Failed', tone: 'warn' };
+  return { text: 'Idle', tone: undefined };
+}
+
+/** Busy threads first (waiting, then running), then the rest by newest activity. */
+export function orderThreads(rows: ListedRow[]): ListedRow[] {
+  const rank = (t: ListedRow) => (t.governed === 'waiting' ? 0 : t.governed || BUSY.has(t.status) ? 1 : 2);
+  return [...rows].sort((a, b) => rank(a) - rank(b) || (b.updatedAt ?? 0) - (a.updatedAt ?? 0));
+}
+
 export function Threads({ go, selected }: { go: Go; selected: string | null }) {
   const rpc = useGov();
   const nav = useBbNavigate();
-  const status = useLive(async () => (await rpc.call('status', null)) as StatusSnapshot, [rpc], 5_000);
+  const all = useLive(async () => ((await rpc.call('threads.all', null)) as { threads: ListedRow[] }).threads, [rpc], 5_000);
   const presets = useLive(async () => ((await rpc.call('presets.list', null)) as { presets: Preset[] }).presets, [rpc], 0);
-  const snap = status.data;
-  const rows = snap ? [...snap.running.map((t) => ({ t, waiting: false })), ...snap.waiting.map((t) => ({ t, waiting: true }))] : [];
-  const live = useThreadLive(rows.map((r) => r.t.thread_id));
-  if (!snap) return <main className="op-main">{status.error ? <ErrorNote error={`Couldn't load: ${status.error}`} /> : <Loading lines={6} />}</main>;
-  const current = selected ?? rows[0]?.t.thread_id ?? null;
+  const [find, setFind] = useState('');
+  const rows = orderThreads(all.data ?? []);
+  const q = find.trim().toLowerCase();
+  const shown = q ? rows.filter((t) => (t.title ?? '').toLowerCase().includes(q)) : rows;
+  const live = useThreadLive(shown.slice(0, 40).map((t) => t.id));
+  if (!all.data) {
+    const err = all.error;
+    return <main className="op-main">{err ? <ErrorNote error={`Couldn't load: ${err}`} /> : <Loading lines={6} />}</main>;
+  }
+  const current = selected ?? shown[0]?.id ?? null;
+  const pick = current ? rows.find((t) => t.id === current) ?? null : null;
   const now = Date.now();
+  const busy = rows.filter((t) => stateWord(t).text !== 'Idle').length;
+  const presetName = (id: string | null) => (id ? (presets.data?.find((p) => p.id === id)?.name ?? id) : null);
   return (
     <main className="op-main" data-testid="optimus-threads">
       <div className="op-split">
@@ -62,42 +100,49 @@ export function Threads({ go, selected }: { go: Go; selected: string | null }) {
               Threads
             </h1>
             <span className="op-muted">
-              {snap.totals.running} running · {snap.totals.waiting} waiting
+              {rows.length} {rows.length === 1 ? 'thread' : 'threads'} · {busy} busy
             </span>
           </div>
-          {rows.length === 0 && <p className="op-empty">No thread is running or waiting. Threads appear here as soon as they start a turn.</p>}
+          <label className="op-field">
+            <span className="op-sr-only">Find a thread</span>
+            <input className="op-input" type="search" placeholder="Find a thread" value={find} onChange={(ev) => setFind(ev.target.value)} />
+          </label>
+          {shown.length === 0 && <p className="op-empty">{q ? 'No thread matches.' : 'No threads yet. Every thread that is not archived shows here.'}</p>}
           <ul className="op-stack" style={{ gap: 4 }} aria-label="Threads, live">
-            {rows.map(({ t, waiting }) => {
-              const l = live.data?.[t.thread_id];
+            {shown.map((t) => {
+              const l = live.data?.[t.id];
               const doing = liveLine(l, now);
               const name = shortTitle(t.title) ?? 'Untitled thread';
+              const word = stateWord(t);
+              const where = whereWords(t);
+              const plain = [presetName(t.preset), t.priority === null ? null : `${PRIORITY_NAMES[t.priority as Priority]} priority`, where].filter(Boolean).join(' · ');
               return (
-                <li key={t.thread_id} className="op-thread-row" aria-current={t.thread_id === current ? 'true' : undefined}>
-                  <button type="button" className="op-thread-btn" onClick={() => go(`threads/${encodeURIComponent(t.thread_id)}`)}>
+                <li key={t.id} className="op-thread-row" aria-current={t.id === current ? 'true' : undefined}>
+                  <button type="button" className="op-thread-btn" onClick={() => go(`threads/${encodeURIComponent(t.id)}`)}>
                     <span className="op-grow" style={{ minWidth: 0 }}>
                       <span className="op-h3 op-ellipsis" style={{ display: 'block' }} title={t.title ?? undefined}>
                         {name}
                       </span>
-                      {doing && !waiting ? (
+                      {doing && word.text !== 'Idle' && t.governed !== 'waiting' ? (
                         <span className="op-live op-ellipsis">
                           {l?.active && <span className="op-live-dot" aria-hidden="true" />}
                           {doing}
                         </span>
                       ) : (
                         <span className="op-muted op-ellipsis" style={{ display: 'block' }}>
-                          {threadLine(t, waiting, snap)}
+                          {heldLine(t, now) ?? (plain || 'No preset or priority yet')}
                         </span>
                       )}
-                      {l?.step && (
+                      {l?.step && word.text !== 'Idle' && (
                         <span className="op-muted op-ellipsis" style={{ display: 'block' }}>
                           Step {l.step.n} of {l.step.of}: {l.step.text}
                         </span>
                       )}
                     </span>
                     {t.priority === 0 && <Pill tone="warn">Urgent</Pill>}
-                    <Pill tone={waiting ? 'warn' : 'ok'}>{waiting ? 'Waiting' : t.status === 'preempting' ? 'Stopping' : 'Running'}</Pill>
+                    <Pill tone={word.tone}>{word.text}</Pill>
                   </button>
-                  <button type="button" className="op-btn op-btn-sm" aria-label={`Open ${name}`} title="Open this thread in Cloudroom" onClick={() => nav.toThread(t.thread_id)}>
+                  <button type="button" className="op-btn op-btn-sm" aria-label={`Open ${name}`} title="Open this thread in Cloudroom" onClick={() => nav.toThread(t.id)}>
                     Open
                   </button>
                 </li>
@@ -105,13 +150,52 @@ export function Threads({ go, selected }: { go: Go; selected: string | null }) {
             })}
           </ul>
         </Card>
-        {current ? <WhyPanel key={current} threadId={current} presets={presets.data ?? []} go={go} live={live.data?.[current] ?? null} onOpen={() => nav.toThread(current)} /> : <Card><p className="op-empty">Pick a thread to see why it runs where it does.</p></Card>}
+        {current ? (
+          <WhyPanel key={current} threadId={current} listed={pick} presets={presets.data ?? []} go={go} onOpen={() => nav.toThread(current)} />
+        ) : (
+          <Card>
+            <p className="op-empty">Pick a thread to see what it is doing and change its preset or priority.</p>
+          </Card>
+        )}
       </div>
     </main>
   );
 }
 
-function WhyPanel({ threadId, presets, go, live, onOpen }: { threadId: string; presets: Preset[]; go: Go; live: ThreadLive | null; onOpen: () => void }) {
+/** The newest items of one thread, read every few seconds while its page is open. */
+function LiveFeed({ threadId }: { threadId: string }) {
+  const live = useThreadLive([threadId]);
+  const l = live.data?.[threadId] ?? null;
+  const now = Date.now();
+  return (
+    <section className="op-live-card" aria-labelledby="op-feed-h">
+      <h3 id="op-feed-h" className="op-h3">
+        Live activity
+      </h3>
+      {live.error && <ErrorNote error={`Couldn't read its activity: ${live.error}`} />}
+      {l?.step && (
+        <div className="op-small">
+          Step {l.step.n} of {l.step.of}: {l.step.text}
+        </div>
+      )}
+      {!l?.feed?.length ? (
+        <p className="op-muted">{live.data ? 'Nothing yet. Its work shows here as it happens.' : 'Reading…'}</p>
+      ) : (
+        <ol className="op-feed" aria-label="Its newest activity" aria-live="polite">
+          {l.feed.map((f) => (
+            <li key={f.id} className="op-feed-row">
+              {f.active ? <span className="op-live-dot" aria-hidden="true" /> : <span className="op-feed-dot" aria-hidden="true" />}
+              <span className="op-grow">{f.text}</span>
+              {f.at && <span className="op-muted op-small">{f.active ? forWords(now - f.at) : `${forWords(now - f.at)} ago`}</span>}
+            </li>
+          ))}
+        </ol>
+      )}
+    </section>
+  );
+}
+
+function WhyPanel({ threadId, listed, presets, go, onOpen }: { threadId: string; listed: ListedRow | null; presets: Preset[]; go: Go; onOpen: () => void }) {
   const rpc = useGov();
   const ex = useLive(async () => (await rpc.call('threads.explain', { threadId })) as Explanation, [rpc, threadId], 10_000);
   const ask = useAsk();
@@ -136,8 +220,9 @@ function WhyPanel({ threadId, presets, go, live, onOpen }: { threadId: string; p
       setBusy(null);
     }
   };
-  const name = shortTitle(e.title) ?? 'This thread';
-  const shortened = !!e.title && name !== e.title.trim();
+  const title = e.title ?? listed?.title ?? null;
+  const name = shortTitle(title) ?? 'This thread';
+  const shortened = !!title && name !== title.trim();
   const preset = e.preset;
   const okAlts = e.alternatives.filter((a) => a.ok).slice(0, 2);
   const waiting = e.state === 'waiting';
@@ -173,27 +258,14 @@ function WhyPanel({ threadId, presets, go, live, onOpen }: { threadId: string; p
     <Card className="op-stack-lg" label="op-why-h">
       <div className="op-stack">
         <div className="op-between" style={{ alignItems: 'flex-start', gap: 12 }}>
-          <h2 id="op-why-h" className="op-h1-sm" title={e.title ?? undefined}>
+          <h2 id="op-why-h" className="op-h1-sm" title={title ?? undefined}>
             {name}
           </h2>
           <button type="button" className="op-btn op-btn-primary op-btn-sm" onClick={onOpen}>
             Open thread
           </button>
         </div>
-        {live?.doing && (
-          <div className="op-live-card" aria-live="polite">
-            <div className="op-live">
-              {live.active && <span className="op-live-dot" aria-hidden="true" />}
-              {liveLine(live, Date.now())}
-            </div>
-            {live.step && (
-              <div className="op-small">
-                Step {live.step.n} of {live.step.of}: {live.step.text}
-              </div>
-            )}
-            {live.said && <div className="op-small op-said">“{live.said}”</div>}
-          </div>
-        )}
+        <LiveFeed threadId={threadId} />
         <p className="op-lead">{e.summary}</p>
         <p className="op-muted">
           {[preset ? preset.name : null, e.priority === null ? null : `${PRIORITY_NAMES[e.priority]} priority`, e.waiting ? `waiting since ${at(e.waiting.since)}` : null].filter(Boolean).join(' · ')}
@@ -201,7 +273,7 @@ function WhyPanel({ threadId, presets, go, live, onOpen }: { threadId: string; p
         {shortened && (
           <details className="op-small">
             <summary>What it was asked</summary>
-            <p style={{ whiteSpace: 'pre-wrap', marginTop: 6 }}>{e.title}</p>
+            <p style={{ whiteSpace: 'pre-wrap', marginTop: 6 }}>{title}</p>
           </details>
         )}
       </div>

@@ -10,7 +10,7 @@ import {
   type RoomPluginApi,
 } from '@cloudroom-dev/plugin-sdk';
 import { z } from 'zod';
-import { GovernorCore, msg, systemClock, type Clock, type CloudroomPort, type DispatchInput } from './src/core/governor.js';
+import { GovernorCore, msg, systemClock, type Clock, type CloudroomPort, type DispatchInput, type ListedThread } from './src/core/governor.js';
 import { ask, type AskTurn, type Complete } from './src/core/ask.js';
 import { liveFrom, type ItemEvent } from './src/core/activity.js';
 import { applyNew, applyProposed, ChangeError, describe, discard, forecast, listChanges, propose, undo, validateOps, type ChangeOp, type ChangeStatus, type NewChange } from './src/core/changes.js';
@@ -112,6 +112,8 @@ export const rpcContract = defineRpcContract({
   'threads.explain': { input: z.object({ threadId: z.string().min(1) }).strict(), output: z.any() },
   /** What each thread is doing now, in plain words, from its newest items. */
   'threads.live': { input: z.object({ threadIds: z.array(z.string().min(1)).max(40) }).strict(), output: z.any() },
+  /** Every thread that isn't archived (Cloudroom's list), with its Optimus preset and priority. */
+  'threads.all': { input: z.null(), output: z.any() },
   // The change log: apply now, or preview, propose, apply a proposal, discard, undo.
   'changes.list': {
     input: z.object({ status: z.array(z.enum(['proposed', 'applied', 'undone', 'discarded'])).optional(), before: z.number().int().optional(), limit: z.number().int().optional() }).strict(),
@@ -255,6 +257,9 @@ export function sdkPort(bb: RoomPluginApi, clock: Clock = systemClock): Cloudroo
         ...(effort ? { reasoningLevel: effort } : {}),
         ...(sameHarness ? { idleSessionOnly: true, resend: false } : {}),
       } as Parameters<typeof bb.sdk.threads.update>[0]);
+    },
+    async listThreads() {
+      return (await bb.sdk.threads.list({ archived: false, sort: 'updated', limit: 500 } as Parameters<typeof bb.sdk.threads.list>[0])) as unknown as ListedThread[];
     },
     async models(providerId) {
       const r = (await bb.sdk.providers.models({ providerId })) as {
@@ -763,6 +768,38 @@ export function createPlugin(options: PluginOptions = {}) {
         }
       },
       'threads.explain': ({ threadId }) => explain(core, threadId),
+      'threads.all': async () => {
+        const listed = (await bb.sdk.threads.list({ archived: false, sort: 'updated', limit: 200 } as Parameters<typeof bb.sdk.threads.list>[0])) as unknown as ListedThread[];
+        const classOf = db.prepare(`SELECT title, provider, model, priority, preset FROM thread_class WHERE thread_id = ?`);
+        const held = new Map<string, { governed: 'running' | 'waiting' | 'stopping'; since: number }>();
+        for (const l of db.prepare(`SELECT thread_id, status, acquired_at FROM leases`).all() as { thread_id: string; status: string; acquired_at: number }[])
+          held.set(l.thread_id, { governed: l.status === 'preempting' ? 'stopping' : 'running', since: l.acquired_at });
+        for (const w of db.prepare(`SELECT thread_id, first_seen_at FROM waiters`).all() as { thread_id: string; first_seen_at: number }[])
+          if (!held.has(w.thread_id)) held.set(w.thread_id, { governed: 'waiting', since: w.first_seen_at });
+        type C = { title: string | null; provider: string | null; model: string | null; priority: number; preset: string | null };
+        const row = (id: string, t: Partial<ListedThread> | null) => {
+          core.listedThreads.add(id);
+          const c = classOf.get(id) as C | undefined;
+          const h = held.get(id);
+          return {
+            id,
+            title: t?.title ?? t?.titleFallback ?? c?.title ?? null,
+            status: t?.status ?? (h ? 'active' : 'idle'),
+            provider: t?.providerId ?? c?.provider ?? null,
+            model: t?.model ?? c?.model ?? null,
+            updatedAt: t?.lastActivityAt ?? t?.updatedAt ?? h?.since ?? null,
+            child: !!t?.parentThreadId,
+            priority: c?.priority ?? null,
+            preset: c?.preset ?? null,
+            governed: h?.governed ?? null,
+            since: h?.since ?? null,
+          };
+        };
+        const seen = new Set(listed.map((t) => t.id));
+        // A thread Optimus holds that the list leaves out (hidden, or past its first page) still shows.
+        const extra = [...held.keys()].filter((id) => !seen.has(id)).map((id) => row(id, null));
+        return { threads: [...listed.map((t) => row(t.id, t)), ...extra] };
+      },
       'threads.live': async ({ threadIds }) => {
         const live = await Promise.all(
           threadIds.map(async (threadId) => {
