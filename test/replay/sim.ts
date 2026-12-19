@@ -11,6 +11,7 @@ import type { QuotaReading } from '../../src/core/quota.js';
 import type { CatalogModel } from '../../src/core/presets.js';
 import type { FailedTurn } from '../../src/core/recovery.js';
 import { runMigrations, seedPolicies, type DB } from '../../src/core/schema.js';
+import { TEST_POLICIES } from '../fixtures/example-policies.js';
 import type { TurnActivity } from '../../src/core/stall.js';
 import { type GovernorSettings, updateSettings } from '../../src/core/settings.js';
 
@@ -184,7 +185,7 @@ export async function replay(
   if (mode !== 'none') {
     const db = new Database(':memory:');
     runMigrations(db);
-    seedPolicies(db, start);
+    seedPolicies(db, start, TEST_POLICIES);
     core = new GovernorCore(db, cloud, { now: () => clock.t });
     for (const [id, fallbacks] of Object.entries(opts.fallbacks ?? {})) upsertPolicy(db, { id, fallbacks }, start);
     updateSettings(db, { quota_poll_ms: STEP, missing_grace_ms: 0 });
@@ -543,7 +544,7 @@ export class RecoveryWorld implements CloudroomPort {
   constructor(specs: WorldThreadSpec[], opts: { settings?: Partial<GovernorSettings>; seed?: number; providers?: string[] } = {}) {
     this.db = new Database(':memory:');
     runMigrations(this.db);
-    seedPolicies(this.db, this.start);
+    seedPolicies(this.db, this.start, TEST_POLICIES);
     this.core = new GovernorCore(this.db, this, { now: () => this.clock.t }, () => undefined, seeded(opts.seed ?? 7));
     this.providerIds = opts.providers ?? ['claude-code', 'codex', 'opencode'];
     // Only the seeded policies: a policy added for the opencode provider would cap the local lane too.

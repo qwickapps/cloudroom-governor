@@ -13,7 +13,7 @@ as hermes-sdlc's `setup-roles.py` already sets it), so nothing else switches mod
 Tell the governor which account each Hermes lane spends, or it is unverified (it runs only where
 it was picked and is never a fallback): a policy for the Claude models with
 `quota_provider claude-code`, one for the Codex models with `quota_provider codex`, and the Qwen
-models are covered by `local-qwen` (`upstream local`).
+models by a policy for them with `upstream local` (or mark their source local under *Model sources* in Settings).
 
 ## 2. Child calls (option C)
 

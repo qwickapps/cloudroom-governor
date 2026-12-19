@@ -10,6 +10,7 @@ import { createFakePluginHost, makeMessageDispatchHookContext, makeThreadRespons
 import { afterEach, describe, expect, it } from 'vitest';
 import { createPlugin } from '../../server.js';
 import { FakeClock } from '../helpers.js';
+import { TEST_POLICIES } from '../fixtures/example-policies.js';
 
 const DAY = 86_400_000;
 
@@ -71,7 +72,7 @@ async function harness() {
   host.bb.experimental_hooks.recheck = (async () => {
     rechecks++;
   }) as never;
-  await createPlugin({ clock })(host.bb);
+  await createPlugin({ clock, seedPolicies: TEST_POLICIES })(host.bb);
   const hook = host.harness.registrations.hooks['message.dispatch']!;
 
   /** Dispatch one queued message the way Cloudroom drains it. */

@@ -321,25 +321,39 @@ export const MIGRATIONS: string[] = [
     trial_thread TEXT,
     trial_until INTEGER NOT NULL DEFAULT 0
   )`,
+  // 0.6.3: a new install no longer starts with presets on one person's local Hermes harness. Only a
+  // preset still exactly as seeded, on an install that has never seen a thread, is changed.
+  `UPDATE presets SET lanes = 'codex:gpt-6-astra'
+     WHERE id = 'average' AND updated_at = 0 AND lanes = 'acp-hermes-lead:custom:qwen4-think:default_model, codex:gpt-6-astra'
+       AND NOT EXISTS (SELECT 1 FROM thread_class)`,
+  `UPDATE presets SET lanes = 'claude-code:claude-haiku-5-5'
+     WHERE id = 'lightweight' AND updated_at = 0 AND lanes = 'acp-hermes-lead:custom:qwen4-local:default_model, claude-code:claude-haiku-5-5'
+       AND NOT EXISTS (SELECT 1 FROM thread_class)`,
 ];
 
-/** Default policies, from the spec's Section 4, mapped to Cloudroom provider ids. Seeded once. */
-export const SEED_POLICIES = [
-  {
-    id: 'local-qwen',
-    display_name: 'Local Qwen',
-    provider: '*',
-    model_pattern: '*qwen*',
-    max_concurrent: 4,
-    reserved_slots: 1,
-    window_seconds: 3600,
-    window_token_budget: 2_000_000,
-    reserved_budget_pct: 0.25,
-    min_launch_interval_ms: 2000,
-    quota_provider: null,
-    upstream: 'local',
-    fallbacks: '',
-  },
+/** One policy as seeded. */
+export interface SeedPolicy {
+  id: string;
+  display_name: string;
+  provider: string;
+  model_pattern: string;
+  max_concurrent: number;
+  reserved_slots: number;
+  window_seconds: number;
+  window_token_budget: number;
+  reserved_budget_pct: number;
+  min_launch_interval_ms: number;
+  quota_provider: string | null;
+  upstream: string | null;
+  fallbacks: string;
+}
+
+/**
+ * Default policies, seeded once on a new install: the two subscription accounts every Cloudroom
+ * has. Every other provider (a harness, a local model server) gets a policy of its own when
+ * Optimus first sees it (auto_policies), so nothing here assumes one person's setup.
+ */
+export const SEED_POLICIES: readonly SeedPolicy[] = [
   {
     id: 'claude-code',
     display_name: 'Claude Code',
@@ -370,22 +384,7 @@ export const SEED_POLICIES = [
     upstream: null,
     fallbacks: 'claude-code',
   },
-  {
-    id: 'hermes',
-    display_name: 'Hermes free/cheap pool',
-    provider: 'acp-hermes-agent',
-    model_pattern: '*',
-    max_concurrent: 12,
-    reserved_slots: 2,
-    window_seconds: 3600,
-    window_token_budget: 5_000_000,
-    reserved_budget_pct: 0.15,
-    min_launch_interval_ms: 1500,
-    quota_provider: null,
-    upstream: null,
-    fallbacks: '',
-  },
-] as const;
+];
 
 /** Apply migrations the way the plugin host's `bb.storage.migrate` does (used outside the host). */
 export function runMigrations(db: DB): void {
@@ -422,7 +421,7 @@ function repair(db: DB, sql: string): boolean {
   return false;
 }
 
-export function seedPolicies(db: DB, now: number): void {
+export function seedPolicies(db: DB, now: number, policies: readonly SeedPolicy[] = SEED_POLICIES): void {
   const seeded = db.prepare(`SELECT value FROM governor_settings WHERE key = 'seeded'`).get();
   if (seeded) return;
   const insert = db.prepare(`
@@ -433,7 +432,7 @@ export function seedPolicies(db: DB, now: number): void {
             @window_token_budget, @reserved_budget_pct, @min_launch_interval_ms, @quota_provider, @upstream, @fallbacks, @now)
   `);
   db.transaction(() => {
-    for (const p of SEED_POLICIES) insert.run({ ...p, now });
+    for (const p of policies) insert.run({ ...p, now });
     // Seed once, so a policy the user deletes stays deleted.
     db.prepare(`INSERT OR REPLACE INTO governor_settings (key, value) VALUES ('seeded', 'true')`).run();
   })();

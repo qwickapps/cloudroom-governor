@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.6.3 (unreleased)
+
+- **No defaults from one person's setup:** a new install starts with policies for the two accounts
+  every Cloudroom has (Claude Code and Codex), and every other provider gets a policy of its own
+  when Optimus first sees it. The old seeds (a `local-qwen` pool that called any `*qwen*` model
+  local, and a Hermes agent pool) fit one fleet only. The Average and Lightweight presets no
+  longer start on a local Hermes harness. An install that has already run threads keeps all of
+  its policies and presets as they are.
+
 ## 0.6.1 (unreleased)
 
 - **Usage checks no longer pile on top of Cloudroom's own:** Optimus reads account usage from

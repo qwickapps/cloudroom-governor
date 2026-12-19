@@ -1,4 +1,4 @@
-// The pace line, adapted from the fleet's role-guard/pacing.py and leads/route_lead.py:
+// The pace line, adapted from an earlier pacing script (role-guard/pacing.py, leads/route_lead.py):
 // a window may use its budget step by step (day N of a 7-day window allows N/7, hour N of a
 // 5-hour window allows N/5), with a reserve held back at the end for P0 and the user.
 // Slack = allowance - used. A lane with less than min slack is not eligible for P2/P3 work.
