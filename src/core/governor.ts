@@ -1679,7 +1679,14 @@ export class GovernorCore {
       if (reading.status !== 'ok' && !bound.has(provider) && !known) continue;
       const before = this.windowSnapshot(account);
       const { burn } = recordQuota(this.db, account, reading, now, s);
-      if (reading.status === 'ok') this.learnRates(account, before, since, now);
+      // Cloudroom's usage store hands back the same reading until it reads the provider again, so
+      // a reading is only news when it changed: pace and spend are worked out over the time since
+      // the last change, not since the last read.
+      const changedSince = this.changedAt.get(account) ?? since;
+      if (reading.status === 'ok' && !sameWindows(before, this.windowSnapshot(account))) {
+        this.learnRates(account, before, changedSince, now);
+        this.changedAt.set(account, now);
+      }
       if (reading.status !== 'ok' && known && known.status !== 'unavailable') {
         const who = accountWords(account);
         const last = (this.db.prepare(`SELECT observed_at FROM quota_state WHERE provider = ?`).get(account) as { observed_at: number } | undefined)?.observed_at ?? 0;
@@ -1706,7 +1713,7 @@ export class GovernorCore {
           this.event('quota_unavailable', { detail: `${who}: ${reading.error}. ${plan} Nothing running was stopped.` });
         }
       }
-      if (burn > 0) this.attributeBurn(account, burn, since, now);
+      if (burn > 0) this.attributeBurn(account, burn, changedSince, now);
     }
     // Budget levels move once per reading (with hysteresis), not on every decision. They follow
     // the server's own account for the policy.
@@ -1723,6 +1730,8 @@ export class GovernorCore {
   private hostProviders = new Map<string, Set<string>>();
   /** Accounts whose provider paused usage checks: when to ask again, and the backoff step. */
   private throttle = new Map<string, { until: number; step: number }>();
+  /** When each account's reading last changed (see pollQuotas). */
+  private changedAt = new Map<string, number>();
   /** When a paused usage check was last logged, by account. */
   private pauseSaidAt = new Map<string, number>();
 
@@ -2262,4 +2271,14 @@ export function agoWords(ms: number): string {
   const min = Math.max(1, Math.round(ms / 60_000));
   if (min < 90) return `${min} min ago`;
   return `${Math.round(min / 60)} h ago`;
+}
+
+/** Whether two window snapshots hold the same readings. */
+function sameWindows(a: Map<string, { pct: number; reset: number | null }>, b: Map<string, { pct: number; reset: number | null }>): boolean {
+  if (a.size !== b.size) return false;
+  for (const [label, w] of a) {
+    const o = b.get(label);
+    if (!o || o.pct !== w.pct || o.reset !== w.reset) return false;
+  }
+  return true;
 }

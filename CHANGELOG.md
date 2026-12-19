@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.6.1 (unreleased)
+
+- **Usage checks no longer pile on top of Cloudroom's own:** Optimus reads account usage from
+  Cloudroom's usage store (the readings its usage box shows) instead of asking the provider
+  itself. Cloudroom asks Claude on its own schedule and keeps the last good reading through a
+  pause, so Optimus adds no asks to the account. It asks the provider only when that store is
+  off or doesn't list a machine.
+- Pace and spend are worked out over the time since an account's reading last changed, since
+  the store hands back the same reading until it reads again.
+
 ## 0.6.0 (unreleased)
 
 The redesigned Optimus page, from the approved mockups, with the change engine behind it.

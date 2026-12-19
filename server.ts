@@ -18,7 +18,7 @@ import { PRIORITY_NAMES } from './src/core/labels.js';
 import { listSources, SOURCE_KINDS, sourceLabel, sourceOf } from './src/core/upstreams.js';
 import { LOG_GROUPS, queryLogs } from './src/core/logs.js';
 import { deletePreset, EFFORTS, getPreset, knownContext, listPresets, PresetError, tagModel, upsertPreset, type CatalogModel } from './src/core/presets.js';
-import { readingFromUsageLimits } from './src/core/quota.js';
+import { STORE_MAX_AGE_MS, STORE_METHOD, STORE_PLUGIN, UsageSource } from './src/core/cloudroom-usage.js';
 import type { FailedTurn } from './src/core/recovery.js';
 import type { OpenItem, TurnActivity } from './src/core/stall.js';
 import {
@@ -162,7 +162,23 @@ export const rpcContract = defineRpcContract({
 // ------------------------------------------------------------------ Cloudroom port
 
 /** The governor's view of Cloudroom, through the plugin SDK. */
-export function sdkPort(bb: RoomPluginApi): CloudroomPort {
+export function sdkPort(bb: RoomPluginApi, clock: Clock = systemClock): CloudroomPort {
+  const usage = new UsageSource({
+    now: () => clock.now(),
+    readStore: () =>
+      bb.sdk.plugins.callRpc({
+        pluginId: STORE_PLUGIN,
+        method: STORE_METHOD,
+        input: { force: false, machineIds: null, providerId: null, maxAgeMs: STORE_MAX_AGE_MS },
+        outputSchema: z.object({ machines: z.array(z.any()) }).passthrough(),
+        signal: AbortSignal.timeout(5_000),
+      }),
+    askDirect: async (hostId, providerId) => {
+      // Without a host: the account the server's own machine is signed in to; with one, that machine's.
+      const args = { ...(hostId ? { hostId } : {}), ...(providerId ? { providerId } : {}) };
+      return ((await bb.sdk.system.usageLimits(Object.keys(args).length ? args : undefined)) as Record<string, unknown>) ?? {};
+    },
+  });
   return {
     async stopThread(threadId) {
       await bb.sdk.threads.stop({ threadId });
@@ -191,10 +207,8 @@ export function sdkPort(bb: RoomPluginApi): CloudroomPort {
       return { total, cached };
     },
     async usageLimits(hostId, providerId) {
-      // Without a host: the account the server's own machine is signed in to; with one, that machine's.
-      const args = { ...(hostId ? { hostId } : {}), ...(providerId ? { providerId } : {}) };
-      const all = (await bb.sdk.system.usageLimits(Object.keys(args).length ? args : undefined)) as Record<string, unknown>;
-      return Object.fromEntries(Object.entries(all ?? {}).map(([id, entry]) => [id, readingFromUsageLimits(entry)]));
+      // Cloudroom's own usage store first (no extra asks of the provider), else ask through Cloudroom.
+      return usage.read(hostId ?? null, providerId);
     },
     async providers() {
       const r = (await bb.sdk.system.providerStates()) as { providers?: { providerId: string; status: string }[] };
@@ -484,7 +498,7 @@ export function createPlugin(options: PluginOptions = {}) {
     const db = bb.storage.database();
     bb.storage.migrate(db, MIGRATIONS);
     seedPolicies(db, clock.now());
-    const port = (options.port ?? sdkPort)(bb);
+    const port = options.port ? options.port(bb) : sdkPort(bb, clock);
     const core = new GovernorCore(db, port, clock, (level, m) => bb.log[level](m));
     const changed = () => {
       try {

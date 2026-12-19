@@ -226,8 +226,14 @@ A held message is not lost: Cloudroom keeps it queued and asks again on `recheck
 
 ## Budget
 
-- **Account usage**: every account's usage windows from `bb.sdk.system.usageLimits()`, read
-  every `quota_poll_ms`. A policy uses `quota_provider` when set, else its provider's account
+- **Account usage**: every account's usage windows, read every `quota_poll_ms` from Cloudroom's
+  own usage store (the Provider Usage plugin's `getUsage` with `force: false`, through
+  `bb.sdk.plugins.callRpc`; see `src/core/cloudroom-usage.ts`). That store asks the provider on
+  Cloudroom's schedule (Claude every 15 to 45 min and after turns) and keeps the last good
+  reading through a pause, so Optimus adds no asks of its own. Only when the store is off or
+  doesn't list the machine or provider does Optimus ask through `bb.sdk.system.usageLimits()`.
+  Because the store hands back the same reading until it reads again, pace and spend are worked
+  out over the time since the account's reading last changed. A policy uses `quota_provider` when set, else its provider's account
   when the policy names one exact provider and that provider reports usage. The highest window
   sets the hard stop, so the stricter of 5h and weekly wins. Usage from outside governed threads
   counts, because it is the account's own figure. A window whose percent is not a finite number
@@ -466,6 +472,11 @@ fake host in `@cloudroom-dev/plugin-sdk/testing`), not against a running install
 - `thread/tokenUsage/updated` events carry cumulative `tokenUsage.total.totalTokens`, and the
   cached part of it as `cachedInputTokens` and/or `cacheReadInputTokens` (the larger is used, so
   the same tokens are never subtracted twice).
+- `bb.sdk.plugins.callRpc({ pluginId: 'provider-usage', method: 'getUsage', input: { force: false,
+  machineIds: null, providerId: null, maxAgeMs } })` returns `{ machines: [{ id, primary?,
+  providers: [{ providerId, accountId?, inUse?, usage }] }] }`, windows named for display
+  ("Five-hour limit", "Weekly · Fable"); Optimus maps them back to the provider check's names.
+  Cloudroom's Director plugin reads usage the same way.
 - `bb.sdk.system.usageLimits()` returns every provider's account windows with `usedPercent`
   and `resetsAt` (and `model` for a model-only window) for the server's own machine, and
   `usageLimits({ hostId })` the same for another machine, each with `accountEmail` when known.
