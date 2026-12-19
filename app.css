@@ -81,13 +81,13 @@
   padding: 0;
   list-style: none;
 }
-.op a {
+/* Resets carry no weight (:where), so a class such as .op-btn-primary or .ask-fab sets its own
+   colour. As `.op button` they outranked every button class: primary buttons and the Ask button
+   drew body text on the accent colour, which fails contrast. */
+:where(.op) a {
   color: var(--op-accent);
 }
-.op button,
-.op input,
-.op select,
-.op textarea {
+:where(.op) :where(button, input, select, textarea) {
   font: inherit;
   color: inherit;
 }
@@ -1057,7 +1057,9 @@
   justify-content: center;
 }
 .op-picker-tab-off {
-  opacity: 0.55;
+  /* Not ready in Cloudroom: marked by a dashed outline, not by fading, so it stays readable. */
+  outline: 1px dashed var(--op-field);
+  outline-offset: -1px;
 }
 .op-picker-logo {
   width: 18px;

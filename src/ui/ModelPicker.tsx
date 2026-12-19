@@ -162,7 +162,7 @@ export function ModelPicker({
                 type="button"
                 role="tab"
                 aria-selected={on}
-                aria-label={label}
+                aria-label={notReady(p) ? `${label} (not ready)` : label}
                 title={notReady(p) ? `${label} (not ready in Cloudroom)` : label}
                 className={`op-picker-tab${notReady(p) ? ' op-picker-tab-off' : ''}`}
                 onClick={() => (setTab(p), setQ(''))}

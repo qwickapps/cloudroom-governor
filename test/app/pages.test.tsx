@@ -338,13 +338,13 @@ describe('model picker tabs (Raaj, Dec 19)', () => {
     fireEvent.click(screen.getByRole('button', { name: '+ Add models' }));
     const picker = await screen.findByRole('dialog', { name: 'Pick models' });
     const tabs = within(picker).getAllByRole('tab');
-    expect(tabs.map((t) => t.getAttribute('aria-label'))).toEqual(expect.arrayContaining(['Codex', 'OpenCode · Built-in', 'OpenCode · ACP']));
+    expect(tabs.map((t) => t.getAttribute('aria-label'))).toEqual(expect.arrayContaining(['Codex', 'OpenCode · Built-in', 'OpenCode · ACP (not ready)']));
     // Cloudroom draws each mark itself (its logo as a mask in the text colour), as its own picker does.
     expect(picker.querySelector('[data-provider-id="codex"]')!.getAttribute('data-provider-logo')).toBe('/logos/codex.svg');
     // No Done button; a way to Cloudroom's Settings → Agents instead, from the foot and from "+".
     expect(within(picker).queryByRole('button', { name: 'Done' })).toBeNull();
     expect(within(picker).getByRole('button', { name: 'Connect agent' })).toBeTruthy();
-    const acp = tabs.find((t) => t.getAttribute('aria-label') === 'OpenCode · ACP')!;
+    const acp = tabs.find((t) => t.getAttribute('aria-label') === 'OpenCode · ACP (not ready)')!;
     expect(acp.className).toContain('op-picker-tab-off');
     fireEvent.click(acp);
     expect(await within(picker).findByRole('option', { name: /Qwen4 Think/ })).toBeTruthy();
@@ -550,6 +550,7 @@ async function saveSnapshot(name: string, theme: 'light' | 'dark') {
   mkdirSync(dir, { recursive: true });
   writeFileSync(
     `${dir}/${name}.html`,
-    `<!doctype html><html lang="en" class="${theme}"><head><meta charset="utf-8"><title>Optimus ${name}</title><style>${styles}</style></head><body style="margin:0">${document.body.innerHTML}</body></html>`,
+    // The page behind the plugin is Cloudroom's, light or dark like the theme it picked.
+    `<!doctype html><html lang="en" class="${theme}"><head><meta charset="utf-8"><title>Optimus ${name}</title><style>${styles}</style></head><body style="margin:0;background:${theme === 'dark' ? '#141416' : '#f6f6f3'}">${document.body.innerHTML}</body></html>`,
   );
 }
