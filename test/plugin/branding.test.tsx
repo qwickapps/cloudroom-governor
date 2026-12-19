@@ -1,11 +1,12 @@
 // @vitest-environment jsdom
 import { readFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
-import { cleanup, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it } from 'vitest';
 import { BrandFooter, ProductHeader } from '../../src/ui/brand/Brand.js';
 import { brandLinks, copyright, QWICKAPPS } from '../../src/ui/brand/brand-info.js';
-import { OPTIMUS, OptimusMark } from '../../src/ui/product.js';
+import { OPTIMUS, OPTIMUS_LEGAL, OptimusMark } from '../../src/ui/product.js';
+import { LegalPage, legalText } from '../../src/ui/brand/LegalPage.js';
 import { VERSION } from '../../src/version.js';
 
 afterEach(() => cleanup());
@@ -90,25 +91,46 @@ describe('store listing and branding', () => {
 });
 
 describe('brand components', () => {
-  it('footer shows the version, the copyright and the QwickApps links', () => {
-    render(<BrandFooter product={OPTIMUS} />);
+  it('footer shows the version and copyright, opens terms and privacy inside the plugin, and links out only to QwickApps', () => {
+    const opened: string[] = [];
+    render(<BrandFooter product={OPTIMUS} onLegal={(d) => opened.push(d)} />);
     const footer = screen.getByRole('contentinfo', { name: 'About Optimus' });
     expect(footer.textContent).toContain(`v${pkg.version}`);
     expect(footer.textContent).toContain(copyright());
     expect(footer.textContent).toContain(OPTIMUS.tagline);
+    fireEvent.click(screen.getByRole('button', { name: 'Terms' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Privacy' }));
+    expect(opened).toEqual(['terms', 'privacy']);
     const links = screen.getAllByRole('link');
-    expect(links.map((l) => l.textContent)).toEqual(expect.arrayContaining(['Terms', 'Privacy', 'Contact', 'qwickapps.com']));
+    expect(links.map((l) => l.textContent)).toEqual(expect.arrayContaining(['Contact', 'qwickapps.com']));
     for (const l of links) {
-      expect(l.getAttribute('href')).toMatch(/^https:\/\//);
+      expect(l.getAttribute('href')).toMatch(/^https:\/\/qwickapps\.com/);
       expect(l.getAttribute('target')).toBe('_blank');
       expect(l.getAttribute('rel')).toContain('noopener');
     }
   });
 
-  it('links to the legal pages and contact, never to source code', () => {
-    expect(brandLinks().map((l) => l.href)).toEqual([QWICKAPPS.terms, QWICKAPPS.privacy, 'https://qwickapps.com/pages/contact', 'https://qwickapps.com']);
-    expect(brandLinks().some((l) => /github|source/i.test(l.href + l.label))).toBe(false);
+  it('links out to contact and qwickapps.com only, never to source code or a missing page', () => {
+    expect(brandLinks().map((l) => l.href)).toEqual(['https://qwickapps.com/pages/contact', 'https://qwickapps.com']);
+    expect(brandLinks().some((l) => /github|source|terms|privacy/i.test(l.href + l.label))).toBe(false);
     expect(copyright(2031)).toBe(`© 2031 ${QWICKAPPS.name} · ${QWICKAPPS.legalName}`);
+  });
+
+  it("draws the bundled terms and privacy policy, with Optimus's own facts and no blanks", () => {
+    for (const doc of ['terms', 'privacy'] as const) {
+      const text = legalText(doc, OPTIMUS_LEGAL);
+      expect(text).not.toMatch(/\[|undefined|TODO/);
+      expect(text).toContain('Optimus');
+    }
+    expect(legalText('privacy', OPTIMUS_LEGAL)).toContain('Keep history for');
+    const back: string[] = [];
+    render(<LegalPage doc="privacy" facts={OPTIMUS_LEGAL} onBack={() => back.push('back')} onOther={(d) => back.push(d)} />);
+    expect(screen.getByRole('heading', { level: 1 }).textContent).toBe('Optimus Privacy Policy');
+    expect(screen.getByRole('heading', { name: 'What leaves your Cloudroom' })).toBeTruthy();
+    expect(screen.getAllByRole('listitem').length).toBeGreaterThan(4);
+    fireEvent.click(screen.getByRole('button', { name: 'Terms of Use' }));
+    fireEvent.click(screen.getByRole('button', { name: /Back to Optimus/ }));
+    expect(back).toEqual(['terms', 'back']);
   });
 
   it('product header names the product, its version and maker', () => {

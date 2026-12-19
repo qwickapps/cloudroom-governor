@@ -35,12 +35,20 @@ The redesigned Optimus page, from the approved mockups, with the change engine b
 - **Store settings, not published:** a short store description, PLUGIN_OVERVIEW.md rewritten,
   the store category and publisher in package.json, a private licence (LICENSE) and an
   .npmignore that keeps tests and docs out of the package (docs/MARKETPLACE.md says how to
-  publish when you choose to). Draft privacy and terms pages for all QwickApps Cloudroom plugins
-  are in docs/legal/, for review before they go on qwickapps.com.
+  publish when you choose to).
+- **Terms and privacy inside the plugin:** Terms and Privacy in the footer open Optimus's own
+  pages (shared pieces in src/ui/brand/legal.ts and LegalPage.tsx, with each plugin's own facts),
+  not pages on qwickapps.com.
 - The page follows Cloudroom's light or dark theme and fits a phone.
 - CLI: `logs`, `changes`, `propose` (from a thread it only proposes), `undo` (operator only) and
   `ask`.
 - Every change from the page now goes through the change log, so each can be undone.
+
+Fixes from the Wall-E review:
+
+- **Footer** no longer shrinks to a narrow column in Cloudroom's settings: it takes its panel's
+  full width.
+- **Terms and privacy** ship inside the plugin (see above).
 
 Fixes from Wall-E's review of the shared pieces:
 
@@ -61,7 +69,7 @@ Fixes from the second install:
 
 - **Closed source:** no source link anywhere; a private licence (LICENSE), no repository in
   package.json, and tests and docs kept out of the published package. Contact goes to
-  qwickapps.com/pages/contact; terms and privacy point to new pages whose drafts are in docs/legal/.
+  qwickapps.com/pages/contact; terms and privacy are pages inside Optimus.
 - **Paused usage checks** show as "Usage check paused", say when the reading in use was taken,
   and give the wait of the machine that was paused (it gave another machine's before).
 - **Fable** (and Haiku, and any "[1m]" model) counts as long context when its list is silent, so

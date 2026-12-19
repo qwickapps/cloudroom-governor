@@ -26,16 +26,15 @@ secrecy, is what protects it.
 | Banner / first screenshot | `assets/banner.png` (1280×640) | made by `python3 scripts/make-banner.py` |
 | Store category | `roomMarketplace.category` | `token-usage-and-limits` |
 | Publisher and homepage | `author`, `homepage` | QwickApps, https://qwickapps.com |
-| In-app footer: version, copyright, terms, privacy, contact, qwickapps.com | `src/ui/brand/brand-info.ts` | shared with Wall-E |
+| In-app footer: version, copyright, terms and privacy (pages inside the plugin), contact, qwickapps.com | `src/ui/brand/` | shared with Wall-E |
 
 `test/plugin/branding.test.tsx` checks all of this on every run.
 
 ## Before publishing
 
-1. Publish the privacy and terms pages (drafts in `docs/legal/`) at
-   https://qwickapps.com/pages/cloudroom-plugins-privacy and
-   https://qwickapps.com/pages/cloudroom-plugins-terms, or change the addresses in
-   `src/ui/brand/brand-info.ts`, `LICENSE` and `PLUGIN_OVERVIEW.md`.
+1. Read the terms of use and privacy policy that ship inside Optimus (Terms and Privacy in the
+   footer; text in `src/ui/brand/legal.ts`, Optimus's facts in `src/ui/product.tsx`), and have
+   counsel check them. Change the date in `OPTIMUS_LEGAL` whenever the text changes.
 2. Take two or three real screenshots of the Optimus page (Overview, Threads, Ask panel), PNG.
 3. Bump `version` (every publish needs a new one) and update `src/version.ts` to match.
 

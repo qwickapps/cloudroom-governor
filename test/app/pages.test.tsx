@@ -131,7 +131,9 @@ describe('overview', () => {
     // Every page ends with the QwickApps footer and the version.
     const footer = screen.getByRole('contentinfo', { name: 'About Optimus' });
     expect(footer.textContent).toContain(`v${VERSION}`);
-    expect(within(footer).getByRole('link', { name: 'Terms' }).getAttribute('href')).toBe('https://qwickapps.com/pages/cloudroom-plugins-terms');
+    // Terms open inside Optimus, not on a website.
+    fireEvent.click(within(footer).getByRole('button', { name: 'Terms' }));
+    expect(JSON.stringify(view.inspection.navigateCalls.at(-1))).toContain('"terms"');
   });
 
   it('refreshes when the backend says something changed', async () => {
@@ -222,6 +224,17 @@ describe('ask', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Send' }));
     await screen.findByText(/threads are running and 0 waiting/);
     expect(screen.getByText(/couldn't answer \(rate_limited\)/)).toBeTruthy();
+  });
+});
+
+describe('terms and privacy', () => {
+  it('shows them inside Optimus, from the footer or a link', async () => {
+    const b = await backend();
+    const view = await open('privacy', b);
+    expect((await screen.findByRole('heading', { level: 1 })).textContent).toBe('Optimus Privacy Policy');
+    expect(screen.getByText(/does not receive your data/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: /Back to Optimus/ }));
+    expect(JSON.stringify(view.inspection.navigateCalls.at(-1))).toContain('"subPath":""');
   });
 });
 

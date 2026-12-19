@@ -2,6 +2,7 @@
 import { VERSION } from '../version.js';
 import { ProductMark } from './brand/Brand.js';
 import type { ProductInfo } from './brand/brand-info.js';
+import type { LegalFacts } from './brand/legal.js';
 
 export const OPTIMUS: ProductInfo = {
   name: 'Optimus',
@@ -20,3 +21,17 @@ export function OptimusMark({ size = 28, label }: { size?: number; label?: strin
     </ProductMark>
   );
 }
+
+/** What Optimus's terms and privacy policy say about it (drawn by the shared LegalPage). */
+export const OPTIMUS_LEGAL: LegalFacts = {
+  product: OPTIMUS,
+  updated: 'December 19, 2026',
+  does: 'Optimus decides when agent threads start and which model they use, and it may stop, restart or move threads to manage usage.',
+  stores: `- Thread details it needs to pace work: thread ids and titles, which agent and model each thread uses, its priority and preset, and token counts.
+- Usage readings for each provider account Cloudroom reports, including the account's sign-in email where the provider gives one, so accounts on different machines are kept apart.
+- Its settings, lanes and presets, and a history of every change with who made it (you, an agent or the command line).
+- An event log of what it did and why (a thread held, moved, stopped or restarted).`,
+  keeps:
+    'Events, usage records and thread details are deleted after the number of days set in Settings ("Keep history for", 14 days unless you change it). The change history is kept until you remove Optimus and its data.',
+  askSends: 'a summary of its current state (accounts, usage, threads and settings)',
+};

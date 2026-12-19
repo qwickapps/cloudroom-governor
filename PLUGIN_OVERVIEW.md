@@ -33,4 +33,4 @@ Open the Optimus page in the sidebar and choose Settings, or the Optimus section
 
 ## About
 
-Optimus is made by QwickApps, which builds AI-first software with human governance. It is closed source, under a private licence. Terms: https://qwickapps.com/pages/cloudroom-plugins-terms. Privacy: https://qwickapps.com/pages/cloudroom-plugins-privacy. Questions: https://qwickapps.com/pages/contact.
+Optimus is made by QwickApps, which builds AI-first software with human governance. It is closed source, under a private licence. Its terms of use and privacy policy come with it: Terms and Privacy, in the footer of every Optimus page. Questions: https://qwickapps.com/pages/contact.

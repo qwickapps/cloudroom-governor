@@ -42,7 +42,12 @@ qwickapps.com) in one place. `Brand.tsx` has:
 - `ProductMark`: the rounded gradient tile; pass your glyph's paths on a 24×24 grid.
 - `ProductHeader`: mark, name, version chip, "by QwickApps" and tagline, for the top of a plugin's
   section in Cloudroom's settings.
-- `BrandFooter`: version, tagline, copyright and links. Use `compact` inside settings.
+- `BrandFooter`: version, tagline, copyright, Terms and Privacy (`onLegal` opens your own page),
+  Contact and qwickapps.com. Use `compact` inside settings.
+- `legal.ts` and `LegalPage.tsx`: the terms of use and privacy policy, shared text with your
+  plugin's own facts (`LegalFacts`: what it does, what it stores, how long, what Ask sends). Show
+  `LegalPage` on a `terms` / `privacy` route of your panel; see `OPTIMUS_LEGAL` in
+  `src/ui/product.tsx`.
 
 Describe the product once, as Optimus does in `src/ui/product.tsx`, and keep `src/version.ts`
 equal to `package.json` (a test checks it). Theme with `--brand-*` variables, which fall back to

@@ -4,7 +4,7 @@
 // Wall-E can use them by setting its own variables.
 
 import type { ReactNode } from 'react';
-import { brandLinks, copyright, QWICKAPPS, type ProductInfo } from './brand-info.js';
+import { brandLinks, copyright, QWICKAPPS, type LegalDoc, type ProductInfo } from './brand-info.js';
 
 /** The rounded product tile. Pass the glyph (paths on a 24×24 grid, drawn in white). */
 export function ProductMark({ size = 28, children, label }: { size?: number; children: ReactNode; label?: string }) {
@@ -52,8 +52,11 @@ export function ProductHeader({ product, mark, children }: { product: ProductInf
   );
 }
 
-/** The footer every QwickApps plugin page ends with. */
-export function BrandFooter({ product, compact = false }: { product: ProductInfo; compact?: boolean }) {
+/**
+ * The footer every QwickApps plugin page ends with. Terms and Privacy open the plugin's own pages
+ * (onLegal); Contact and qwickapps.com open in the browser.
+ */
+export function BrandFooter({ product, compact = false, onLegal }: { product: ProductInfo; compact?: boolean; onLegal: (doc: LegalDoc) => void }) {
   return (
     <footer className={`qa-footer${compact ? ' qa-footer-compact' : ''}`} aria-label={`About ${product.name}`}>
       <div className="qa-footer-row">
@@ -61,7 +64,13 @@ export function BrandFooter({ product, compact = false }: { product: ProductInfo
           <strong>{product.name}</strong> <span className="qa-version">v{product.version}</span>
           {!compact && <span className="qa-footer-tagline"> · {product.tagline}</span>}
         </span>
-        <nav className="qa-footer-links" aria-label="QwickApps links">
+        <nav className="qa-footer-links" aria-label={`${product.name} and QwickApps links`}>
+          <button type="button" className="qa-link-btn" onClick={() => onLegal('terms')}>
+            Terms
+          </button>
+          <button type="button" className="qa-link-btn" onClick={() => onLegal('privacy')}>
+            Privacy
+          </button>
           {brandLinks().map((l) => (
             <a key={l.label} href={l.href} target="_blank" rel="noopener noreferrer">
               {l.label}

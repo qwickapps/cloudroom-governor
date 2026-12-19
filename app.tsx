@@ -13,7 +13,8 @@ import { AskContext, OptimusAsk } from './src/ui/OptimusAsk.js';
 import { Overview } from './src/ui/Overview.js';
 import { Presets } from './src/ui/Presets.js';
 import { SettingsPage } from './src/ui/SettingsPage.js';
-import { OPTIMUS, OptimusMark } from './src/ui/product.js';
+import { OPTIMUS, OPTIMUS_LEGAL, OptimusMark } from './src/ui/product.js';
+import { LegalPage } from './src/ui/brand/LegalPage.js';
 import { useGov, useHostTheme, useLive, usePanelBox, type Go, type PanelBox } from './src/ui/shared.js';
 import { Threads } from './src/ui/Threads.js';
 
@@ -37,7 +38,7 @@ export function parseRoute(subPath: string): {
   const [path = '', query = ''] = subPath.replace(/^\/+/, '').split('?');
   const [tab = '', ...rest] = path.split('/');
   // "ask" is no tab: it opens the Ask panel over the overview (kept for old links).
-  const known = TABS.some((t) => t.id === tab) || tab === 'ask' ? tab : '';
+  const known = TABS.some((t) => t.id === tab) || tab === 'ask' || tab === 'terms' || tab === 'privacy' ? tab : '';
   return {
     tab: known,
     rest: rest.length ? decodeURIComponent(rest.join('/')) : null,
@@ -147,6 +148,10 @@ function Shell({ subPath, parts }: { subPath: string; parts: OpParts }) {
     case 'history':
       page = <History />;
       break;
+    case 'terms':
+    case 'privacy':
+      page = <LegalPage doc={route.tab} facts={OPTIMUS_LEGAL} onBack={() => go('')} onOther={(d) => go(d)} />;
+      break;
     case 'logs':
       page = <Logs go={go} thread={route.params.get('thread')} />;
       break;
@@ -183,7 +188,7 @@ function Shell({ subPath, parts }: { subPath: string; parts: OpParts }) {
         </header>
         {page}
         <div className="op-footer-wrap">
-          <BrandFooter product={OPTIMUS} />
+          <BrandFooter product={OPTIMUS} onLegal={(d) => go(d)} />
         </div>
         {/* Sticks to the bottom of Optimus's own panel. */}
         <div className="op-bottom">
@@ -233,7 +238,7 @@ function SettingsSection() {
       {({ box, main }) => (
         <AskContext.Provider value={openAsk}>
           <div className="op-shell-main" ref={main}>
-            <SettingsPage embedded />
+            <SettingsPage embedded onLegal={(d) => go(d)} />
             {/* No ⌘K here: this is Cloudroom's settings page, and its keys are Cloudroom's. */}
             <div className="op-bottom">
               <AskLauncher label="Ask Optimus" onOpen={() => setAskOpen(true)} hidden={askOpen} compact={box.layout === 'phone'} />

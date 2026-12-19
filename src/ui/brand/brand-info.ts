@@ -11,9 +11,6 @@ export const QWICKAPPS = {
   legalName: 'Raajkumar Enterprises, LLC',
   tagline: 'AI-first software engineering with human governance',
   site: 'https://qwickapps.com',
-  // One pair of legal pages for every QwickApps Cloudroom plugin (drafts in docs/legal/).
-  terms: 'https://qwickapps.com/pages/cloudroom-plugins-terms',
-  privacy: 'https://qwickapps.com/pages/cloudroom-plugins-privacy',
   contact: 'https://qwickapps.com/pages/contact',
 } as const;
 
@@ -27,18 +24,19 @@ export interface ProductInfo {
   tagline: string;
 }
 
-/** The footer's links, in order. */
+/** The terms and the privacy policy ship inside each plugin (legal.ts), not on a website. */
+export type LegalDoc = 'terms' | 'privacy';
+
+/** An outside link of the footer. */
 // The plugins are closed source under a private licence: no source or issue tracker link.
 export function brandLinks(): BrandLink[] {
   return [
-    { label: 'Terms', href: QWICKAPPS.terms },
-    { label: 'Privacy', href: QWICKAPPS.privacy },
     { label: 'Contact', href: QWICKAPPS.contact },
     { label: 'qwickapps.com', href: QWICKAPPS.site },
   ];
 }
 
-/** "© 2026 QwickApps, a Raajkumar Enterprises, LLC company" */
+/** "© 2026 QwickApps · Raajkumar Enterprises, LLC" */
 export function copyright(year = new Date().getFullYear()): string {
   return `© ${year} ${QWICKAPPS.name} · ${QWICKAPPS.legalName}`;
 }

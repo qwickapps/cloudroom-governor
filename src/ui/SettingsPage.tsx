@@ -1,4 +1,5 @@
 import { BrandFooter, ProductHeader } from './brand/Brand.js';
+import type { LegalDoc } from './brand/brand-info.js';
 import { OPTIMUS, OptimusMark } from './product.js';
 import { useState } from 'react';
 import type { ChangeOp } from '../core/changes.js';
@@ -22,7 +23,7 @@ const URGENT = [
 ];
 
 /** The settings page. Embedded: the same page inside Cloudroom's own plugin settings. */
-export function SettingsPage({ embedded = false }: { embedded?: boolean } = {}) {
+export function SettingsPage({ embedded = false, onLegal }: { embedded?: boolean; onLegal?: (doc: LegalDoc) => void } = {}) {
   const rpc = useGov();
   const pools = useLive(async () => ((await rpc.call('pools', null)) as { pools: PoolInfo[] }).pools, [rpc], 30_000);
   const settings = useLive(async () => ((await rpc.call('settings.get', null)) as { settings: GovernorSettings }).settings, [rpc], 0);
@@ -234,7 +235,7 @@ export function SettingsPage({ embedded = false }: { embedded?: boolean } = {}) 
           <SettingsView />
         </div>
       </details>
-      {embedded && <BrandFooter product={OPTIMUS} compact />}
+      {embedded && onLegal && <BrandFooter product={OPTIMUS} compact onLegal={onLegal} />}
     </main>
   );
 }
