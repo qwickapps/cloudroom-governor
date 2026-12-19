@@ -214,6 +214,10 @@ export function sdkPort(bb: RoomPluginApi, clock: Clock = systemClock): Cloudroo
       const r = (await bb.sdk.system.providerStates()) as { providers?: { providerId: string; status: string }[] };
       return (r.providers ?? []).filter((p) => p.status === 'ready').map((p) => p.providerId);
     },
+    async providerInfo() {
+      const list = (await bb.sdk.providers.list()) as { id: string; displayName?: string; logoUrl?: string | null; pluginId?: string }[];
+      return list.map((p) => ({ id: p.id, name: p.displayName?.trim() || p.id, logoUrl: p.logoUrl ?? null, pluginId: p.pluginId ?? null }));
+    },
     async allProviders() {
       const r = (await bb.sdk.system.providerStates()) as { providers?: { providerId: string; status: string }[] };
       return (r.providers ?? []).map((p) => p.providerId);
@@ -691,6 +695,7 @@ export function createPlugin(options: PluginOptions = {}) {
           db.prepare(`SELECT provider, model, in_catalog, vision, context_window, tags, display_name, is_default FROM model_caps ORDER BY provider, model`).all() as { provider: string; model: string; context_window: number | null }[]
         ).map((m) => ({ ...m, source: sourceOf(m.provider, m.model), context_window: m.context_window ?? knownContext(m.model) })),
         ready: [...(core.readyProviderList() ?? [])],
+        providers: core.providerInfoList ?? [],
       }),
       'sources.list': () => ({
         sources: listSources(db).map((u) => ({ ...u, label: sourceLabel(u.source.id) })),

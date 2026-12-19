@@ -11,6 +11,14 @@
   short title and why it runs or waits; the full first message sits under "What it was asked",
   and the step-by-step reasons fold away under "How Optimus decided" (open while it waits). The
   same short titles are used in the overview, logs, Ask and change cards.
+- **Model picker:** each provider's tab is its Cloudroom logo (initials where it has none) and
+  shows its name only when picked, so more tabs fit. Providers Cloudroom names alike (two
+  OpenCodes, say) get a chip that tells them apart, such as "Built-in" and "ACP". The typed
+  "provider:model" Add row is gone: models come from each provider in Cloudroom.
+- **Harnesses that aren't ready still show their models:** Optimus used to read model lists only
+  from providers Cloudroom called ready, so a harness whose readiness Cloudroom couldn't confirm
+  (a local Hermes, say) showed no models. It now reads every provider Cloudroom lists; a
+  not-ready one is dimmed in the picker with a note, and its models wait until it is ready.
 
 ## 0.6.1 (unreleased)
 

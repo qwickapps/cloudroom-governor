@@ -73,3 +73,16 @@ describe('a harness removed from Cloudroom', () => {
     ).toEqual({ provider: 'acp-hermes-agent', model: QWEN });
   });
 });
+
+describe('a harness Cloudroom lists but does not call ready (Raaj, Dec 19: local Qwen4 from Hermes missing)', () => {
+  it('still reads its model list, so the picker shows its models marked not ready', async () => {
+    const ctx = setup();
+    ctx.cloud.ready = ['claude-code', 'codex'];
+    ctx.cloud.catalog.set('acp-hermes', [{ model: QWEN, displayName: 'Qwen4 Think' }]);
+    ctx.cloud.allProviders = async () => ['claude-code', 'codex', 'acp-hermes'];
+    await ctx.core.syncProviders();
+    const row = ctx.db.prepare(`SELECT in_catalog FROM model_caps WHERE provider = 'acp-hermes' AND model = ?`).get(QWEN) as { in_catalog: number } | undefined;
+    expect(row?.in_catalog).toBe(1);
+    expect(ctx.core.readyProviderList()).not.toContain('acp-hermes');
+  });
+});

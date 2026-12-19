@@ -41,6 +41,14 @@ export interface Clock {
 export const systemClock: Clock = { now: () => Date.now() };
 
 /** What the governor needs from Cloudroom. The plugin server implements it with `bb.sdk`. */
+/** A provider as Cloudroom shows it. */
+export interface ProviderInfo {
+  id: string;
+  name: string;
+  logoUrl: string | null;
+  pluginId: string | null;
+}
+
 export interface CloudroomPort {
   /** Stop a thread's running turn (it keeps its history and can resume). */
   stopThread(threadId: string): Promise<void>;
@@ -62,6 +70,8 @@ export interface CloudroomPort {
   providers(): Promise<string[]>;
   /** Every provider the host knows, ready or not. A harness missing here was removed. */
   allProviders?(): Promise<string[]>;
+  /** How Cloudroom shows each provider: its name, logo and the plugin that adds it. */
+  providerInfo?(): Promise<ProviderInfo[]>;
   /**
    * Switch an idle thread to another provider and model (Cloudroom's `threads.update` with
    * idleSessionOnly), so its next turn runs there. Throws when the thread is busy.
@@ -846,6 +856,9 @@ export class GovernorCore {
   /** Every provider the host knows, ready or not (null until read). */
   private allProviderIds: Set<string> | null = null;
 
+  /** How Cloudroom shows each provider (null until read). */
+  providerInfoList: ProviderInfo[] | null = null;
+
   readyProviderList(): string[] | null {
     return this.readyProviders ? [...this.readyProviders] : null;
   }
@@ -864,8 +877,25 @@ export class GovernorCore {
       return [];
     }
     this.readyProviders = new Set(ready);
+    let listed: Set<string> | null = null;
+    if (this.port.allProviders) {
+      try {
+        listed = new Set(await this.port.allProviders());
+      } catch (err) {
+        this.log('warn', `listing every provider failed: ${msg(err)}`);
+      }
+    }
+    if (this.port.providerInfo) {
+      try {
+        this.providerInfoList = await this.port.providerInfo();
+      } catch (err) {
+        this.log('warn', `reading provider names failed: ${msg(err)}`);
+      }
+    }
+    // Every provider's model list, ready or not: a harness Cloudroom can't call ready yet (still
+    // starting, or one that reports readiness its own way) still shows its models, marked not ready.
     if (this.port.models) {
-      for (const provider of ready) {
+      for (const provider of new Set([...ready, ...(listed ?? [])])) {
         try {
           const models = await this.port.models(provider);
           if (models.length) {
@@ -873,15 +903,14 @@ export class GovernorCore {
             noteSourcesFor(this.db, provider, models.map((m) => m.model), now);
           }
         } catch (err) {
-          this.log('warn', `reading ${provider}'s models failed: ${msg(err)}`);
+          if (this.readyProviders.has(provider)) this.log('warn', `reading ${provider}'s models failed: ${msg(err)}`);
         }
       }
     }
-    if (this.port.allProviders) {
+    if (listed) {
+      this.allProviderIds = listed.size ? listed : null;
       try {
-        const all = new Set(await this.port.allProviders());
-        this.allProviderIds = all.size ? all : null;
-        await repointRemovedHarnesses(this, all, this.readyProviders);
+        await repointRemovedHarnesses(this, listed, this.readyProviders);
       } catch (err) {
         this.log('warn', `moving models off a removed harness failed: ${msg(err)}`);
       }

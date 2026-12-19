@@ -16,7 +16,7 @@ afterEach(() => {
 });
 
 /** A real plugin backend in the SDK's fake host; the pages talk to it through rpc. */
-async function backend(opts: { complete?: Complete | null } = {}) {
+async function backend(opts: { complete?: Complete | null; harnesses?: boolean } = {}) {
   const clock = new FakeClock(Date.now());
   const host = createFakePluginHost({
     pluginId: 'usage-governor',
@@ -37,13 +37,32 @@ async function backend(opts: { complete?: Complete | null } = {}) {
                   { model: 'codex-mini', displayName: 'Codex Mini' },
                 ],
               }
-            : { models: [] },
+            : opts.harnesses && providerId === 'opencode'
+              ? { models: [{ model: 'opencode/flint-v1.1-free', displayName: 'Flint V1.1 Free' }] }
+              : opts.harnesses && providerId === 'acp-opencode'
+                ? { models: [{ model: 'lmstudio/qwen4-think', displayName: 'Qwen4 Think' }] }
+                : { models: [] },
+        // Two harnesses Cloudroom names alike, and one (not ready) with no logo.
+        list: () =>
+          opts.harnesses
+            ? [
+                { id: 'codex', displayName: 'Codex', logoUrl: '/logos/codex.svg', pluginId: 'provider-codex' },
+                { id: 'opencode', displayName: 'OpenCode', logoUrl: null, pluginId: 'provider-opencode' },
+                { id: 'acp-opencode', displayName: 'OpenCode', logoUrl: null, pluginId: 'provider-acp' },
+              ]
+            : [],
       } as never,
       system: {
         providerStates: () => ({
           providers: [
             { providerId: 'pi', status: 'ready' },
             { providerId: 'codex', status: 'ready' },
+            ...(opts.harnesses
+              ? [
+                  { providerId: 'opencode', status: 'ready' },
+                  { providerId: 'acp-opencode', status: 'unknown' },
+                ]
+              : []),
           ],
         }),
         usageLimits: () => ({
@@ -291,8 +310,11 @@ describe('model picker', () => {
     expect(
       within(picker)
         .getAllByRole('tab')
-        .map((t) => t.textContent),
+        .map((t) => t.getAttribute('aria-label')),
     ).toContain('Codex');
+    // Models are added in Cloudroom itself, so there's no typed Add row.
+    expect(within(picker).queryByLabelText(/provider:model/)).toBeNull();
+    expect(within(picker).queryByRole('button', { name: 'Add' })).toBeNull();
     fireEvent.change(within(picker).getByLabelText('Search models'), { target: { value: 'codex-mini' } });
     fireEvent.click(await within(picker).findByRole('option', { name: /Codex Mini/ }));
     fireEvent.click(within(picker).getByRole('button', { name: 'Done' }));
@@ -301,6 +323,28 @@ describe('model picker', () => {
       const list = (await b.host.harness.callRpc('presets.list')) as { presets: { id: string; lanes: string }[] };
       expect(list.presets.find((p) => p.id === 'average')!.lanes).toContain('codex:codex-mini');
     });
+  });
+});
+
+describe('model picker tabs (Raaj, Dec 19)', () => {
+  it('shows each provider by its mark, tells apart two alike with a chip, and lists a harness that is not ready yet', async () => {
+    const b = await backend({ harnesses: true });
+    await readQuota(b.host);
+    await open('presets', b);
+    await screen.findByTestId('optimus-presets');
+    await waitFor(() => expect(screen.getByRole('heading', { level: 2, name: 'Average' })).toBeTruthy());
+    fireEvent.click(within(screen.getByRole('heading', { level: 2, name: 'Average' }).closest('article')!).getByText('Edit'));
+    fireEvent.click(screen.getByRole('button', { name: '+ Add models' }));
+    const picker = await screen.findByRole('dialog', { name: 'Pick models' });
+    const tabs = within(picker).getAllByRole('tab');
+    expect(tabs.map((t) => t.getAttribute('aria-label'))).toEqual(expect.arrayContaining(['Codex', 'OpenCode · Built-in', 'OpenCode · ACP']));
+    // Cloudroom's logo where it has one, initials otherwise.
+    expect(picker.querySelector('img.op-picker-logo')!.getAttribute('src')).toBe('/logos/codex.svg');
+    const acp = tabs.find((t) => t.getAttribute('aria-label') === 'OpenCode · ACP')!;
+    expect(acp.className).toContain('op-picker-tab-off');
+    fireEvent.click(acp);
+    expect(await within(picker).findByRole('option', { name: /Qwen4 Think/ })).toBeTruthy();
+    expect(within(picker).getByText(/isn't ready in Cloudroom yet/)).toBeTruthy();
   });
 });
 

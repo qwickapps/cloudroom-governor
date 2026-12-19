@@ -40,3 +40,12 @@ describe('thread words (Raaj, Dec 19)', () => {
     expect([forWords(20_000), forWords(4 * 60_000), forWords(80 * 60_000), forWords(3 * 86_400_000)]).toEqual(['a moment', '4 min', '1 h 20 min', '3 days']);
   });
 });
+
+describe('model picker chips', () => {
+  it('marks only providers that share a name, by what else their id says', async () => {
+    const { sourceChips } = await import('../../src/ui/ModelPicker.js');
+    const names: Record<string, string> = { opencode: 'OpenCode', 'acp-opencode': 'OpenCode', 'acp-opencode-rupa': 'OpenCode', codex: 'Codex' };
+    const chips = sourceChips(Object.keys(names), (id) => names[id]!);
+    expect(Object.fromEntries(chips)).toEqual({ opencode: 'Built-in', 'acp-opencode': 'ACP', 'acp-opencode-rupa': 'ACP rupa' });
+  });
+});

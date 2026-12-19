@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { modelLabel, PRIORITY_HELP, PRIORITY_NAMES, providerLabel } from '../core/labels.js';
 import { sourceLabel, sourceOf } from '../core/upstreams.js';
-import { ModelPicker, modelName, type CatalogRow } from './ModelPicker.js';
+import { ModelPicker, modelName, type CatalogRow, type ProviderRow } from './ModelPicker.js';
 import type { Preset } from '../core/presets.js';
 import type { GovernorSettings } from '../core/settings.js';
 import type { StatusSnapshot } from '../core/stats.js';
@@ -210,7 +210,8 @@ export function Presets() {
 
 function PresetEditor({ preset, all, onClose, onSaved }: { preset: PresetRow | null; all: PresetRow[]; onClose: () => void; onSaved: () => void }) {
   const rpc = useGov();
-  const catalog = useLive(async () => ((await rpc.call('models.list', null)) as { models: CatalogRow[] }).models, [rpc], 0);
+  const lists = useLive(async () => (await rpc.call('models.list', null)) as { models: CatalogRow[]; ready: string[]; providers?: ProviderRow[] }, [rpc], 0);
+  const catalog = { data: lists.data?.models };
   const names = new Map((catalog.data ?? []).map((m) => [`${m.provider}:${m.model}`, m]));
   const [picking, setPicking] = useState(false);
   const [name, setName] = useState(preset?.name ?? '');
@@ -337,6 +338,8 @@ function PresetEditor({ preset, all, onClose, onSaved }: { preset: PresetRow | n
           {picking && (
             <ModelPicker
               models={catalog.data ?? []}
+              providers={lists.data?.providers ?? []}
+              ready={lists.data && lists.data.ready.length ? lists.data.ready : null}
               selected={lanes}
               onToggle={(l) => setLanes((x) => (x.includes(l) ? x.filter((y) => y !== l) : [...x, l]))}
               onClose={() => setPicking(false)}
