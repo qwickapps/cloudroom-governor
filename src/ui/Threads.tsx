@@ -181,7 +181,7 @@ function LiveFeed({ threadId }: { threadId: string }) {
       {!l?.feed?.length ? (
         <p className="op-muted">{live.data ? 'Nothing yet. Its work shows here as it happens.' : 'Reading…'}</p>
       ) : (
-        <ol className="op-feed" aria-label="Its newest activity" aria-live="polite">
+        <ol className="op-feed" aria-label="Its newest activity" aria-live="polite" tabIndex={0}>
           {l.feed.map((f) => (
             <li key={f.id} className="op-feed-row">
               {f.active ? <span className="op-live-dot" aria-hidden="true" /> : <span className="op-feed-dot" aria-hidden="true" />}
