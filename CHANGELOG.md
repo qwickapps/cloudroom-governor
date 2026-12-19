@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.6.4 (unreleased)
+## 0.6.5 (unreleased)
 
 - **Moving a thread to another harness works:** Optimus used Cloudroom's idle-session shortcut for
   every move, and that shortcut only changes the model within a harness, so a move such as Claude
