@@ -33,6 +33,16 @@ port (`test/helpers.ts`):
   for uncovered providers (Raaj's acp-antigravity, acp-opencode, acp-opencode-review and
   acp-opencode-rupa list), including not adding back one you deleted.
 
+- `review-0.3.test.ts`: the regressions from the review of 0.3.0: a spawn-time pin lasting the
+  thread's life, a hand switch (to a third model, or another model of the same provider) never
+  undone by ticks or later messages, a Hermes thread held on the Qwen cap not holding a Hermes
+  thread on another model while order among threads that can start is kept (P0 to P3, oldest
+  first, also under a secondary policy), a missing or stale reading never stopping running work
+  (and a real hard-stop reading still stopping it, and recovery without a hand), direct and
+  Hermes use of one account held and released by the same reading, used-up accounts never
+  holding or charging another (directly or through Hermes), and machines on different or the
+  same account.
+
 ## Replay (`test/replay`)
 
 `sim.ts` plays a week of fleet work through the real `GovernorCore` in 5-minute steps. Its
@@ -65,6 +75,12 @@ events, the background service, rpc calls and `room-cli` commands. Includes the 
 end to end through the checkpoint, a reload keeping state, fail-open behaviour, account usage read
 through `bb.sdk.system.usageLimits`, cached-token weighting, and refusing P0/policy/setting changes
 from inside a thread.
+
+`delivery.test.ts` adds a queue to the fake host that does what Cloudroom's queue is documented
+to do (a held message stays queued, is dispatched again on recheck or at `sendAt`, takes its
+provider and model from the thread at drain unless the sender picked them, and is delivered once
+on proceed) and shows that a held message, moved or not, is delivered exactly once on the
+intended provider and model. This is a fixture: it has not been shown on a live install.
 
 ## Pages (`test/app`)
 

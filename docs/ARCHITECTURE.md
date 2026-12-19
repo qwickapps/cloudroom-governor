@@ -17,7 +17,8 @@
      background service "control-loop" (every tick_interval_ms): GovernorCore.tick
        - lists ready providers (bb.sdk.system.providerStates) and adds a policy for each one
          nothing covers (auto_policies), every quota_poll_ms
-       - reads every account's usage windows in one call (bb.sdk.system.usageLimits()) every
+       - reads every account's usage windows (bb.sdk.system.usageLimits(), and once per machine a
+         thread runs on) every
          quota_poll_ms; learns each window's use per running thread; splits the rise of each
          account's weekly window among the threads that used it (daily caps)
        - counts, for each thread moved to another lane, checks in a row its home lane is eligible
@@ -61,7 +62,9 @@
    ask the lane router (below) whether to move the thread; if it moves, wait a second and its
    retry arrives on the new lane. A capped thread that can't move waits until the day ends.
 6. Run the admission rule for each matched policy. If every one lets this tier start, and no
-   better held thread (lower tier number, or same tier held longer) could start instead, take a
+   better held thread (lower tier number, or same tier held longer) that counts against the same
+   policy (as its main or any other matching policy) could start right now under every policy it
+   counts against, take a
    slot in each, record the thread's token counter as its baseline, and proceed.
 7. A P0 short only of slots (no rate-limit hold): in each full policy, if a stop is already in
    flight for it, wait; otherwise stop the newest running P2/P3 thread there and wait. The stopped
@@ -99,7 +102,8 @@ that have a line: on day 6 of a week the line allows 77%, and a fixed 70% would 
 
 ## Daily caps
 
-Each reading's rise in an account's longest window counts toward today (a day step of the
+Each reading's rise in an account's weekly window (its longest window of two days or more;
+accounts without one have no daily cap) counts toward today (a day step of the
 weekly window, so a day ends when the line steps up). Past `account_day_cap_pct` (14 points),
 P2/P3 wait for tomorrow. The rise is also split among the threads that used the account since
 the last reading, in proportion to the tokens each was charged (equally when none were); an
@@ -117,8 +121,12 @@ slack per day to the reset of its tightest window, then lanes with no account li
 order listed. A thread away from home goes back once home has been eligible for `return_ticks`
 checks at least `return_tick_gap_ms` apart and it has been away `min_dwell_ms`. Moves use
 `threads.update` with `idleSessionOnly`, at a turn boundary, so a running turn is never cut.
-Never moved: a message whose provider or model was picked (`executionSources` explicit), or a
-message a person sent (`initiator` user, or the composer).
+Never moved: a thread whose provider or model was picked, for its whole life (a message with
+`executionSources` explicit, including the first one at spawn, pins the thread), a thread
+switched by hand (one the governor moved that arrives on a lane it didn't pick, including
+another model of the same provider: that choice replaces the stored lane state and pins it), or
+a message a person sent (`initiator` user, or the composer). A hold from a budget that fell back
+to tokens because account usage can't be read is not a reason to move.
 
 ## The Director
 
@@ -168,8 +176,22 @@ A held message is not lost: Cloudroom keeps it queued and asks again on `recheck
   `level_resume_gap` (5 points) below the level's threshold, so usage hovering at a threshold
   doesn't flap.
 - **Stale or unreadable**: a failed read keeps the last good reading until it is `quota_stale_ms`
-  old. After that, or before any good reading, the policy uses its token budget, and the
-  dashboard and `status` say so and why.
+  old. After that, or before any good reading, the budget is degraded: new work follows the
+  policy's token budget (its thresholds and hard stop hold new starts), nothing running is
+  stopped, nothing moves lanes for it, and the dashboard, `status`, the held card and an event
+  say so. A real reading at the hard stop still stops P2/P3. When readings return, the account
+  budget takes over again by itself.
+- **Machines and accounts**: usage is read for the server's own machine and for each machine a
+  thread runs on (`usageLimits({ hostId })`, the thread's host from the checkpoint). An account
+  is a provider and the account it is signed in to, by its email: the same email on two machines
+  is one account; different emails, or machines whose email isn't reported, are kept apart. A
+  thread is held by its own machine's account; a machine not read yet follows the token budget
+  until the next read (it is read on the next tick).
+- **The same account through another provider**: the governor can't see which account an
+  agent runtime such as Hermes uses for a Claude model. Say so with a policy for that runtime and
+  model naming the account, e.g. `acp-hermes-agent` / `*claude*` with `quota_provider`
+  `claude-code`; its threads are then held and released by the same reading as Claude Code's.
+  Without one, Hermes runs on its own budget and is never held or charged by another account.
 - **Token budget**: growth of the thread's cumulative counter since its baseline, charged to
   every policy it counts against. Cached input counts at `cache_read_weight`. A counter that
   restarts lower counts from zero again.
@@ -223,7 +245,9 @@ fake host in `@cloudroom-dev/plugin-sdk/testing`), not against a running install
   cached part of it as `cachedInputTokens` and/or `cacheReadInputTokens` (the larger is used, so
   the same tokens are never subtracted twice).
 - `bb.sdk.system.usageLimits()` returns every provider's account windows with `usedPercent`
-  and `resetsAt` (and `model` for a model-only window) for the account this host uses.
+  and `resetsAt` (and `model` for a model-only window) for the server's own machine, and
+  `usageLimits({ hostId })` the same for another machine, each with `accountEmail` when known.
+- The checkpoint's `host` is the machine the thread will run on.
 - `bb.sdk.system.providerStates()` lists the host's providers with `status: 'ready'`.
 - `bb.sdk.threads.update({ threadId, providerId, model, idleSessionOnly: true })` switches an idle
   thread's provider and model, and a held message's retry is dispatched with the thread's new

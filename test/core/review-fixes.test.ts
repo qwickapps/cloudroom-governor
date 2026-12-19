@@ -275,7 +275,7 @@ describe('budget from the account usage windows', () => {
     await core.pollQuotas(clock.t, undefined, true); // not signed in
     let b = core.budget(pol(core, 'claude-code'));
     expect(b.source).toBe('tokens');
-    expect(b.fallbackReason).toMatch(/account usage unavailable \(the provider reported no usage\); using the token budget/);
+    expect(b.fallbackReason).toMatch(/account usage unavailable \(the provider reported no usage\); new work follows the token budget and nothing running is stopped/);
     cloud.quota.set('claude-code', ok(50, 50, clock.t + 3_600_000, clock.t + 86_400_000));
     await core.pollQuotas(clock.t, undefined, true);
     expect(core.budget(pol(core, 'claude-code')).source).toBe('account');

@@ -78,6 +78,8 @@ export interface ThreadClassRow {
   provider: string | null;
   model: string | null;
   first_seen_at: number;
+  pinned: number;
+  host_id: string | null;
 }
 
 export interface WaiterRow {
@@ -108,7 +110,8 @@ export type EventKind =
   | 'rerouted'
   | 'returned'
   | 'reroute_failed'
-  | 'auto_policy';
+  | 'auto_policy'
+  | 'lane_manual';
 
 export interface GovernorEvent {
   id: number;

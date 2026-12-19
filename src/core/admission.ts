@@ -48,6 +48,8 @@ export interface ModelLoad {
   dayCap?: { reason: string; until: number } | null;
   /** The operator's hold on new work. */
   holdNew?: boolean;
+  /** Set when the budget fell back to tokens because account usage can't be read; shown with budget holds. */
+  degraded?: string | null;
 }
 
 /** Why work is held: lets the router tell a capacity hold (worth moving for) from a queue. */
@@ -103,7 +105,7 @@ export function admit(policy: ModelPolicy, load: ModelLoad, now = 0): Admission 
   const p0Kind: HoldKind | null = p0 ? null : 'slots';
   const peak = Math.max(load.peak ?? 0, load.utilization);
   if (peak >= policy.hard_stop_pct) {
-    return held('hard_stop', `budget at the hard stop (${pct(peak)} used); only P0 starts`, null, p0, p0Kind);
+    return held('hard_stop', `budget at the hard stop (${pct(peak)} used); only P0 starts${load.degraded ? ` (${load.degraded})` : ''}`, null, p0, p0Kind);
   }
   if (load.holdNew) return held('operator', 'new work is on hold (operator switch)', null, p0, p0Kind);
 
@@ -126,6 +128,7 @@ export function admit(policy: ModelPolicy, load: ModelLoad, now = 0): Admission 
   if (nonP0Active >= sharedCap) {
     return held('slots', `${nonP0Active} of ${sharedCap} shared slots in use; ${policy.reserved_slots} kept for P0`, null, p0, p0Kind);
   }
+  if (budgetReason && load.degraded) budgetReason = `${budgetReason} (${load.degraded})`;
   if (byBudget === 0) return held('budget', budgetReason!, null, p0, p0Kind);
 
   // Tiers the budget, day cap, pace line and projection allow: the strictest wins.

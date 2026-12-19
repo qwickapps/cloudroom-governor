@@ -104,8 +104,9 @@ export function sdkPort(bb: RoomPluginApi): CloudroomPort {
       const cached = Math.max(num(t?.cachedInputTokens) ?? 0, num(t?.cacheReadInputTokens) ?? 0);
       return { total, cached };
     },
-    async usageLimits() {
-      const all = (await bb.sdk.system.usageLimits()) as Record<string, unknown>;
+    async usageLimits(hostId) {
+      // Without a host: the account the server's own machine is signed in to; with one, that machine's.
+      const all = (await bb.sdk.system.usageLimits(hostId ? { hostId } : undefined)) as Record<string, unknown>;
       return Object.fromEntries(Object.entries(all ?? {}).map(([id, entry]) => [id, readingFromUsageLimits(entry)]));
     },
     async providers() {
@@ -137,6 +138,7 @@ export function toDispatchInput(ctx: MessageDispatchHookContext, metadata: Recor
     // A provider or model chosen explicitly for this message is never moved to another lane.
     pinned: ctx.executionSources?.providerId === 'explicit' || ctx.executionSources?.model === 'explicit',
     initiator: ctx.initiator ?? null,
+    hostId: ctx.host?.id ?? null,
   };
 }
 

@@ -134,5 +134,17 @@ What is different, and why:
 - A message someone picked a model for, or a person sent, is never moved.
 - Providers nothing covers get a policy by themselves, so no agent runs ungoverned.
 
+## Review of 0.3.0 (719a111)
+
+1. A spawn-time pin lasted one message. A picked provider or model now pins the thread for good.
+2. A hand switch after a move was undone. It now replaces the lane state and pins the thread.
+3. A held Hermes thread on the Qwen cap held Hermes threads on other models. The queue now only
+   lets a held thread go first where it competes, and only if it could start itself.
+4. A stale reading could stop running P2 work through the token fallback. Degraded budgets now
+   hold new work only.
+5. Same account through Hermes: declared with a model policy naming the account (shown by an
+   offline fixture). Separate accounts and machines are read and held apart.
+6. Held delivery exactly once: shown by a queue fixture in the fake host, not on a live install.
+
 What the plugin assumes about Cloudroom's behaviour is listed in
 [ARCHITECTURE.md](ARCHITECTURE.md#whats-assumed-about-cloudroom).

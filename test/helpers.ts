@@ -44,9 +44,11 @@ export class FakeCloudroom implements CloudroomPort {
     const total = this.tokens.get(threadId);
     return total === undefined ? null : { total, cached: this.cached.get(threadId) ?? 0 };
   }
-  async usageLimits(): Promise<Record<string, QuotaReading>> {
-    this.quotaReads.push('*');
-    return Object.fromEntries(this.quota);
+  /** Readings per machine (host id); a machine not listed reads like the server's own. */
+  hostQuota = new Map<string, Map<string, QuotaReading>>();
+  async usageLimits(hostId?: string | null): Promise<Record<string, QuotaReading>> {
+    this.quotaReads.push(hostId ?? '*');
+    return Object.fromEntries(hostId ? (this.hostQuota.get(hostId) ?? this.quota) : this.quota);
   }
   ready: string[] = ['claude-code', 'codex', 'opencode', 'acp-hermes-agent'];
   async providers(): Promise<string[]> {

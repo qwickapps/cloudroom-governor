@@ -24,6 +24,18 @@ Adaptive pacing from the fleet's lane router, inside the governor's queue.
 - Dashboard and `status` show the pace line, today's use, moved threads and automatic policies.
 - Replay tests: a week of fleet work with no governor, 0.2's limits, and adaptive pacing.
 
+Fixes from the review of 719a111:
+
+- A picked provider or model (a spawn-time pick included) pins the thread for its whole life.
+- A thread switched by hand after a move keeps that choice; the old home is forgotten.
+- A held thread holds up only threads that count against the same policy, and only when it
+  could start itself; order among threads that can start is unchanged, also under secondary
+  policies.
+- A missing or stale usage reading never stops running work or moves it; new work follows the
+  token budget, and the state shows on cards, the dashboard and in events.
+- Usage is read per machine; accounts are told apart by their email. Daily caps count only the
+  weekly window.
+
 ## 0.2.1 (unreleased)
 
 Fixes from the review of PR #1.

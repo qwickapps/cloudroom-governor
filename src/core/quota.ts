@@ -6,7 +6,7 @@ import type { ModelPolicy, Priority } from './types.js';
 
 /** One read of a provider account's usage windows (`bb.sdk.system.usageLimits`). */
 export type QuotaReading =
-  | { status: 'ok'; windows: { label: string; usedPercent: number; resetsAt: number | null; model?: string | null }[] }
+  | { status: 'ok'; windows: { label: string; usedPercent: number; resetsAt: number | null; model?: string | null }[]; account?: string | null }
   | { status: 'unavailable'; error: string };
 
 export interface QuotaWindowView {
@@ -265,13 +265,16 @@ export interface AccountDay {
   endsAt: number;
 }
 
-/** The account's longest window that limits the whole account (not one model). */
+/** The account's longest window of two days or more that limits the whole account (not one model). */
 function dayWindowState(db: DB, provider: string): WindowState | null {
   const rows = db.prepare(`SELECT * FROM quota_window_state WHERE provider = ? AND model IS NULL`).all(provider) as WindowState[];
   let best: WindowState | null = null;
   let bestLen = -1;
   for (const r of rows) {
+    // Only a window of two days or more (the week) has days to cap; a 5-hour window or one of
+    // unknown length has none.
     const len = windowLengthMs(r.label) ?? 0;
+    if (len < 2 * DAY) continue;
     if (len > bestLen) {
       best = r;
       bestLen = len;
@@ -425,7 +428,8 @@ export function readingFromUsageLimits(entry: unknown): QuotaReading {
       model: typeof w.model === 'string' && w.model ? w.model : null,
     });
   }
-  return windows.length ? { status: 'ok', windows } : { status: 'unavailable', error: 'usage windows could not be read' };
+  const account = typeof (e as { accountEmail?: unknown }).accountEmail === 'string' && (e as { accountEmail: string }).accountEmail ? (e as { accountEmail: string }).accountEmail : null;
+  return windows.length ? { status: 'ok', windows, account } : { status: 'unavailable', error: 'usage windows could not be read' };
 }
 
 function clamp01(x: number): number {

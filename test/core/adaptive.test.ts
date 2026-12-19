@@ -162,7 +162,7 @@ describe('lanes: held work keeps moving on an eligible alternative', () => {
     // Its retry arrives on Codex (Cloudroom takes the provider from the thread) and runs.
     expect((await core.decide(cx('w', P2))).action).toBe('proceed');
     const snap = snapshot(core);
-    expect(snap.lanes).toMatchObject([{ thread_id: 'w', home: 'claude-code (claude-x)', current: 'codex', returnTicks: 0 }]);
+    expect(snap.lanes).toMatchObject([{ thread_id: 'w', home: 'claude-code (claude-x)', current: 'codex (gpt-5)', returnTicks: 0 }]);
     expect(snap.policies.find((p) => p.policy.id === 'claude-code')!.pace).toMatchObject({ label: 'claude-code 7d', used: 40 });
   });
 

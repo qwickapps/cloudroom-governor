@@ -199,6 +199,20 @@ export const MIGRATIONS: string[] = [
     PRIMARY KEY (provider, label)
   )`,
   `ALTER TABLE model_state ADD COLUMN avg_turn_ms REAL`,
+  // A thread whose provider or model was picked (at spawn, in a message, or by switching it by
+  // hand) is never moved to another lane, for its whole life.
+  `ALTER TABLE thread_class ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0`,
+  // The machine a thread runs on, for the account its usage is read from.
+  `ALTER TABLE thread_class ADD COLUMN host_id TEXT`,
+  // Which account each provider is signed in to on each host ('' = the server's own reading).
+  `CREATE TABLE IF NOT EXISTS host_accounts (
+    provider TEXT NOT NULL,
+    host TEXT NOT NULL,
+    account TEXT NOT NULL,
+    email TEXT,
+    at INTEGER NOT NULL,
+    PRIMARY KEY (provider, host)
+  )`,
 ];
 
 /** Default policies, from the spec's Section 4, mapped to Cloudroom provider ids. Seeded once. */

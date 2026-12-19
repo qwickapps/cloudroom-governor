@@ -124,7 +124,7 @@ describe('dashboard budget and coverage', () => {
     // The tightest window's pace line: the weekly one, a day before its reset (day 7 allows 90%).
     expect(within(codex).getByTestId('pace-line').textContent).toMatch(/Pace line \(codex 5h\)|Pace line \(codex weekly\)/);
     const claude = screen.getByTestId('policy-card-claude-code');
-    expect(within(claude).getByTestId('budget-note').textContent).toMatch(/using the token budget/);
+    expect(within(claude).getByTestId('budget-note').textContent).toMatch(/new work follows the token budget and nothing running is stopped/);
     // pi had no policy: the governor added one by itself.
     expect(screen.getByTestId('policy-card-auto-pi')).toBeTruthy();
     expect(screen.getByText(/not cut short/)).toBeTruthy();
