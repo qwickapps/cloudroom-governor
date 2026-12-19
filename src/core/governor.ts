@@ -1,7 +1,7 @@
 import { admit, allows, CAPACITY_HOLDS, holdKindFor, type Admission, type ModelLoad } from './admission.js';
 import { classify, type ClassifyInput } from './classify.js';
 import { launchIntervalFactor } from './pace.js';
-import { backoffMs, classifyFailure, type FailedTurn } from './recovery.js';
+import { backoffMs, classifyFailure, countsAsOutage, type FailedTurn } from './recovery.js';
 import { globMatch, listPolicies, matchPolicies, parseLanes, upsertPolicy, type Lane } from './policies.js';
 import {
   accountDayBurn,
@@ -197,6 +197,15 @@ export class GovernorCore {
       const moved = await this.route(input, priority, checks, overCap !== null, waiter, now, settings);
       if (moved) return moved;
     }
+    // Agent work on a provider that keeps failing waits for it (or for a lane to move to) rather
+    // than failing there and spending retries; after a pause only one turn tries it at a time.
+    // A person's own message is never held for this.
+    const outage = agentWork ? this.providerBlock(input.providerId, input.threadId, now, settings) : null;
+    if (outage) {
+      const d = this.hold(waiter, outage.reason, outage.until, now);
+      this.removeWaiter(input.threadId);
+      return d;
+    }
     if (overCap && priority > 0) {
       // It waits on its own cap, not in the queue: it must not hold up threads behind it.
       const d = this.hold(waiter, overCap.reason, overCap.until, now);
@@ -212,6 +221,8 @@ export class GovernorCore {
         }
       }
       this.acquire(input.threadId, policies, priority, cls.role, now, host);
+      // On a provider back from a pause, this turn is its one try (unless another turn already is).
+      this.claimTrial(input.providerId, input.threadId, now, settings);
       await this.setBaseline(input.threadId);
       return { action: 'proceed' };
     }
@@ -454,11 +465,18 @@ export class GovernorCore {
       return k !== null && CAPACITY_HOLDS.includes(k);
     });
     const p0OnReserve = priority === 0 && checks.some((c) => Math.max(c.load.peak ?? 0, c.load.utilization) >= c.policy.hard_stop_pct);
+    const outage = this.providerBlock(current.provider, input.threadId, now, s);
     let target: Lane | null = null;
     let why = '';
-    if (capacityHold || p0OnReserve || overCap) {
+    if (capacityHold || p0OnReserve || overCap || outage) {
       target = this.bestLane(input.threadId, priority, home, current, now, s, input.hostId ?? null);
-      why = overCap ? 'its daily share of this account is used' : p0OnReserve && !capacityHold ? 'this lane is down to its P0 reserve' : 'this lane has no budget to spare';
+      why = outage
+        ? outage.why
+        : overCap
+          ? 'its daily share of this account is used'
+          : p0OnReserve && !capacityHold
+            ? 'this lane is down to its P0 reserve'
+            : 'this lane has no budget to spare';
     } else if (row && !covers(home, current) && row.return_ok_ticks >= s.return_ticks && now - row.since >= s.min_dwell_ms && this.laneCapacity(home, input.threadId, priority, now, s, input.hostId ?? null).ok) {
       target = home;
       why = 'its home lane has budget again';
@@ -485,6 +503,9 @@ export class GovernorCore {
         .run(input.threadId, home.provider, home.model, target.provider, target.model, now);
       this.event('rerouted', { thread_id: input.threadId, priority, detail: `${laneName(current)} → ${laneName(target)}: ${why}` });
     }
+    // Moving onto a provider back from a pause makes this thread its one try, so no other thread
+    // moves there before it has run.
+    this.claimTrial(target.provider, input.threadId, now, s);
     return this.hold(waiter, back ? `going back to ${laneName(home)}` : `moved to ${laneName(target)} because ${why}`, now + 1000, now);
   }
 
@@ -546,6 +567,7 @@ export class GovernorCore {
    */
   laneCapacity(lane: Lane, threadId: string, priority: Priority, now = this.clock.now(), s = this.settings(), host: string | null = null): { ok: boolean; score: number | null } {
     if (this.readyProviders && !this.readyProviders.has(lane.provider)) return { ok: false, score: null };
+    if (this.providerBlock(lane.provider, threadId, now, s)) return { ok: false, score: null };
     const policies = matchPolicies(listPolicies(this.db, { enabledOnly: true }), lane.provider, lane.model);
     const tier: Priority = priority === 0 ? 1 : priority;
     let score: number | null = null;
@@ -673,8 +695,12 @@ export class GovernorCore {
     if (lease) {
       await this.readTokens(threadId);
       this.release(lease, why);
+      // A turn that ran and ended normally: its provider works.
+      if (why === 'thread idle' && lease.status === 'running') this.providerWorks(threadId);
     }
     if (opts.gone) {
+      // A thread that is gone can't finish a provider's try; let another turn try it.
+      this.db.prepare(`UPDATE provider_health SET trial_thread = NULL, trial_until = 0 WHERE trial_thread = ?`).run(threadId);
       this.db.transaction(() => {
         this.removeWaiter(threadId);
         this.db.prepare(`DELETE FROM resume_pending WHERE thread_id = ?`).run(threadId);
@@ -745,7 +771,6 @@ export class GovernorCore {
   async turnFailed(f: FailedTurn, rateLimitWindows: RateLimitWindow[] = []): Promise<void> {
     if (f.category === 'rate-limit') this.rateLimited(f.threadId, rateLimitWindows);
     const s = this.settings();
-    if (!s.recovery_enabled) return;
     const now = this.clock.now();
     const policyId = this.threadPolicies(f.threadId)[0] ?? null;
     const v = classifyFailure(f);
@@ -758,6 +783,14 @@ export class GovernorCore {
     if (claimed.changes === 0) return; // already handled
     const done = (action: string, detail: string, dueAt: number | null = null) =>
       this.db.prepare(`UPDATE recovery_attempts SET action = ?, detail = ?, due_at = ? WHERE request_id = ?`).run(action, detail, dueAt, f.requestId);
+    if (countsAsOutage(f)) {
+      const provider = (this.db.prepare(`SELECT provider FROM thread_class WHERE thread_id = ?`).get(f.threadId) as { provider: string | null } | undefined)?.provider;
+      if (provider) this.providerFailed(provider, f.threadId, f.category ?? `HTTP ${f.httpStatus}`, now, s);
+    }
+    if (!s.recovery_enabled) {
+      done('off', `${v.why}; recovery is off`);
+      return;
+    }
     const priority = this.threadPriority(f.threadId);
     const escalate = (detail: string) => {
       done('escalated', detail);
@@ -827,6 +860,102 @@ export class GovernorCore {
     const detail = `${v.why}; retry ${nth} of ${cap}${v.compact ? ' after compacting' : ''} in ${Math.round(wait / 1000)} s`;
     done('retry', detail, dueAt);
     this.event('retry_scheduled', { policy_id: policyId, thread_id: f.threadId, priority, detail });
+  }
+
+  // ---------------------------------------------------------------- provider outages
+
+  /**
+   * A provider that keeps failing, as a circuit breaker: `outage_failures` network or provider
+   * failures in a row within `outage_window_ms` of the first mark it down for `outage_cooldown_ms`.
+   * While it is down, agent work moves to a fallback lane or waits, and no lane moves onto it.
+   * After the cooldown it is half-open: one turn at a time tries it (the trial) while other agent
+   * work keeps waiting a short, jittered while or moves, and no lane moves onto it. The trial
+   * failing marks it down again for twice as long (up to `outage_cooldown_max_ms`); a turn that
+   * ends normally clears it. With no failure for a while after the pause (`outage_window_ms`, or
+   * the last cooldown if longer) the half-open state lapses and failures count from scratch.
+   */
+  providerOutage(provider: string, now = this.clock.now()): { reason: string; until: number } | null {
+    const h = this.health(provider);
+    return h && h.down_until > now ? { reason: `${provider} is down (${h.reason ?? 'repeated failures'})`, until: h.down_until } : null;
+  }
+
+  /**
+   * Why agent work of this thread can't start on the provider now: it is down, or it is back from a
+   * pause and another turn is its one try. Null: go ahead.
+   */
+  private providerBlock(provider: string, threadId: string, now: number, s: GovernorSettings): { reason: string; until: number; why: string } | null {
+    const down = this.providerOutage(provider, now);
+    if (down) return { ...down, why: `${provider} is down` };
+    const h = this.health(provider);
+    if (!h || !this.halfOpen(h, now, s)) return null;
+    if (h.trial_thread !== null && h.trial_thread !== threadId && h.trial_until > now) {
+      const wait = Math.round(TRIAL_WAIT_MS * (0.8 + 0.4 * Math.min(1, Math.max(0, this.rand()))));
+      return { reason: `${provider} is back from an outage and another turn is trying it first`, until: now + wait, why: `${provider} is being tried after an outage` };
+    }
+    return null;
+  }
+
+  /** Back from a pause and not yet shown to work: within the lapse window, or while a trial runs. */
+  private halfOpen(h: ProviderHealthRow, now: number, s: GovernorSettings): boolean {
+    if (h.opened === 0 || h.down_until > now) return false;
+    return now - h.down_until <= this.lapseMs(h, s) || (h.trial_thread !== null && h.trial_until > now);
+  }
+
+  /** How long after a pause a failure still counts as the provider failing its try. */
+  private lapseMs(h: ProviderHealthRow, s: GovernorSettings): number {
+    return Math.max(s.outage_window_ms, this.cooldownMs(h.opened, s));
+  }
+
+  private cooldownMs(opened: number, s: GovernorSettings): number {
+    return Math.min(s.outage_cooldown_max_ms, s.outage_cooldown_ms * 2 ** Math.max(0, opened - 1));
+  }
+
+  /** The thread starts (or moves) onto a half-open provider: it is the one try, unless another turn is. */
+  private claimTrial(provider: string, threadId: string, now: number, s: GovernorSettings): void {
+    const h = this.health(provider);
+    if (!h || !this.halfOpen(h, now, s)) return;
+    if (h.trial_thread !== null && h.trial_thread !== threadId && h.trial_until > now) return;
+    // A try that never reports back (it hangs or is stopped) frees the provider for another after a cooldown.
+    this.db.prepare(`UPDATE provider_health SET trial_thread = ?, trial_until = ? WHERE provider = ?`).run(threadId, now + s.outage_cooldown_ms, provider);
+  }
+
+  private health(provider: string): ProviderHealthRow | undefined {
+    return this.db.prepare(`SELECT * FROM provider_health WHERE provider = ?`).get(provider) as ProviderHealthRow | undefined;
+  }
+
+  private providerFailed(provider: string, threadId: string, why: string, now: number, s: GovernorSettings): void {
+    const h = this.health(provider) ?? { provider, failures: 0, first_failure_at: 0, down_until: 0, opened: 0, reason: null, trial_thread: null, trial_until: 0 };
+    if (h.down_until > now) return; // already down; turns that were running when it went down
+    // Back from a pause, one failure sends it back down: the trial's own, or any soon after the pause.
+    // Long after the pause the earlier outage no longer counts and failures are counted from scratch.
+    const trial = h.opened > 0 && ((h.trial_thread === threadId && h.trial_until > now) || now - h.down_until <= this.lapseMs(h, s));
+    const failures = h.failures > 0 && now - h.first_failure_at <= s.outage_window_ms ? h.failures + 1 : 1;
+    const first = failures === 1 ? now : h.first_failure_at;
+    const put = this.db.prepare(
+      `INSERT INTO provider_health (provider, failures, first_failure_at, down_until, opened, reason, trial_thread, trial_until) VALUES (?, ?, ?, ?, ?, ?, NULL, 0)
+       ON CONFLICT(provider) DO UPDATE SET failures = excluded.failures, first_failure_at = excluded.first_failure_at,
+         down_until = excluded.down_until, opened = excluded.opened, reason = excluded.reason,
+         trial_thread = excluded.trial_thread, trial_until = excluded.trial_until`,
+    );
+    if (failures < s.outage_failures && !trial) {
+      put.run(provider, failures, first, 0, 0, why);
+      return;
+    }
+    const opened = trial ? h.opened + 1 : 1;
+    const cooldown = this.cooldownMs(opened, s);
+    put.run(provider, 0, 0, now + cooldown, opened, why);
+    const count = trial ? 'failed again after a pause' : `${failures} failures in a row`;
+    this.event('provider_down', { detail: `${provider}: ${count} (${why}); its agent work moves or waits for ${duration(cooldown)}` });
+  }
+
+  /** A turn on the thread's provider ended normally: the provider works. */
+  private providerWorks(threadId: string): void {
+    const provider = (this.db.prepare(`SELECT provider FROM thread_class WHERE thread_id = ?`).get(threadId) as { provider: string | null } | undefined)?.provider;
+    if (!provider) return;
+    const h = this.health(provider);
+    if (!h) return;
+    this.db.prepare(`DELETE FROM provider_health WHERE provider = ?`).run(provider);
+    if (h.opened > 0) this.event('provider_up', { detail: `${provider} works again` });
   }
 
   /** Policies a thread counts against: its current lease's, else the one it was last classified under. */
@@ -1389,6 +1518,26 @@ export class GovernorCore {
       )
       .run(cutoff);
   }
+}
+
+interface ProviderHealthRow {
+  provider: string;
+  failures: number;
+  first_failure_at: number;
+  down_until: number;
+  opened: number;
+  reason: string | null;
+  /** The thread whose turn is trying the provider after a pause, until trial_until. */
+  trial_thread: string | null;
+  trial_until: number;
+}
+
+/** While another turn tries a provider back from a pause, agent work asks again after about this long (±20%). */
+const TRIAL_WAIT_MS = 30_000;
+
+/** A pause in plain words: seconds under a minute, else minutes. */
+function duration(ms: number): string {
+  return ms < 60_000 ? `${Math.round(ms / 1000)} s` : `${Math.round(ms / 60_000)} min`;
 }
 
 interface LaneRow {
