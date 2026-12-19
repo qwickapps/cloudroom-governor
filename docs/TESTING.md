@@ -43,6 +43,20 @@ port (`test/helpers.ts`):
   holding or charging another (directly or through Hermes), and machines on different or the
   same account.
 
+- `concurrency.test.ts`: starts arriving together never both pass a cap (a cap of 1, a
+  secondary cap of 1, and ten starts on a cap of 3).
+
+- `pools.test.ts` (0.4.0): one pool per upstream account: a direct start takes forecast budget
+  from a Hermes lane on the same account and not from another account; two starts at once on
+  two lanes of one account never both pass, nor do ten; a turn that ends releases its
+  reservation; a restart (a new core on the same database) keeps the pool as full; a stray
+  reservation is cleared; a running turn's reservation shrinks to a quarter of a turn. Unverified
+  ACP lanes run where picked and are never a fallback, while a lane on a local model is; the pool
+  registry lists each account with its lanes and keeps another sign-in apart; `explain` on a held
+  thread; `simulate` reports what a change would start, hold or stop and leaves the policies,
+  settings and event log as they were; an invalid change is refused; and the upgrade from 0.3
+  marks only the seeded local Qwen policy local.
+
 ## Replay (`test/replay`)
 
 `sim.ts` plays a week of fleet work through the real `GovernorCore` in 5-minute steps. Its
@@ -64,6 +78,9 @@ the same Claude account, and checks:
 - More work gets done: 36% more than 0.2, twice the leads' work of no governor, and with a local
   lane more than twice the total work of no governor.
 - With outside use on the account, the governor gives up some Claude work and still stays clear.
+
+The local lane names its model (`acp-hermes-lead:qwen4-think`): a Hermes lane with no model
+could run anything, so its account is unknown and it is never a fallback.
 
 The test prints the comparison table (`npx vitest run test/replay --silent=false`).
 

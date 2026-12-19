@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.4.0 (unreleased)
+
+Pools and reservations: one budget per upstream account, whatever lane its work comes through.
+
+- Every lane on an account draws on one pool: a start through Claude Code and one through a
+  Hermes lane that declares the Claude account (`quota_provider`) see each other's forecast.
+- Reservations: admitting a start reserves its slots and its forecast turn on every account pool
+  it draws on, in the same step. The reservation shrinks as the turn runs (never below a quarter
+  of a turn), is released when the turn ends, fails or is stopped, is kept across restarts, and a
+  stray one is cleared on the next check. This replaces the per-lane "running / 2 + 1" forecast.
+- `upstream`: `local` marks a policy for a model on a machine of yours (the seeded `local-qwen`
+  is marked on upgrade). An ACP lane with neither an account nor `local` is unverified: it runs
+  where it was picked, is never a fallback target, and shows "account unknown" on the dashboard.
+  The seeded `hermes` policy is unverified until you set its account or mark it local.
+- Read-only views: `pools` (each account and the lanes on it), `explain <thread>` (why it runs or
+  waits, what it counts against, where it could move) and `simulate --change <json>` (what a
+  settings or policy change would start, hold or stop, applied in a transaction that is always
+  rolled back). Each is a CLI command and an rpc for the pages to come.
+- Held messages store when they are asked again, for `explain`.
+
 ## 0.3.0 (unreleased)
 
 Adaptive pacing from the fleet's lane router, inside the governor's queue.

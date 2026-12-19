@@ -213,6 +213,22 @@ export const MIGRATIONS: string[] = [
     at INTEGER NOT NULL,
     PRIMARY KEY (provider, host)
   )`,
+  // Where a policy's work is spent when no account reports it: 'local' (a machine of yours, no
+  // quota). Null: the policy's account (quota_provider), else its own token budget; an ACP lane
+  // with neither is unverified (its upstream account is unknown).
+  `ALTER TABLE policies ADD COLUMN upstream TEXT`,
+  `UPDATE policies SET upstream = 'local' WHERE id = 'local-qwen' AND quota_provider IS NULL AND upstream IS NULL`,
+  // Forecast reservations: one per running thread and account pool, taken in the same step as its
+  // slots and kept until its turn ends, so a restart and every lane on the account see it.
+  `CREATE TABLE IF NOT EXISTS reservations (
+    thread_id TEXT NOT NULL,
+    pool TEXT NOT NULL,
+    made_at INTEGER NOT NULL,
+    turn_ms REAL NOT NULL,
+    PRIMARY KEY (thread_id, pool)
+  )`,
+  // When a held message is expected to be sent again (null: when capacity frees).
+  `ALTER TABLE waiters ADD COLUMN send_at INTEGER`,
 ];
 
 /** Default policies, from the spec's Section 4, mapped to Cloudroom provider ids. Seeded once. */
@@ -229,6 +245,7 @@ export const SEED_POLICIES = [
     reserved_budget_pct: 0.25,
     min_launch_interval_ms: 2000,
     quota_provider: null,
+    upstream: 'local',
     fallbacks: '',
   },
   {
@@ -243,6 +260,7 @@ export const SEED_POLICIES = [
     reserved_budget_pct: 0.2,
     min_launch_interval_ms: 5000,
     quota_provider: 'claude-code',
+    upstream: null,
     fallbacks: 'codex',
   },
   {
@@ -257,6 +275,7 @@ export const SEED_POLICIES = [
     reserved_budget_pct: 0.2,
     min_launch_interval_ms: 4000,
     quota_provider: 'codex',
+    upstream: null,
     fallbacks: 'claude-code',
   },
   {
@@ -271,6 +290,7 @@ export const SEED_POLICIES = [
     reserved_budget_pct: 0.15,
     min_launch_interval_ms: 1500,
     quota_provider: null,
+    upstream: null,
     fallbacks: '',
   },
 ] as const;
@@ -294,9 +314,9 @@ export function seedPolicies(db: DB, now: number): void {
   const insert = db.prepare(`
     INSERT OR IGNORE INTO policies
       (id, display_name, provider, model_pattern, max_concurrent, reserved_slots, window_seconds,
-       window_token_budget, reserved_budget_pct, min_launch_interval_ms, quota_provider, fallbacks, updated_at)
+       window_token_budget, reserved_budget_pct, min_launch_interval_ms, quota_provider, upstream, fallbacks, updated_at)
     VALUES (@id, @display_name, @provider, @model_pattern, @max_concurrent, @reserved_slots, @window_seconds,
-            @window_token_budget, @reserved_budget_pct, @min_launch_interval_ms, @quota_provider, @fallbacks, @now)
+            @window_token_budget, @reserved_budget_pct, @min_launch_interval_ms, @quota_provider, @upstream, @fallbacks, @now)
   `);
   db.transaction(() => {
     for (const p of SEED_POLICIES) insert.run({ ...p, now });

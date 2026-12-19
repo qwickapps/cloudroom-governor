@@ -112,6 +112,7 @@ export function policy(over: Partial<ModelPolicy> = {}): ModelPolicy {
     p3_pause_pct: 0.55,
     hard_stop_pct: 0.98,
     quota_provider: null,
+    upstream: null,
     fallbacks: '',
     enabled: 1,
     updated_at: T0,

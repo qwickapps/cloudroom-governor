@@ -42,6 +42,12 @@ export interface ModelPolicy {
    */
   quota_provider: string | null;
   /**
+   * Where the policy's work is spent when it has no account: 'local' (a machine of yours, no
+   * quota; a fine fallback). Null: its own token budget, and for an ACP lane an unverified
+   * upstream, which runs only when picked and is never a fallback.
+   */
+  upstream: 'local' | null;
+  /**
    * Alternative lanes, in order, for P2/P3/P0 work this policy can't admit: comma-separated
    * `provider` or `provider:model` (e.g. `codex, acp-hermes-lead:custom:qwen4-think:default_model`).
    * Empty: no alternatives; the work waits.
@@ -90,6 +96,7 @@ export interface WaiterRow {
   first_seen_at: number;
   last_asked_at: number;
   reason: string;
+  send_at: number | null;
 }
 
 export type EventKind =

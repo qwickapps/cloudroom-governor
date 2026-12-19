@@ -5,7 +5,9 @@
 import { beforeAll, describe, expect, it } from 'vitest';
 import { fleetWeek, replay, type Result } from './sim.js';
 
-const LANES = { 'claude-code': 'codex, acp-hermes-lead', codex: 'claude-code, acp-hermes-lead' };
+// The local lane names its model: a Hermes lane with no model could run anything, so its account
+// is unknown and it is never a fallback.
+const LANES = { 'claude-code': 'codex, acp-hermes-lead:qwen4-think', codex: 'claude-code, acp-hermes-lead:qwen4-think' };
 const results: Record<string, Result> = {};
 const row = (name: string, r: Result) =>
   `${name.padEnd(22)} done ${String(r.completedSteps).padStart(5)}  lost ${String(r.lostSteps).padStart(4)}  refused ${String(r.refusals).padStart(5)}  ` +

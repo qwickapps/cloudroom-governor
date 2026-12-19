@@ -43,7 +43,8 @@
 | `src/core/admission.ts` | The admission rule (pure): holds and their kinds. |
 | `src/core/pace.ts` | The stepped pace line and the start-rate factor (from route_lead). |
 | `src/core/classify.ts` | Picks a thread's tier. |
-| `src/core/governor.ts` | `GovernorCore`: decide, preempt, release, resume, rate-limit holds, tick. Talks to Cloudroom only through `CloudroomPort`. |
+| `src/core/governor.ts` | `GovernorCore`: decide, preempt, release, resume, rate-limit holds, tick, pools and reservations. Talks to Cloudroom only through `CloudroomPort`. |
+| `src/core/insight.ts` | Read-only views: the pool registry, `explain` and `simulate`. |
 | `src/core/policies.ts`, `settings.ts` | Validation and storage. |
 | `src/core/quota.ts` | Account usage windows: reading checks, storage, staleness, projection, pace line per window, daily burn. |
 | `src/core/stats.ts` | The dashboard snapshot, including providers no policy covers. |
@@ -91,14 +92,47 @@ From the fleet's `route_lead.py`. Each account window with a known length (from 
 7d, weekly…) has a stepped line: steps are days for windows of two days or more, hours
 otherwise; step N allows N/steps x (100 - `pace_reserve_pct`). Slack is the allowance less what
 is used, less a forecast of what work already running will still use: the window's learned use
-per running thread per minute x the policy's learned turn length x (running threads / 2 + 1 for
-the start being decided). The learned rate comes from the rise between two readings over the
+per running thread per minute x (what the account's reservations still hold + the policy's
+learned turn length for the start being decided). See Pools and reservations. The learned rate comes from the rise between two readings over the
 threads that ran meanwhile; the turn length from the leases the governor has released
 (`turn_estimate_ms` until it has seen some). The tightest window decides. When P2/P3 have less
 than `min_slack_pct`, they wait until the step whose allowance is above the current use opens
 (`sendAt`). The start interval is stretched linearly from 1x at 3x the min slack to 4x at the
 min slack. With the pace line on, the fixed thresholds (55/70/80%) no longer apply to windows
 that have a line: on day 6 of a week the line allows 77%, and a fixed 70% would starve it.
+
+## Pools and reservations
+
+A pool is what a lane's work is spent from. Each enabled policy has one kind, per machine:
+
+- **account**: its account is read (its `quota_provider`, or its own provider when that reports
+  usage). Its pool is the account: `claude-code`, `claude-code:<email>` for another sign-in on a
+  machine, `claude-code@<host>` for a machine not read yet. Every lane on that account, native or
+  ACP, shares it.
+- **local**: `upstream` is `local`: a machine of yours with no quota, limited by its slots.
+- **tokens**: its own token budget.
+- **unverified**: an ACP lane (`acp-*`) with no account and not local. Cloudroom doesn't tell a
+  plugin which account an ACP runtime spends, so its use may come out of an account that is
+  already short. It runs where it was picked and is never a fallback target. A lane is
+  unverified only when every policy that covers it is (a Hermes lane on a Qwen model is covered
+  by `local-qwen`, so it is local).
+
+When a start is admitted, its slots (leases on every matching policy) and a reservation on every
+account pool it draws on are written in one step, inside the serialized decision. A reservation
+is a turn: what is left of it is the turn length less the time it has run, never less than a
+quarter of a turn. The forecast for a window is its learned per-thread rate x (what every
+reservation on the pool still holds + one turn for the start being decided), so a start through
+any lane sees the others. Starts since the last reading also add `inflight_reserve` each to the
+utilization, pool-wide. Reservations are released with the lease, stored in SQLite (a restart
+keeps them), and any left without a lease are cleared on the next tick.
+
+## Explain and simulate
+
+`explain(thread)` reads what is stored (tier, lane, pin, held reason and `send_at`) and runs the
+admission rule for each policy the thread counts against, without writing. `simulate(change)`
+applies a settings or policy change inside a SQLite transaction, takes the same snapshot as
+before (each pool's pace slack, whether each held thread would start, which running P2/P3 a hard
+stop would stop), and always rolls back. Both work with no AI involved.
 
 ## Daily caps
 
@@ -115,6 +149,7 @@ A policy's `fallbacks` lists other lanes (`provider` or `provider:model`). A lan
 when every policy that would govern it admits the thread's tier on budget alone (slots and the
 launch interval ignored), the provider is ready, and the thread is under its daily share of
 that account. P0 is judged as P1, so it only moves to a lane with budget beyond its reserve.
+An unverified lane is never a target (its home lane is always allowed back).
 The router moves a thread when its lane holds it for lack of budget, when it is past its daily
 share, or when it is P0 on a lane down to its reserve. It picks the eligible lane with the most
 slack per day to the reset of its tightest window, then lanes with no account limit, in the
@@ -230,7 +265,9 @@ per thread), `usage_ledger` (token deltas per policy), `quota_samples` and `quot
 usage readings), `quota_window_state` (per window: accepted reading, projection, latches),
 `budget_levels`, `window_rates` (learned use per running thread), `quota_day_burn` and
 `thread_day_burn` (daily caps), `thread_lanes` (threads moved off their home lane),
-`auto_policy_seen`, `governor_events`, `governor_settings`. Events and the ledger are pruned after
+`auto_policy_seen`, `reservations` (forecast turns per running thread and account pool),
+`host_accounts` (which account each provider is signed in to per machine), `governor_events`,
+`governor_settings`. Events and the ledger are pruned after
 `retention_days`.
 
 ## What's assumed about Cloudroom
