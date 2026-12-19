@@ -2,6 +2,16 @@
 
 ## 0.6.4 (unreleased)
 
+- **Moving a thread to another harness works:** Optimus used Cloudroom's idle-session shortcut for
+  every move, and that shortcut only changes the model within a harness, so a move such as Claude
+  Code → Codex failed with HTTP 409 "The thread changed". A move to another harness now goes the
+  way Cloudroom's own picker and its Director plugin do it: the thread moves in place, and the new
+  harness starts a session that reads the earlier conversation. Same-harness moves keep the
+  shortcut, which changes the model on the live session.
+- **Live Threads view:** each thread shows what it is doing right now in plain words ("Running
+  tests · 2 min", "Editing server.ts"), the step of its plan it is on, and an Open button that
+  goes to the thread in Cloudroom. A thread's page adds its latest reply and an Open thread button.
+
 - **One way into Ask:** the overview's own "Ask Optimus anything" box is gone; the Ask Optimus
   button at the bottom right (and Cmd/Ctrl+K) opens the panel on every page, with its suggested
   questions. "Ask about this thread" and "Change this proposal" still open it with the question.

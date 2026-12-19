@@ -41,7 +41,7 @@ async function harness() {
     pluginId: 'usage-governor',
     sdk: {
       threads: {
-        get: ({ threadId }: { threadId: string }) => makeThreadResponse({ id: threadId, status: threads.get(threadId)?.status ?? 'idle' }),
+        get: ({ threadId }: { threadId: string }) => makeThreadResponse({ id: threadId, status: threads.get(threadId)?.status ?? 'idle', providerId: threads.get(threadId)?.provider ?? 'claude-code' } as never),
         stop: ({ threadId }: { threadId: string }) => {
           threads.get(threadId)!.status = 'idle';
           return { ok: true };
@@ -53,6 +53,10 @@ async function harness() {
           updates.push(args);
           const t = threads.get(args.threadId)!;
           if (args.idleSessionOnly && t.status !== 'idle') throw new Error('409 thread is busy');
+          // As Cloudroom does: the idle-session shortcut only changes the model within the thread's harness.
+          if (args.idleSessionOnly && args.providerId && args.providerId !== t.provider) throw new Error('HTTP 409: The thread changed. Choose a model from its current harness.');
+          // A harness switch moves the thread in place, once it has stopped.
+          if (!args.idleSessionOnly && args.providerId !== t.provider && t.status !== 'idle') throw new Error('HTTP 409: Wait until the agent finishes, then switch.');
           // As Cloudroom does: an idle-session pick needs the harness and the model together.
           if (args.idleSessionOnly && (!args.providerId || !args.model)) throw new Error('HTTP 400: An idle-session model pick needs a harness and model and cannot resend.');
           if (args.providerId) t.provider = args.providerId;
@@ -152,8 +156,9 @@ describe('held delivery (fixture of Cloudroom\'s queue, not a live install)', ()
     const first = await h.send('m1', 'w');
     expect(first).toMatchObject({ action: 'wait', reason: expect.stringContaining('moved to codex') });
     expect(h.threads.get('w')).toMatchObject({ provider: 'codex', model: 'gpt-5' });
-    // Cloudroom's idle-session pick: the harness and the model together, and no resend.
-    expect(h.updates[0]).toMatchObject({ threadId: 'w', providerId: 'codex', model: 'gpt-5', idleSessionOnly: true, resend: false });
+    // Another harness: moved in place as Cloudroom's picker does, without the idle-session shortcut,
+    // which refuses a harness change with 409 "The thread changed" (Raaj, Dec 19).
+    expect(h.updates[0]).toEqual({ threadId: 'w', providerId: 'codex', model: 'gpt-5' });
     await h.run(1000);
     await h.run(60_000); // later rechecks find nothing left to deliver
     expect(h.delivered).toEqual([{ messageId: 'm1', threadId: 'w', provider: 'codex', model: 'gpt-5' }]);

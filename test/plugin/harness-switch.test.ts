@@ -1,0 +1,39 @@
+// Raaj, Dec 19: moving a thread to Codex failed with "HTTP 409: The thread changed. Choose a model
+// from its current harness." Cloudroom's idle-session shortcut only changes the model within a
+// harness; another harness moves the thread in place (Cloudroom's ADR 0211), as its own picker and
+// its Director plugin do.
+import { createFakePluginHost, makeThreadResponse } from '@cloudroom-dev/plugin-sdk/testing';
+import { describe, expect, it } from 'vitest';
+import { sdkPort } from '../../server.js';
+
+function load(currentProvider: string) {
+  const updates: Record<string, unknown>[] = [];
+  const host = createFakePluginHost({
+    pluginId: 'usage-governor',
+    sdk: {
+      threads: {
+        get: ({ threadId }: { threadId: string }) => makeThreadResponse({ id: threadId, status: 'idle', providerId: currentProvider } as never),
+        update: (args: Record<string, unknown>) => {
+          updates.push(args);
+          if (args.idleSessionOnly && args.providerId !== currentProvider) throw new Error('HTTP 409: The thread changed. Choose a model from its current harness.');
+          return { ok: true };
+        },
+      } as never,
+    },
+  });
+  return { port: sdkPort(host.bb), updates };
+}
+
+describe('moving a thread', () => {
+  it('changes the model in the live session when the harness stays the same', async () => {
+    const { port, updates } = load('claude-code');
+    await port.updateThread('t', 'claude-code', 'claude-sonnet-5-5', 'medium');
+    expect(updates).toEqual([{ threadId: 't', providerId: 'claude-code', model: 'claude-sonnet-5-5', reasoningLevel: 'medium', idleSessionOnly: true, resend: false }]);
+  });
+
+  it('moves the thread in place to another harness, without the shortcut that refuses it', async () => {
+    const { port, updates } = load('claude-code');
+    await port.updateThread('t', 'codex', 'gpt-6-astra', null);
+    expect(updates).toEqual([{ threadId: 't', providerId: 'codex', model: 'gpt-6-astra' }]);
+  });
+});

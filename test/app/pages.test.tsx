@@ -17,7 +17,7 @@ afterEach(() => {
 });
 
 /** A real plugin backend in the SDK's fake host; the pages talk to it through rpc. */
-async function backend(opts: { complete?: Complete | null; harnesses?: boolean } = {}) {
+async function backend(opts: { complete?: Complete | null; harnesses?: boolean; events?: Record<string, unknown[]> } = {}) {
   const clock = new FakeClock(Date.now());
   const host = createFakePluginHost({
     pluginId: 'usage-governor',
@@ -27,7 +27,7 @@ async function backend(opts: { complete?: Complete | null; harnesses?: boolean }
         stop: () => ({ ok: true }),
         send: () => ({ ok: true }),
         getPluginMetadata: () => ({}),
-        events: { list: () => [] },
+        events: { list: (({ threadId, types }: { threadId: string; types?: readonly string[] }) => (types?.includes('item/started') && types.includes('item/completed') ? (opts.events?.[threadId] ?? []) : [])) as never },
       },
       providers: {
         models: ({ providerId }: { providerId: string }) =>
@@ -223,9 +223,38 @@ describe('threads', () => {
     expect(screen.getByText('What it was asked')).toBeTruthy();
     expect(screen.getByText(long)).toBeTruthy();
     // The list: the short title and one plain line, no policy or priority jargon.
-    const row = screen.getByRole('button', { name: /Can you look at the failing CI/ });
+    const row = screen.getByRole('button', { name: /^Can you look at the failing CI/ });
     expect(row.textContent).toMatch(/Working on .+ for (a moment|\d+ min)/);
     expect(row.textContent).not.toMatch(/priority/);
+  });
+});
+
+describe('live threads (Raaj, Dec 19: "a live view of the thread\'s activity, with the option to go to the thread")', () => {
+  it("shows what each thread is doing now, its plan step and last words, and opens the thread", async () => {
+    const t = Date.now();
+    const item = (type: string, seq: number, data: Record<string, unknown>) => ({ type, seq, createdAt: t - 90_000 + seq, data: { item: data } });
+    const events = {
+      w: [
+        item('item/completed', 1, { type: 'agentMessage', id: 'm1', text: "I've found the flaky test.\nNext I'll fix the parser." }),
+        item('item/started', 2, { type: 'planSteps', id: 'p', steps: [{ step: 'Find the flaky test', status: 'completed' }, { step: 'Fix the parser', status: 'active' }, { step: 'Open a PR', status: 'pending' }] }),
+        item('item/started', 3, { type: 'commandExecution', id: 'c1', command: 'npx vitest run test/parser.test.ts', cwd: '/repo' }),
+      ],
+    };
+    const b = await backend({ events });
+    await b.dispatch('w', { title: 'Fix the flaky delivery test' });
+    const view = await open('threads/w', b);
+    await screen.findByTestId('optimus-threads');
+    const list = screen.getByRole('list', { name: 'Threads, live' });
+    await within(list).findByText(/^Running tests · (a moment|\d+ min)$/);
+    expect(within(list).getByText('Step 2 of 3: Fix the parser')).toBeTruthy();
+    // The thread's page: the same, its last words, and a way into the thread itself.
+    await screen.findByText("“I've found the flaky test.”");
+    fireEvent.click(screen.getByRole('button', { name: 'Open thread' }));
+    fireEvent.click(within(list).getByRole('button', { name: 'Open Fix the flaky delivery test' }));
+    expect(view.inspection.navigateCalls.filter((c) => c.method === 'toThread')).toEqual([
+      { method: 'toThread', threadId: 'w' },
+      { method: 'toThread', threadId: 'w' },
+    ]);
   });
 });
 
@@ -487,6 +516,7 @@ describe('accessibility (axe, WCAG 2.1 AA)', () => {
   const PAGES: [string, string, ((b: Awaited<ReturnType<typeof backend>>) => Promise<void>)?][] = [
     ['overview', ''],
     ['threads', 'threads/d'],
+    ['thread-live', 'threads/a'],
     ['presets', 'presets'],
     [
       'model-picker',
@@ -520,7 +550,15 @@ describe('accessibility (axe, WCAG 2.1 AA)', () => {
       it(`${name} (${theme}) has no WCAG A or AA violations`, async () => {
         const axe = (await import('axe-core')).default;
         if (theme === 'dark') document.documentElement.classList.add('dark');
-        const b = await backend({ harnesses: true });
+        const now = Date.now();
+        const events = {
+          a: [
+            { type: 'item/completed', seq: 1, createdAt: now - 5000, data: { item: { type: 'agentMessage', id: 'm', text: 'Found it.' } } },
+            { type: 'item/started', seq: 2, createdAt: now - 4000, data: { item: { type: 'planSteps', id: 'p', steps: [{ step: 'Read', status: 'completed' }, { step: 'Fix', status: 'active' }] } } },
+            { type: 'item/started', seq: 3, createdAt: now - 3000, data: { item: { type: 'commandExecution', id: 'c', command: 'npm test', cwd: '/r' } } },
+          ],
+        };
+        const b = await backend({ harnesses: true, events });
         for (const id of ['a', 'b', 'c', 'd']) await b.dispatch(id, { parent: 'lead' });
         await readQuota(b.host);
         await open(path, b);

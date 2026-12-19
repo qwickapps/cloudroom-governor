@@ -12,6 +12,7 @@ import {
 import { z } from 'zod';
 import { GovernorCore, msg, systemClock, type Clock, type CloudroomPort, type DispatchInput } from './src/core/governor.js';
 import { ask, type AskTurn, type Complete } from './src/core/ask.js';
+import { liveFrom, type ItemEvent } from './src/core/activity.js';
 import { applyNew, applyProposed, ChangeError, describe, discard, forecast, listChanges, propose, undo, validateOps, type ChangeOp, type ChangeStatus, type NewChange } from './src/core/changes.js';
 import { explain, pools, simulate, type Change } from './src/core/insight.js';
 import { PRIORITY_NAMES } from './src/core/labels.js';
@@ -109,6 +110,8 @@ export const rpcContract = defineRpcContract({
   // Read-only: the account pools, why a thread waits, and what a change would do (nothing applies).
   pools: { input: z.null(), output: z.any() },
   'threads.explain': { input: z.object({ threadId: z.string().min(1) }).strict(), output: z.any() },
+  /** What each thread is doing now, in plain words, from its newest items. */
+  'threads.live': { input: z.object({ threadIds: z.array(z.string().min(1)).max(40) }).strict(), output: z.any() },
   // The change log: apply now, or preview, propose, apply a proposal, discard, undo.
   'changes.list': {
     input: z.object({ status: z.array(z.enum(['proposed', 'applied', 'undone', 'discarded'])).optional(), before: z.number().int().optional(), limit: z.number().int().optional() }).strict(),
@@ -237,9 +240,21 @@ export function sdkPort(bb: RoomPluginApi, clock: Clock = systemClock): Cloudroo
       return (r.providers ?? []).map((p) => p.providerId);
     },
     async updateThread(threadId, providerId, model, effort) {
-      // An idle-session pick must name the harness and the model together, and must not resend.
       if (!model) throw new Error(`no model to pick on ${providerId}`);
-      await bb.sdk.threads.update({ threadId, providerId, model, ...(effort ? { reasoningLevel: effort } : {}), idleSessionOnly: true, resend: false } as Parameters<typeof bb.sdk.threads.update>[0]);
+      const current = (await bb.sdk.threads.get({ threadId })) as { providerId?: string | null };
+      const sameHarness = !current?.providerId || current.providerId === providerId;
+      // Same harness: Cloudroom's idle-session shortcut changes the model on the live session, so
+      // nothing is carried over. Another harness: Cloudroom moves the thread in place (its ADR 0211),
+      // a new session of that harness that reads the earlier conversation; the shortcut refuses that
+      // with 409 "The thread changed. Choose a model from its current harness." Cloudroom's own
+      // picker and its Director plugin switch harnesses this way too.
+      await bb.sdk.threads.update({
+        threadId,
+        providerId,
+        model,
+        ...(effort ? { reasoningLevel: effort } : {}),
+        ...(sameHarness ? { idleSessionOnly: true, resend: false } : {}),
+      } as Parameters<typeof bb.sdk.threads.update>[0]);
     },
     async models(providerId) {
       const r = (await bb.sdk.providers.models({ providerId })) as {
@@ -748,6 +763,19 @@ export function createPlugin(options: PluginOptions = {}) {
         }
       },
       'threads.explain': ({ threadId }) => explain(core, threadId),
+      'threads.live': async ({ threadIds }) => {
+        const live = await Promise.all(
+          threadIds.map(async (threadId) => {
+            try {
+              const rows = await bb.sdk.threads.events.list({ threadId, types: ['item/started', 'item/completed'], order: 'desc', limit: '40' });
+              return [threadId, liveFrom(rows as ItemEvent[])] as const;
+            } catch {
+              return [threadId, null] as const;
+            }
+          }),
+        );
+        return { live: Object.fromEntries(live) };
+      },
       'changes.list': (q) => listChanges(core, { status: q.status as ChangeStatus[] | undefined, before: q.before, limit: q.limit }),
       'changes.preview': ({ ops }) => {
         try {
