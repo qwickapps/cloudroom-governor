@@ -126,6 +126,17 @@ export class GovernorCore {
    */
   async decide(input: DispatchInput): Promise<Decision> {
     if (input.attempt === 'join-turn') return { action: 'proceed' };
+    // One decision at a time: the check of every matching policy and the taking of its slots are
+    // one step, so starts arriving together (with awaits in between, such as a lane switch) can
+    // never both pass a cap.
+    const run = this.decisions.then(() => this.decideNow(input));
+    this.decisions = run.catch(() => undefined);
+    return run;
+  }
+
+  private decisions: Promise<unknown> = Promise.resolve();
+
+  private async decideNow(input: DispatchInput): Promise<Decision> {
     const now = this.clock.now();
     const settings = this.settings();
     const policies = matchPolicies(listPolicies(this.db, { enabledOnly: true }), input.providerId, input.model);

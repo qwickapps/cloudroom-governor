@@ -142,6 +142,10 @@ policy covers for every model get `auto-<provider>`: `auto_max_concurrent` slots
 P0, a 20M-token 5-hour budget until the provider reports account usage. Each provider gets one
 once: a policy you delete is not added again. Turn `auto_policies` off to stop this.
 
+Decisions run one at a time: checking every matching policy and taking its slots is one step,
+even when a decision waits on Cloudroom in between (a lane switch, a stop for preemption), so
+starts arriving together can never both pass a cap.
+
 A held message is not lost: Cloudroom keeps it queued and asks again on `recheck` or at `sendAt`.
 
 ## Budget
