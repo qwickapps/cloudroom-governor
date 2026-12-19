@@ -138,7 +138,22 @@ describe('turnFailed', () => {
     for (let i = 0; i < 5; i++) await core.turnFailed(fail({ requestId: `req-${i}` }));
     expect(cloud.retries).toHaveLength(3);
     expect(events(core, 'recovery_escalated')).toHaveLength(2);
-    expect(events(core, 'recovery_escalated')[0]!.detail).toMatch(/3 retries on local-qwen in the last hour \(limit 3\)/);
+    expect(events(core, 'recovery_escalated')[0]!.detail).toMatch(/3 retries and restarts on local-qwen in the last hour \(limit 3\)/);
+  });
+
+  it('counts stall restarts towards the storm limit too (they share it)', async () => {
+    const { core, cloud, clock, db } = await failedAgent();
+    updateSettings(db, { recovery_storm_limit: 3 });
+    const restart = db.prepare(
+      `INSERT INTO recovery_attempts (request_id, thread_id, policy_id, attempt, failure, action, due_at, at, detail)
+       VALUES (?, ?, 'local-qwen', 1, 'stall', 'restart', ?, ?, 'no progress for 10 min')`,
+    );
+    restart.run('stall:x:1', 'x', clock.t, clock.t - 1000);
+    restart.run('stall:y:1', 'y', clock.t, clock.t - 1000);
+    await core.turnFailed(fail({ requestId: 'a' }));
+    await core.turnFailed(fail({ requestId: 'b' }));
+    expect(cloud.retries.map((r) => r.turnRequestId)).toEqual(['a']);
+    expect(events(core, 'recovery_escalated')[0]!.detail).toMatch(/^not retried: 3 retries and restarts on local-qwen in the last hour \(limit 3\)/);
   });
 
   it('the storm limit counts the last hour only', async () => {

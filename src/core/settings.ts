@@ -108,7 +108,7 @@ export interface GovernorSettings {
   recovery_backoff_ms: number;
   /** Longest wait between retries. */
   recovery_backoff_max_ms: number;
-  /** Most retries per policy in an hour; past it, failures go to a person (stops retry storms). */
+  /** Most retries and stall restarts per policy in an hour; past it, failures and stalls go to a person (stops retry storms). */
   recovery_storm_limit: number;
   /** Also retry P1 threads (a person's own); off, the person sees the failure and decides. */
   recovery_retry_interactive: boolean;

@@ -264,7 +264,7 @@ input the provider already took rather than re-sending it.
 
 Guards: each failed request is handled once (`recovery_attempts`, keyed by request id); a turn gets
 at most `recovery_max_attempts` retries (Cloudroom's `attemptNumber` counts the whole chain);
-a policy past `recovery_storm_limit` retries in an hour sends further failures to a person; a
+a policy past `recovery_storm_limit` retries and stall restarts in an hour sends further failures to a person; a
 thread that is gone or already running again is left alone; P1 threads (a person's own) are only
 retried with `recovery_retry_interactive`. Everything not retried gets a `recovery_escalated`
 event. The Director is P0 and is retried like other agent work.

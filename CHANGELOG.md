@@ -38,6 +38,18 @@ Stalled turns and the Director.
   and the turn is left for a person.
 - The Director is always watched and restarted (P1 threads only with
   `recovery_retry_interactive`); each of its stalls also gets a `director_stalled` event.
+
+Recovery replay.
+
+- A replay suite for recovery (`test/replay/recovery-replay.test.ts`, with `RecoveryWorld` in
+  `sim.ts`): a blip storm on 20 threads with repeated `turn.failed` events, a provider outage and
+  its recovery, stalled turns among quiet ones that are working, recovery paths that meet (a
+  restart and Cloudroom's own idle stop, a person's stop, a rate limit), and a seeded mixed day.
+  After every step it checks slots against caps, leases against running turns, the breaker, single
+  retries, the storm limit, and events against `recovery_attempts`.
+- Fix: a failed turn's retry now counts stall restarts, as well as retries, against the hourly
+  storm limit (the replay found the two together could pass it). Its escalation reads
+  "N retries and restarts on ... in the last hour".
 - A turn stopped on purpose (`manual-stop`) is no longer retried as a failure.
 - The stalled turn's slot is freed at the stop, so its restart goes through admission and gets a
   lease and stall check of its own; the stopped turn's late idle no longer frees the restarted
