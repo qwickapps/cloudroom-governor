@@ -1,5 +1,5 @@
 import { definePluginApp, useBbNavigate, useRealtimeConnectionState, type PluginNavPanelProps } from '@cloudroom-dev/plugin-sdk/app';
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from 'react';
 import type { ChangeRecord } from './src/core/changes.js';
 import type { StatusSnapshot } from './src/core/stats.js';
 import { History } from './src/ui/History.js';
@@ -14,7 +14,7 @@ import { Overview } from './src/ui/Overview.js';
 import { Presets } from './src/ui/Presets.js';
 import { SettingsPage } from './src/ui/SettingsPage.js';
 import { OPTIMUS, OptimusMark } from './src/ui/product.js';
-import { useGov, useHostTheme, useLive, type Go } from './src/ui/shared.js';
+import { useGov, useHostTheme, useLive, usePanelBox, type Go, type PanelBox } from './src/ui/shared.js';
 import { Threads } from './src/ui/Threads.js';
 
 export const PANEL_PATH = 'governor';
@@ -45,13 +45,35 @@ export function parseRoute(subPath: string): {
   };
 }
 
-/** The .op root: our styles, light or dark to match the host. */
-export function OpRoot({ children, testId }: { children: ReactNode; testId?: string }) {
-  const ref = useRef<HTMLDivElement>(null);
-  const theme = useHostTheme(ref);
+export interface OpParts {
+  box: PanelBox;
+  /** Goes on .op-shell-main, the page column: its width decides the content's layout. */
+  main: RefObject<HTMLDivElement | null>;
+  /** The .op root: Ask's keyboard shortcuts work while focus is inside it. */
+  root: RefObject<HTMLDivElement | null>;
+}
+
+/**
+ * The .op root: our styles, light or dark to match the host, and the layout for the space the
+ * panel really has (Cloudroom may show it narrow beside other panels, whatever the window's size).
+ * Inside, .op-shell is a flex row (the page column, then Ask's layer) and the containing block for
+ * everything that floats: nothing is fixed to the browser window.
+ */
+export function OpRoot({ children, testId, embedded = false }: { children: (parts: OpParts) => ReactNode; testId?: string; embedded?: boolean }) {
+  const root = useRef<HTMLDivElement>(null);
+  const shell = useRef<HTMLDivElement>(null);
+  const main = useRef<HTMLDivElement>(null);
+  const theme = useHostTheme(root);
+  const box = usePanelBox(shell, main, embedded);
+  const style = {
+    ...(box.viewHeight ? { '--ask-view-h': `${box.viewHeight}px` } : {}),
+    ...(box.width ? { '--ask-panel-w': `${box.width}px` } : {}),
+  } as CSSProperties;
   return (
-    <div ref={ref} className="op" data-op-theme={theme} data-testid={testId}>
-      {children}
+    <div ref={root} className={`op${embedded ? ' op-embedded' : ''}`} data-op-theme={theme} data-layout={box.layout} data-ask-mode={box.askMode} data-testid={testId} style={style}>
+      <div ref={shell} className="op-shell">
+        {children({ box, main, root })}
+      </div>
     </div>
   );
 }
@@ -66,7 +88,8 @@ function LiveBadge() {
   );
 }
 
-function Shell({ subPath }: { subPath: string }) {
+function Shell({ subPath, parts }: { subPath: string; parts: OpParts }) {
+  const { box, main, root } = parts;
   const nav = useBbNavigate();
   const rpc = useGov();
   const route = parseRoute(subPath);
@@ -87,15 +110,20 @@ function Shell({ subPath }: { subPath: string }) {
   );
   const [askOpen, setAskOpen] = useState(false);
   const [pending, setPending] = useState<string | null>(null);
+  const [prefill, setPrefill] = useState<string | null>(null);
   const openAsk = useCallback((text?: string) => {
     if (text?.trim()) setPending(text.trim());
     setAskOpen(true);
   }, []);
-  // An old "ask?q=…" link opens the panel with its question.
+  const clearPending = useCallback(() => setPending(null), []);
+  const clearPrefill = useCallback(() => setPrefill(null), []);
+  // An old "ask?q=…" link opens the panel with its question in the box, not sent: a link can come
+  // from anywhere, so you send it.
   const asked = route.tab === 'ask' ? (route.params.get('q') ?? '') : null;
   useEffect(() => {
     if (asked === null) return;
-    openAsk(asked || undefined);
+    if (asked.trim()) setPrefill(asked.trim().slice(0, 2000));
+    setAskOpen(true);
     go('');
   }, [asked]);
   const snap = counts.data?.snap ?? null;
@@ -128,49 +156,54 @@ function Shell({ subPath }: { subPath: string }) {
 
   return (
     <AskContext.Provider value={openAsk}>
-      <div className="op-shell">
-        <div className="op-shell-main">
-          <header className="op-header">
-            <div className="op-header-in">
-              <div className="op-brand">
-                <OptimusMark size={26} />
-                Optimus
-              </div>
-              <nav className="op-nav" aria-label="Optimus">
-                {TABS.map((t) => {
-                  const n = badge(t.id);
-                  return (
-                    <button key={t.id || 'overview'} type="button" aria-current={route.tab === t.id ? 'page' : undefined} onClick={() => go(t.id)}>
-                      {t.name}
-                      {n > 0 && (
-                        <span className="op-badge" aria-label={t.id === 'threads' ? `${n} waiting` : `${n} waiting for your OK`}>
-                          {n}
-                        </span>
-                      )}
-                    </button>
-                  );
-                })}
-              </nav>
-              <LiveBadge />
+      <div className="op-shell-main" ref={main}>
+        <header className="op-header">
+          <div className="op-header-in">
+            <div className="op-brand">
+              <OptimusMark size={26} />
+              Optimus
             </div>
-          </header>
-          {page}
-          <div className="op-footer-wrap">
-            <BrandFooter product={OPTIMUS} />
+            <nav className="op-nav" aria-label="Optimus">
+              {TABS.map((t) => {
+                const n = badge(t.id);
+                return (
+                  <button key={t.id || 'overview'} type="button" aria-current={route.tab === t.id ? 'page' : undefined} onClick={() => go(t.id)}>
+                    {t.name}
+                    {n > 0 && (
+                      <span className="op-badge" aria-label={t.id === 'threads' ? `${n} waiting` : `${n} waiting for your OK`}>
+                        {n}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </nav>
+            <LiveBadge />
           </div>
+        </header>
+        {page}
+        <div className="op-footer-wrap">
+          <BrandFooter product={OPTIMUS} />
         </div>
-        <OptimusAsk
-          go={go}
-          open={askOpen}
-          onOpenChange={setAskOpen}
-          pending={pending}
-          onPendingSent={() => setPending(null)}
-          looking={looking}
-          contextLabel={contextLabel}
-          snap={snap}
-        />
+        {/* Sticks to the bottom of Optimus's own panel. */}
+        <div className="op-bottom">
+          <AskLauncher label="Ask Optimus" onOpen={() => setAskOpen(true)} hidden={askOpen} shortcut compact={box.layout === 'phone'} />
+        </div>
       </div>
-      <AskLauncher label="Ask Optimus" onOpen={() => setAskOpen(true)} hidden={askOpen} />
+      <OptimusAsk
+        go={go}
+        open={askOpen}
+        onOpenChange={setAskOpen}
+        pending={pending}
+        onPendingSent={clearPending}
+        prefill={prefill}
+        onPrefilled={clearPrefill}
+        looking={looking}
+        contextLabel={contextLabel}
+        snap={snap}
+        layout={box.askMode}
+        shortcutScope={root}
+      />
     </AskContext.Provider>
   );
 }
@@ -178,18 +211,47 @@ function Shell({ subPath }: { subPath: string }) {
 /** The sidebar page. */
 export function GovernorPage({ subPath }: PluginNavPanelProps) {
   return (
-    <div style={{ height: '100%', overflow: 'auto' }}>
-      <OpRoot testId="optimus">
-        <Shell subPath={subPath} />
-      </OpRoot>
+    <div className="op-scroll">
+      <OpRoot testId="optimus">{(parts) => <Shell subPath={subPath} parts={parts} />}</OpRoot>
     </div>
   );
 }
 
+/** Optimus's section in Cloudroom's plugin settings: the same settings, with Ask beside them. */
 function SettingsSection() {
+  const nav = useBbNavigate();
+  const [askOpen, setAskOpen] = useState(false);
+  const [pending, setPending] = useState<string | null>(null);
+  const openAsk = useCallback((text?: string) => {
+    if (text?.trim()) setPending(text.trim());
+    setAskOpen(true);
+  }, []);
+  const clearPending = useCallback(() => setPending(null), []);
+  const go: Go = (p) => nav.toPluginPanel(PANEL_PATH, { subPath: p });
   return (
-    <OpRoot>
-      <SettingsPage embedded />
+    <OpRoot embedded testId="optimus-settings-section">
+      {({ box, main }) => (
+        <AskContext.Provider value={openAsk}>
+          <div className="op-shell-main" ref={main}>
+            <SettingsPage embedded />
+            {/* No ⌘K here: this is Cloudroom's settings page, and its keys are Cloudroom's. */}
+            <div className="op-bottom">
+              <AskLauncher label="Ask Optimus" onOpen={() => setAskOpen(true)} hidden={askOpen} compact={box.layout === 'phone'} />
+            </div>
+          </div>
+          <OptimusAsk
+            go={go}
+            open={askOpen}
+            onOpenChange={setAskOpen}
+            pending={pending}
+            onPendingSent={clearPending}
+            looking="Optimus's section in Cloudroom's settings"
+            contextLabel="Settings"
+            snap={null}
+            layout={box.askMode}
+          />
+        </AskContext.Provider>
+      )}
     </OpRoot>
   );
 }

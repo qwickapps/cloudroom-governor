@@ -533,3 +533,33 @@ describe('review fixes through the plugin', () => {
     expect((await harness.runCli(['settings', 'set', 'cache_read_weight', '0'])).exitCode).toBe(0);
   });
 });
+
+describe('another installed plugin', () => {
+  const OTHER = { kind: 'plugin', pluginId: 'someone-else' } as const;
+
+  it("can read Optimus but can't change it or use Ask", async () => {
+    const { harness } = await load();
+    const writes: [string, unknown][] = [
+      ['settings.update', { retention_days: 3 }],
+      ['policies.upsert', { id: 'codex', max_concurrent: 1 }],
+      ['policies.delete', { id: 'codex' }],
+      ['presets.upsert', { id: 'smart', lanes: 'codex' }],
+      ['presets.delete', { id: 'smart' }],
+      ['threads.setPriority', { threadId: 't', priority: 0 }],
+      ['threads.setPreset', { threadId: 't', preset: 'smart' }],
+      ['models.tag', { provider: 'codex', model: 'm', tags: ['vision'] }],
+      ['changes.apply', { title: 'x', ops: [{ kind: 'settings', patch: { retention_days: 3 } }] }],
+      ['changes.discard', { id: 1 }],
+      ['changes.undo', { id: 1 }],
+      ['ask', { text: 'lower the reserve' }],
+    ];
+    for (const [method, input] of writes) {
+      await expect(harness.callRpc(method as never, input as never, { experimental_caller: OTHER } as never), method).rejects.toThrow(/not for other plugins/);
+    }
+    expect(((await harness.callRpc('settings.get', null as never, { experimental_caller: OTHER } as never)) as { settings: { retention_days: number } }).settings.retention_days).toBe(14);
+    expect(await harness.callRpc('status', null as never, { experimental_caller: OTHER } as never)).toBeTruthy();
+    // Optimus's own page (a client) still can.
+    await harness.callRpc('settings.update' as never, { retention_days: 3 } as never, { experimental_caller: { kind: 'client' } } as never);
+    expect(((await harness.callRpc('settings.get')) as { settings: { retention_days: number } }).settings.retention_days).toBe(3);
+  });
+});

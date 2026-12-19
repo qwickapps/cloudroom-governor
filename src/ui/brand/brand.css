@@ -54,6 +54,7 @@
   color: var(--brand-ink3, var(--op-ink3, #5b5b63));
   display: grid;
   gap: 8px;
+  container: qa-footer / inline-size;
 }
 .qa-footer-compact {
   margin-top: 28px;
@@ -94,7 +95,8 @@
 .qa-footer-made {
   font-size: 12px;
 }
-@media (max-width: 640px) {
+/* Narrow by the footer's own width (the plugin's panel), not the window's. */
+@container qa-footer (max-width: 640px) {
   .qa-footer-tagline,
   .qa-footer-made {
     display: none;

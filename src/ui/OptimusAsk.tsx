@@ -1,8 +1,8 @@
-import { createContext, useCallback, useContext, useMemo } from 'react';
+import { createContext, useCallback, useContext, useMemo, type RefObject } from 'react';
 import type { AskAnswer } from '../core/ask.js';
 import type { ChangeRecord } from '../core/changes.js';
 import type { StatusSnapshot } from '../core/stats.js';
-import { AskDock, type AskTurn } from './ask/AskDock.js';
+import { AskDock, type AskLayout, type AskTurn } from './ask/AskDock.js';
 import { ChangeCard } from './ChangeCard.js';
 import { useGov, type Go } from './shared.js';
 
@@ -22,18 +22,28 @@ export function OptimusAsk({
   onOpenChange,
   pending,
   onPendingSent,
+  prefill,
+  onPrefilled,
   looking,
   contextLabel,
   snap,
+  layout,
+  shortcutScope,
 }: {
   go: Go;
   open: boolean;
   onOpenChange: (open: boolean) => void;
   pending: string | null;
   onPendingSent: () => void;
+  /** Text for the box, not sent (from a link). */
+  prefill?: string | null;
+  onPrefilled?: () => void;
   looking: string | null;
   contextLabel: string | null;
   snap: StatusSnapshot | null;
+  layout: AskLayout;
+  /** Where ⌘K and Esc work; left out inside Cloudroom's settings page. */
+  shortcutScope?: RefObject<HTMLElement | null>;
 }) {
   const rpc = useGov();
   const send = useCallback(
@@ -70,7 +80,11 @@ export function OptimusAsk({
       onOpenChange={onOpenChange}
       pending={pending}
       onPendingSent={onPendingSent}
+      prefill={prefill}
+      onPrefilled={onPrefilled}
       contextLabel={contextLabel}
+      layout={layout}
+      shortcutScope={shortcutScope}
       renderExtra={(x, update) => (
         <>
           {x.threadId && (

@@ -42,6 +42,21 @@ The redesigned Optimus page, from the approved mockups, with the change engine b
   `ask`.
 - Every change from the page now goes through the change log, so each can be undone.
 
+Fixes from Wall-E's review of the shared pieces:
+
+- **Other plugins can't change Optimus:** every rpc that changes settings, lanes, presets,
+  threads, tags or changes, and Ask, refuses a call from another installed plugin. Reads stay open;
+  Optimus's own page and Cloudroom's CLI work as before.
+- **Ask links only fill the box:** an old `ask?q=` link opens Ask with the question typed in, not
+  sent.
+- **Ask panel sized to Optimus's own panel, not the window:** docked beside the page only when the
+  panel is wide, over its right side when it's mid-size, and a modal sheet on a phone-sized panel
+  (Tab stays inside, Esc and the backdrop close it). Focus goes back where it was on close. ⌘K and
+  Esc work only while you're in Optimus. Suggested questions wait while an answer is coming.
+- **Ask in Cloudroom's settings section** too, without ⌘K there.
+- Phone layouts, the model picker and the footer follow the panel's measured width, not the
+  window's.
+
 Fixes from the second install:
 
 - **Closed source:** no source link anywhere; a private licence (LICENSE), no repository in

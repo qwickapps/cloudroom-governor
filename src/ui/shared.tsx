@@ -135,3 +135,87 @@ export function UsageBar({ used, forecast, pace, label }: { used: number; foreca
 }
 
 export type Go = (subPath: string) => void;
+
+// Shared with Wall-E (qwickapps/cloudroom-cleaner): measure the plugin's own panel, never the window.
+export type Layout = 'phone' | 'tablet' | 'desktop';
+
+export function layoutFor(width: number): Layout {
+  return width < 760 ? 'phone' : width < 1100 ? 'tablet' : 'desktop';
+}
+
+/** How the Ask panel shows: docked beside the page, over its right side, or as a sheet. */
+export type AskMode = 'docked' | 'overlay' | 'sheet';
+
+/** Wide enough to dock Ask beside the page and leave the page at least a tablet's width. */
+export const DOCK_MIN_WIDTH = 1180;
+
+export function askModeFor(panelWidth: number, embedded: boolean): AskMode {
+  if (panelWidth < 760) return 'sheet';
+  return !embedded && panelWidth >= DOCK_MIN_WIDTH ? 'docked' : 'overlay';
+}
+
+/** The nearest ancestor that scrolls, whose visible height is the panel's. */
+function scrollParent(el: HTMLElement): HTMLElement | null {
+  if (typeof getComputedStyle !== 'function') return null;
+  let node = el.parentElement;
+  while (node && node !== document.body && node !== document.documentElement) {
+    const o = getComputedStyle(node).overflowY;
+    if (o === 'auto' || o === 'scroll' || o === 'overlay') return node;
+    node = node.parentElement;
+  }
+  return null;
+}
+
+export interface PanelBox {
+  /** The content's layout, from the width the page itself has (the main column, not the whole panel). */
+  layout: Layout;
+  /** Ask's mode, from the whole panel's width (so opening Ask never flips it). */
+  askMode: AskMode;
+  /** The panel's width and the visible height of the area it scrolls in, in px (0 when unknown). */
+  width: number;
+  viewHeight: number;
+}
+
+/**
+ * The space Optimus really has, measured on its own elements: Cloudroom may show the page in a narrow
+ * panel beside others, whatever the window's size. `shell` is the whole panel (Ask's mode and size),
+ * `main` the page column beside a docked Ask (the content's layout). The window is used only where
+ * the browser can't measure (no layout yet).
+ */
+export function usePanelBox(shell: RefObject<HTMLElement | null>, main: RefObject<HTMLElement | null>, embedded = false): PanelBox {
+  const fallback = () => (typeof window === 'undefined' ? 1280 : window.innerWidth);
+  const measure = (): PanelBox => {
+    const shellW = shell.current?.clientWidth || 0;
+    const mainW = main.current?.clientWidth || 0;
+    const panel = shellW || fallback();
+    const scroller = shell.current ? scrollParent(shell.current) : null;
+    const viewHeight = (scroller ? scroller.clientHeight : typeof window === 'undefined' ? 0 : window.innerHeight) || 0;
+    return { layout: layoutFor(mainW || panel), askMode: askModeFor(panel, embedded), width: shellW, viewHeight };
+  };
+  const [box, setBox] = useState<PanelBox>(() => {
+    const w = fallback();
+    return { layout: layoutFor(w), askMode: askModeFor(w, embedded), width: 0, viewHeight: 0 };
+  });
+  useLayoutEffect(() => {
+    const update = () =>
+      setBox((old) => {
+        const next = measure();
+        return old.layout === next.layout && old.askMode === next.askMode && old.width === next.width && old.viewHeight === next.viewHeight ? old : next;
+      });
+    update();
+    window.addEventListener('resize', update);
+    const ro = typeof ResizeObserver === 'function' ? new ResizeObserver(update) : null;
+    if (ro) {
+      if (shell.current) ro.observe(shell.current);
+      if (main.current) ro.observe(main.current);
+      const scroller = shell.current ? scrollParent(shell.current) : null;
+      if (scroller) ro.observe(scroller);
+    }
+    return () => {
+      window.removeEventListener('resize', update);
+      ro?.disconnect();
+    };
+    // Measured from the elements; the refs themselves do not change.
+  }, [shell, main, embedded]);
+  return box;
+}

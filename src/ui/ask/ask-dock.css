@@ -1,6 +1,15 @@
+/* Shared QwickApps plugin UI, kept in step with Wall-E (qwickapps/cloudroom-cleaner) until both move to a shared package. */
 /* The reusable Ask panel. Themed by --ask-* variables; each falls back to Optimus's --op-* and
-   then to a light default, so another plugin can set its own or none. */
+   then to a light default, so another plugin can set its own or none.
+   Nothing is positioned against the browser window. The plugin puts the button's layer
+   (.ask-fab-layer) at the end of its scrolling content and the panel's layer (.ask-layer) as the last
+   child of a flex row that holds the page, and sets on an ancestor:
+     --ask-view-h  the visible height of its panel (default 100% of the layer's parent)
+     --ask-panel-w the width of its panel (default 100%)
+   The layers stick to the panel's scroll area, so the button and the panel stay in view inside the
+   plugin's own panel, whatever the window's size. */
 
+.ask-layer,
 .ask-dock,
 .ask-fab {
   --ask-bg: var(--op-surface, #ffffff);
@@ -9,7 +18,7 @@
   --ask-ink2: var(--op-ink2, #4a4a52);
   --ask-ink3: var(--op-ink3, #5b5b63);
   --ask-border: var(--op-border, #e4e4df);
-  --ask-rule: var(--op-rule, #ededE8);
+  --ask-rule: var(--op-rule, #edede8);
   --ask-chip: var(--op-chip, #f1f1ec);
   --ask-accent: var(--op-accent, #2f54c7);
   --ask-accent-bg: var(--op-accent-bg, #eef1fb);
@@ -26,11 +35,16 @@
   box-sizing: border-box;
 }
 
+.ask-fab-layer {
+  position: sticky;
+  bottom: 0;
+  height: 0;
+  z-index: 30;
+}
 .ask-fab {
-  position: fixed;
+  position: absolute;
   right: 24px;
   bottom: 24px;
-  z-index: 30;
   height: 48px;
   padding: 0 18px 0 14px;
   display: inline-flex;
@@ -51,13 +65,27 @@
   transform: translateY(-1px);
 }
 
-.ask-dock {
+/* The panel's layer: docked, it takes its width beside the page; as an overlay or a sheet it takes
+   no width and the panel hangs from its right edge over the page. */
+.ask-layer {
   position: sticky;
   top: 0;
-  height: 100vh;
-  max-height: 100%;
-  width: var(--ask-width);
+  align-self: flex-start;
   flex: none;
+  height: var(--ask-view-h, 100%);
+  z-index: 40;
+}
+.ask-layer[data-ask-layout='docked'] {
+  width: var(--ask-width);
+  z-index: 20;
+}
+.ask-layer[data-ask-layout='overlay'],
+.ask-layer[data-ask-layout='sheet'] {
+  width: 0;
+}
+.ask-dock {
+  height: 100%;
+  width: 100%;
   display: flex;
   flex-direction: column;
   background: var(--ask-bg);
@@ -65,6 +93,34 @@
   border-left: 1px solid var(--ask-border);
   font-size: 14px;
   line-height: 1.5;
+}
+.ask-layer[data-ask-layout='overlay'] .ask-dock {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  height: auto;
+  width: min(var(--ask-width), var(--ask-panel-w, 100%));
+  box-shadow: -12px 0 32px rgba(0, 0, 0, 0.25);
+}
+.ask-backdrop {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: var(--ask-panel-w, 100%);
+  background: rgba(0, 0, 0, 0.4);
+}
+.ask-layer[data-ask-layout='sheet'] .ask-dock {
+  position: absolute;
+  top: 10%;
+  right: 0;
+  bottom: 0;
+  height: auto;
+  width: var(--ask-panel-w, 100%);
+  border-left: 0;
+  border-radius: 16px 16px 0 0;
+  box-shadow: 0 -12px 32px rgba(0, 0, 0, 0.35);
 }
 .ask-head {
   display: flex;
@@ -254,29 +310,20 @@
   cursor: default;
 }
 
-/* Docked beside the page on a wide screen; a sheet over it on a narrow one. */
-@media (max-width: 1100px) {
-  .ask-dock {
-    position: fixed;
-    top: 0;
-    right: 0;
-    bottom: 0;
-    height: auto;
-    z-index: 40;
-    width: min(var(--ask-width), 100vw);
-    box-shadow: -12px 0 32px rgba(0, 0, 0, 0.25);
-  }
+/* On a phone-sized panel: a round button, its label for screen readers only. */
+.ask-fab-compact {
+  right: 16px;
+  bottom: 16px;
+  width: 56px;
+  height: 56px;
+  padding: 0;
+  justify-content: center;
 }
-@media (max-width: 760px) {
-  .ask-dock {
-    top: 10vh;
-    left: 0;
-    width: 100vw;
-    border-left: 0;
-    border-radius: 16px 16px 0 0;
-  }
-  .ask-fab {
-    right: 16px;
-    bottom: 16px;
-  }
+.ask-fab-compact span {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
 }

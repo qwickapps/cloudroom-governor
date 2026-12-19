@@ -10,7 +10,10 @@ import type { PluginRpcTestHandlers } from '@cloudroom-dev/plugin-sdk/testing/ap
 import { FakeClock } from '../helpers.js';
 import type { Complete } from '../../src/core/ask.js';
 
-afterEach(() => cleanup());
+afterEach(() => {
+  cleanup();
+  sessionStorage.clear();
+});
 
 /** A real plugin backend in the SDK's fake host; the pages talk to it through rpc. */
 async function backend(opts: { complete?: Complete | null } = {}) {
@@ -212,6 +215,11 @@ describe('ask', () => {
   it('answers from the governor alone when the model cannot be reached', async () => {
     const b = await backend({ complete: async () => Promise.reject(new Error('rate_limited')) });
     await open('ask?q=what%20is%20running', b);
+    // A link only fills the box: you send it.
+    const box = (await screen.findByRole('textbox', { name: 'Message Optimus' })) as HTMLTextAreaElement;
+    await waitFor(() => expect(box.value).toBe('what is running'));
+    expect(screen.queryByText(/threads are running and 0 waiting/)).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }));
     await screen.findByText(/threads are running and 0 waiting/);
     expect(screen.getByText(/couldn't answer \(rate_limited\)/)).toBeTruthy();
   });

@@ -928,51 +928,51 @@
 }
 
 /* ---------------------------------------------------------------- phone */
-@media (max-width: 760px) {
-  .op-header-in {
-    padding: 10px 14px;
-    gap: 8px 12px;
-  }
-  .op-nav {
-    order: 3;
-    width: 100%;
-  }
-  .op-main {
-    padding: 18px 14px 32px;
-    gap: 16px;
-  }
-  .op-card {
-    padding: 16px;
-  }
-  .op-h1 {
-    font-size: 24px;
-  }
-  .op-split,
-  .op-ask-layout {
-    grid-template-columns: minmax(0, 1fr);
-  }
-  .op-timeline > li {
-    grid-template-columns: minmax(0, 1fr) auto;
-  }
-  .op-timeline > li > :first-child {
-    grid-column: 1 / -1;
-  }
-  .op-change-line {
-    grid-template-columns: minmax(0, 1fr) auto;
-  }
-  .op-change-line > :first-child {
-    grid-column: 1 / -1;
-  }
-  .op-msg-you {
-    max-width: 92%;
-  }
-  .op-hide-sm {
-    display: none;
-  }
-  .op-show-sm {
-    display: block;
-  }
+/* Phone-sized panel (measured, not the window). */
+.op[data-layout='phone'] .op-header-in {
+  padding: 10px 14px;
+  gap: 8px 12px;
 }
+.op[data-layout='phone'] .op-nav {
+  order: 3;
+  width: 100%;
+}
+.op[data-layout='phone'] .op-main {
+  padding: 18px 14px 32px;
+  gap: 16px;
+}
+.op[data-layout='phone'] .op-card {
+  padding: 16px;
+}
+.op[data-layout='phone'] .op-h1 {
+  font-size: 24px;
+}
+.op[data-layout='phone'] .op-split,
+.op[data-layout='phone'] .op-ask-layout {
+  grid-template-columns: minmax(0, 1fr);
+}
+.op[data-layout='phone'] .op-timeline > li {
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+.op[data-layout='phone'] .op-timeline > li > :first-child {
+  grid-column: 1 / -1;
+}
+.op[data-layout='phone'] .op-change-line {
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+.op[data-layout='phone'] .op-change-line > :first-child {
+  grid-column: 1 / -1;
+}
+.op[data-layout='phone'] .op-msg-you {
+  max-width: 92%;
+}
+.op[data-layout='phone'] .op-hide-sm {
+  display: none;
+}
+.op[data-layout='phone'] .op-show-sm {
+  display: block;
+}
+
 .op-formgrid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
@@ -998,7 +998,7 @@
   z-index: 20;
   top: calc(100% + 6px);
   left: 0;
-  width: min(460px, calc(100vw - 32px));
+  width: min(460px, calc(var(--ask-panel-w, 100%) - 32px));
   background: var(--op-surface);
   border: 1px solid var(--op-border);
   border-radius: 14px;
@@ -1125,19 +1125,20 @@
 .op-lane > .op-inline {
   margin-top: 1px;
 }
-@media (max-width: 760px) {
-  .op-picker {
-    position: fixed;
-    left: 16px;
-    right: 16px;
-    top: auto;
-    bottom: 16px;
-    width: auto;
-  }
+/* Phone-sized panel (measured, not the window). */
+.op[data-layout='phone'] .op-picker {
+  /* The picker spans its card on a phone-sized panel (still inside the panel, never the window). */
+  left: 0;
+  right: 0;
+  width: auto;
 }
+
 
 /* ---------------------------------------------------------------- shell with the Ask panel */
 .op-shell {
+  /* The containing block for everything that floats (Ask's button and panel): nothing is fixed to
+     the browser window, so Optimus works in a narrow panel of a wide window. */
+  position: relative;
   display: flex;
   align-items: stretch;
   min-height: 100%;
@@ -1295,11 +1296,7 @@
   color: var(--op-ink2);
   max-width: 62ch;
 }
-@media (max-width: 760px) {
-  .op-footer-wrap {
-    padding: 0 14px;
-  }
-}
+
 
 /* ---------------------------------------------------------------- preset model cards */
 .op-lane.op-lane-card {
@@ -1347,4 +1344,28 @@
 .op-lane-fix {
   justify-self: start;
   font-size: 12.5px;
+}
+
+/* ---------------------------------------------------------------- scroll area and bottom bar */
+.op-scroll {
+  height: 100%;
+  overflow: auto;
+}
+.op [hidden] {
+  display: none !important;
+}
+.op-bottom {
+  /* The last thing in the page column: it sticks to the bottom of Optimus's panel. */
+  position: sticky;
+  bottom: 0;
+  z-index: 25;
+}
+.op-bottom .ask-fab-layer {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 100%;
+}
+.op[data-layout='phone'] .op-footer-wrap {
+  padding: 0 14px 84px;
 }

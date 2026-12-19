@@ -3,6 +3,7 @@ import {
   cliCommand,
   defineCli,
   defineRpcContract,
+  type ExperimentalPluginRpcHandlersWithContext,
   type MessageDispatchHookContext,
   type MessageDispatchHookDecision,
   type PluginTurnFailedEvent,
@@ -436,6 +437,47 @@ function hostComplete(bb: RoomPluginApi): Complete | null {
   return (args) => (ai.complete as Complete)(args);
 }
 
+/**
+ * What another installed plugin may not do through Optimus's rpc: change settings, policies,
+ * presets, threads or tags, apply or undo changes, or use Ask. Those answer Optimus's own pages,
+ * and Cloudroom's CLI and agents through the CLI. The host names a plugin caller with a per-load
+ * token only it knows. Reads stay open.
+ */
+export const WRITE_RPCS: Record<string, string> = {
+  'policies.upsert': 'Changing a lane',
+  'policies.delete': 'Deleting a lane',
+  'settings.update': 'Changing settings',
+  'threads.setPriority': "Changing a thread's priority",
+  'threads.setPreset': "Changing a thread's preset",
+  'models.tag': 'Tagging a model',
+  'presets.upsert': 'Changing a preset',
+  'presets.delete': 'Deleting a preset',
+  'changes.apply': 'A change',
+  'changes.discard': 'Discarding a change',
+  'changes.undo': 'Undoing a change',
+  ask: 'Ask',
+};
+
+export function refusePluginCaller(ctx: { readonly experimental_caller?: { readonly kind: string } } | undefined, what: string): void {
+  if (ctx?.experimental_caller?.kind === 'plugin') throw new Error(`${what} is only for Optimus's own pages and Cloudroom, not for other plugins`);
+}
+
+type AnyHandler = (input: unknown, ctx?: { readonly experimental_caller?: { readonly kind: string } }) => unknown;
+
+function guardWrites<H extends object>(handlers: H): H {
+  const all = handlers as unknown as Record<string, AnyHandler>;
+  const out: Record<string, AnyHandler> = { ...all };
+  for (const [name, what] of Object.entries(WRITE_RPCS)) {
+    const h = all[name];
+    if (!h) continue;
+    out[name] = (input, ctx) => {
+      refusePluginCaller(ctx, what);
+      return h(input, ctx);
+    };
+  }
+  return out as H;
+}
+
 export function createPlugin(options: PluginOptions = {}) {
   return async function plugin(bb: RoomPluginApi): Promise<void> {
     const clock = options.clock ?? systemClock;
@@ -556,7 +598,7 @@ export function createPlugin(options: PluginOptions = {}) {
       },
     });
 
-    bb.rpc.register(rpcContract, {
+    const handlers: ExperimentalPluginRpcHandlersWithContext<typeof rpcContract> = {
       status: async () => snapshot(core, { hostProviders: await hostProviders() }),
       'policies.list': () => ({ policies: listPolicies(db) }),
       'policies.upsert': async (input) => {
@@ -694,7 +736,8 @@ export function createPlugin(options: PluginOptions = {}) {
         return answer;
       },
       simulate: (change) => simulate(core, change as Change),
-    });
+    };
+    bb.rpc.register(rpcContract, guardWrites(handlers));
 
     bb.cli.register(buildCli(bb, core, clock, hostProviders, complete));
   };

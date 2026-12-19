@@ -27,7 +27,11 @@ import './src/ui/ask/ask-dock.css';
 ```
 
 Put the page and the dock side by side in a flex row (Optimus uses `.op-shell` and
-`.op-shell-main`) so the panel docks beside the page on a wide screen. Theme it with `--ask-*`
+`.op-shell-main`). Nothing is fixed to the window: pick `layout` ('docked', 'overlay' or 'sheet')
+from the panel's measured width with `usePanelBox` in `src/ui/shared.tsx`, and set `--ask-view-h`
+and `--ask-panel-w` on an ancestor (see `OpRoot` in `app.tsx`). Pass `shortcutScope` (a ref to
+your root) for ⌘K, and leave it out inside Cloudroom's settings page. Use `prefill` for text from a
+link; never auto-send it. Wall-E carries the same copy (docs/SHARED_UI_FIXES.md there). Theme it with `--ask-*`
 variables; each falls back to `--op-*`, so set either.
 
 ## Brand: `src/ui/brand/`
