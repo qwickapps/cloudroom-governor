@@ -114,11 +114,11 @@ export interface GovernorSettings {
   recovery_retry_interactive: boolean;
   /** This many network or provider failures in a row on one provider mark it down. */
   outage_failures: number;
-  /** ...counted within this long. */
+  /** ...counted within this long of the first of them; also how long after a pause one failure sends it back down. */
   outage_window_ms: number;
   /** A provider marked down is avoided this long; it doubles each time it fails again right after. */
   outage_cooldown_ms: number;
-  /** Longest a provider is avoided in one go. */
+  /** Longest a provider is avoided in one go; at least `outage_cooldown_ms`. */
   outage_cooldown_max_ms: number;
 }
 
@@ -275,6 +275,13 @@ export function updateSettings(db: DB, patch: Record<string, unknown>): Governor
     else {
       const e = validate(v);
       if (e) errors.push(`${k} ${e}`);
+    }
+  }
+  if (!errors.length) {
+    // Settings that only make sense together, checked against what they would be after the update.
+    const next = { ...getSettings(db), ...patch } as GovernorSettings;
+    if (next.outage_cooldown_max_ms < next.outage_cooldown_ms) {
+      errors.push(`outage_cooldown_max_ms (${next.outage_cooldown_max_ms}) must be at least outage_cooldown_ms (${next.outage_cooldown_ms})`);
     }
   }
   if (errors.length) throw new SettingsError(errors.join('; '));

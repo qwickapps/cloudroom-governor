@@ -41,6 +41,21 @@ export interface FailureVerdict {
 /** The provider or the network failed; the same request is likely to work a little later. */
 const TRANSIENT = new Set(['connection-failed', 'stream-disconnected', 'overloaded', 'internal', 'max-output-tokens']);
 
+/**
+ * Failures that say the provider or the network is unreachable or overloaded, which count towards
+ * marking a provider down. Narrower than TRANSIENT: a reply cut at its output limit
+ * (`max-output-tokens`) or an `internal` error is about that request, not the provider.
+ */
+const OUTAGE = new Set(['connection-failed', 'stream-disconnected', 'overloaded']);
+
+/** Whether a failed turn counts towards a provider outage: OUTAGE categories, or with none, HTTP 5xx or 408. */
+export function countsAsOutage(f: FailedTurn): boolean {
+  if (f.interruptionReason) return false; // Cloudroom ended the turn itself
+  if (f.category) return OUTAGE.has(f.category);
+  const h = f.httpStatus;
+  return h !== null && (h >= 500 || h === 408);
+}
+
 /** Retrying the same request can't help: a person (or a config change) has to step in. */
 const FATAL = new Set([
   'unauthorized',

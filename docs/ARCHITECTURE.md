@@ -270,16 +270,31 @@ event. The Director is P0 and is retried like other agent work.
 
 ### Provider outages
 
-A transient failure also counts against the thread's provider (`provider_health`). After
-`outage_failures` in a row within `outage_window_ms`, the provider is down for
-`outage_cooldown_ms`: a `provider_down` event; lanes on it are not eligible (`laneCapacity`);
-agent work on it moves to an eligible fallback lane (the router's usual move, with the reason
-"`provider` is down"), and otherwise waits with a `sendAt` at the end of the pause rather than
-failing there. A message a person sent is let through. When the pause ends the provider gets
-one try: a failure marks it down again for twice as long (up to `outage_cooldown_max_ms`); a
-turn on it that ends normally clears it (`provider_up`). Several held turns may start together
-at the end of a pause; if the provider is still down, the first failure closes it again and the
-rest are retried by recovery.
+A failure that says the provider or the network is unreachable or overloaded also counts against
+the thread's provider (`provider_health`): the categories `connection-failed`,
+`stream-disconnected` and `overloaded`, or with no category an HTTP 5xx or 408. A reply cut at its
+output limit (`max-output-tokens`) or an `internal` error is about that request and is retried
+without counting. After `outage_failures` in a row, all within `outage_window_ms` of the first,
+the provider is down for `outage_cooldown_ms`: a `provider_down` event; lanes on it are not
+eligible (`laneCapacity`); agent work on it moves to an eligible fallback lane (the router's usual
+move, with the reason "`provider` is down"), and otherwise waits with a `sendAt` at the end of the
+pause rather than failing there. A message a person sent is never held for this, P0 agent work is.
+
+When the pause ends the provider is half-open, a single trial: the first turn that starts on it
+(or the first thread moved onto it) is its one try (`trial_thread`). While that try runs, other
+agent work on the provider waits with a short `sendAt` (30 s ±20% jitter) or moves to a fallback,
+and `laneCapacity` reports the lane not eligible to everyone but the trial's thread, so moved
+threads don't come back at once. The try failing marks it down again for twice as long (up to
+`outage_cooldown_max_ms`); a turn on it that ends normally clears it (`provider_up`). A try that
+never reports back frees the provider for another try after `outage_cooldown_ms`, or at once when
+its thread is deleted. A failure counts as a failed try only if it is the trial's own, or comes
+within `outage_window_ms` (or the last pause, if longer) of the end of the pause; with no failure
+that long after a pause, the earlier outage lapses and failures are counted from scratch.
+
+Known limitation: health is kept per provider id only. Every model and every machine behind a
+provider id share one count and one pause, so a single model or a single machine that keeps
+failing (a local model on one host, say) marks the whole provider down for every model and host,
+and failures on different models add up.
 
 Not covered yet: turns that hang without failing, and the governor or Cloudroom itself stopping.
 
@@ -309,7 +324,7 @@ per thread), `usage_ledger` (token deltas per policy), `quota_samples` and `quot
 usage readings), `quota_window_state` (per window: accepted reading, projection, latches),
 `budget_levels`, `window_rates` (learned use per running thread), `quota_day_burn` and
 `thread_day_burn` (daily caps), `thread_lanes` (threads moved off their home lane),
-`auto_policy_seen`, `recovery_attempts` (each failed turn and what was done), `provider_health` (failures in a row and pauses per provider), `reservations` (forecast turns per running thread and account pool),
+`auto_policy_seen`, `recovery_attempts` (each failed turn and what was done), `provider_health` (failures in a row, pauses and the trial turn per provider), `reservations` (forecast turns per running thread and account pool),
 `host_accounts` (which account each provider is signed in to per machine), `governor_events`,
 `governor_settings`. Events and the ledger are pruned after
 `retention_days`.
