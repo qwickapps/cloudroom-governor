@@ -39,7 +39,8 @@ async function backend() {
       } as never,
     },
   });
-  await createPlugin({ clock })(host.bb);
+  // The heartbeat never reaches the network in tests.
+  await createPlugin({ clock, fetch: async () => ({ ok: true, status: 200 }) })(host.bb);
   const hook = host.harness.registrations.hooks['message.dispatch']!;
   const dispatch = (id: string, over: { parent?: string; origin?: string } = {}) =>
     hook(
@@ -192,3 +193,52 @@ describe('settings page', () => {
     });
   });
 });
+
+describe('heartbeat on the pages', () => {
+  it('shows the heartbeat as off on the dashboard, then sets the URL in settings without ever showing it', async () => {
+    const { rpc, host } = await backend();
+    const captured = await loadPluginApp(app);
+    renderSlot(captured.navPanels[0]!, { subPath: '' }, { rpc, pluginId: 'usage-governor' });
+    expect((await screen.findByTestId('heartbeat')).textContent).toMatch(/Heartbeat: off/);
+    cleanup();
+
+    renderSlot(captured.navPanels[0]!, { subPath: 'settings' }, { rpc, pluginId: 'usage-governor' });
+    await screen.findByTestId('governor-settings');
+    expect(screen.getByTestId('heartbeat-url-state').textContent).toBe('not set');
+    const form = document.querySelector('form[data-form="heartbeat-url"]') as HTMLFormElement;
+    const field = form.querySelector('input[name="heartbeat_url"]') as HTMLInputElement;
+    expect(field.type).toBe('password');
+
+    fireEvent.change(field, { target: { value: 'http://kuma.example/api/push/pageToken55' } });
+    fireEvent.submit(form);
+    await waitFor(() => expect(within(form).getByRole('status').textContent).toMatch(/https/));
+    expect(screen.getByTestId('heartbeat-url-state').textContent).toBe('not set');
+
+    fireEvent.change(field, { target: { value: 'https://kuma.example/api/push/pageToken55' } });
+    fireEvent.submit(form);
+    await waitFor(() => expect(within(form).getByRole('status').textContent).toBe('Saved'));
+    expect(screen.getByTestId('heartbeat-url-state').textContent).toBe('set');
+    expect(field.value).toBe('');
+    expect(document.body.innerHTML).not.toContain('pageToken55');
+    expect(await host.harness.callRpc('settings.get')).toMatchObject({ heartbeatUrlSet: true });
+
+    fireEvent.click(within(form).getByText('Clear'));
+    await waitFor(() => expect(screen.getByTestId('heartbeat-url-state').textContent).toBe('not set'));
+  });
+
+  it('shows the last ping on the dashboard', async () => {
+    const { rpc, host } = await backend();
+    await host.harness.callRpc('heartbeat.set', { url: 'https://kuma.example/api/push/dashToken66' });
+    const svc = host.harness.runService('control-loop');
+    await new Promise((r) => setTimeout(r, 20));
+    svc.controller.abort();
+    await svc.done;
+    await new Promise((r) => setTimeout(r, 0));
+    const captured = await loadPluginApp(app);
+    renderSlot(captured.navPanels[0]!, { subPath: '' }, { rpc, pluginId: 'usage-governor' });
+    const line = await screen.findByTestId('heartbeat');
+    expect(line.textContent).toMatch(/every 60 s/);
+    expect(document.body.innerHTML).not.toContain('dashToken66');
+  });
+});
+

@@ -47,6 +47,7 @@
 | `src/core/insight.ts` | Read-only views: the pool registry, `explain` and `simulate`. |
 | `src/core/policies.ts`, `settings.ts` | Validation and storage. |
 | `src/core/recovery.ts` | Failed turns: what kind of failure, whether to retry, and the backoff (pure). |
+| `src/core/heartbeat.ts` | The liveness heartbeat: the up/down rules and the pings to Uptime Kuma. |
 | `src/core/quota.ts` | Account usage windows: reading checks, storage, staleness, projection, pace line per window, daily burn. |
 | `src/core/stats.ts` | The dashboard snapshot, including providers no policy covers. |
 | `src/core/schema.ts` | Append-only migrations and seed policies. |
@@ -268,8 +269,63 @@ thread that is gone or already running again is left alone; P1 threads (a person
 retried with `recovery_retry_interactive`. Everything not retried gets a `recovery_escalated`
 event. The Director is P0 and is retried like other agent work.
 
-Not covered yet: turns that hang without failing, providers that are down before any turn fails
-there, and the governor or Cloudroom itself stopping.
+Not covered yet: turns that hang without failing and providers that are down before any turn
+fails there. The governor or Cloudroom itself stopping is covered by the liveness heartbeat below.
+
+## Liveness heartbeat
+
+Nothing inside Cloudroom can report that Cloudroom, the governor or its control loop has stopped,
+so the governor reports that it is alive to something outside: an Uptime Kuma push monitor. Kuma
+marks a push monitor down when no ping arrives within its interval, or when a ping says so.
+
+After each pass the control loop calls `Heartbeat.beat()` without waiting for it. At most once per
+`heartbeat_interval_ms` (default 60 s) it sends
+
+    GET <heartbeat_url>?status=up|down&msg=<short text>&ping=<loop lag in ms>
+
+`ping` is the largest lag of a pass start since the previous ping (how much later than
+`tick_interval_ms` after the previous start it began). A `status`, `msg` or `ping` already in the
+URL (Kuma shows the URL with `?status=up&msg=OK&ping=`) is replaced.
+
+`status=down` when any of these holds, from data the governor keeps anyway (`heartbeatHealth`):
+
+| Rule | Down when |
+|---|---|
+| Loop behind | a pass started more than max(60 s, 3 × `tick_interval_ms`) late since the last ping |
+| Loop failing | the last 3 passes threw |
+| Director stuck | a running P0 lease (Director or emergency) has had no new token use for 60 min (the later of the lease start and the thread's last token change) |
+| Escalation storm | at least `recovery_storm_limit` (12) `recovery_escalated` events in the last hour |
+
+Otherwise `status=up` with `msg` like `ok: 3 running, 1 held`. A down `msg` joins the reasons, at
+most 200 characters, with no thread titles. A Director that is idle has no lease and is not
+judged; hangs without a lease are left to stall detection.
+
+When the loop itself hangs or the plugin, Cloudroom or the machine is down, no ping is sent and
+Kuma's own timeout raises the alert. This is the main case the heartbeat exists for.
+
+Network: the request is a plain GET with a 5 s timeout and no redirects followed, through an
+injectable `fetch`. It never throws into the loop, only one is in flight at a time, and a failed
+ping is not retried before the next interval. The last ping and last error (time, text, HTTP
+status) are kept in memory and shown on the dashboard and in `status`. A non-2xx answer, or Kuma's
+`{"ok":false}` (unknown or paused monitor), counts as a failure. The first failure after a success
+gets a `heartbeat_failed` event and a log line; repeats don't.
+
+The URL holds the monitor's token. It is a secret plugin setting (`bb.settings.define` with
+`secret: true`): the host keeps it in a 0600 file, never in the database, and never sends it to
+the pages. Only `https://` is accepted (or empty, which turns the heartbeat off); the setting's
+schema refuses anything else, and a value stored some other way is refused at send time with one
+`heartbeat_rejected` event. The URL is never logged or put in an event: error texts are scrubbed of
+it and its path before they are kept. The Settings page shows only whether one is set, and
+`heartbeat.set` answers only that. There is no CLI command to set it, so it stays out of shell
+history.
+
+Setting up Kuma:
+
+1. Add New Monitor, type **Push**. Kuma shows the push URL (`https://<kuma>/api/push/<token>?status=up&msg=OK&ping=`).
+2. Set **Heartbeat Interval** to at least twice `heartbeat_interval_ms` (120 s for the default
+   60 s), so one slow or lost ping doesn't raise an alert. Retries 0 or 1.
+3. Paste the push URL into Settings › Heartbeat URL on the Usage governor page and save.
+4. The dashboard's Heartbeat line shows the last ping within one interval; Kuma turns green.
 
 ## Scope: a start gate
 
@@ -300,7 +356,8 @@ usage readings), `quota_window_state` (per window: accepted reading, projection,
 `auto_policy_seen`, `recovery_attempts` (each failed turn and what was done), `reservations` (forecast turns per running thread and account pool),
 `host_accounts` (which account each provider is signed in to per machine), `governor_events`,
 `governor_settings`. Events and the ledger are pruned after
-`retention_days`.
+`retention_days`. The heartbeat keeps its last result in memory only, and its URL is a secret
+plugin setting kept by the host, not in this database.
 
 ## What's assumed about Cloudroom
 
@@ -332,5 +389,9 @@ fake host in `@cloudroom-dev/plugin-sdk/testing`), not against a running install
 - After `turn.failed` the thread reads `error` or `idle`, not `active`; `threads.retry` with a
   `sendAt` queues the retry and dispatches it through `message.dispatch` at that time.
 - Director threads have `originPluginId: 'director'` and Automations threads `'automations'`.
+- `bb.settings.define` with `secret: true` keeps the value server-side only, `get()` returns it to
+  the plugin, `experimental_set` stores it (null unsets) after the setting's schema accepts it, and
+  `onChange` fires on any write, including one from Cloudroom's own settings UI.
+- The plugin server has a global `fetch` that can reach the Kuma host.
 
 The live check (`scripts/validate-live.mjs`) exercises all of these on a real install.

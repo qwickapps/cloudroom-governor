@@ -1,5 +1,6 @@
 import { admit } from './admission.js';
 import type { GovernorCore } from './governor.js';
+import type { HeartbeatView } from './heartbeat.js';
 import { governsProvider, listPolicies } from './policies.js';
 import { accountDayBurn, type QuotaView } from './quota.js';
 import { getSettings } from './settings.js';
@@ -77,11 +78,13 @@ export interface StatusSnapshot {
   /** Providers (offered by the host, or seen in the last 24 h) that no policy covers for every model. */
   ungoverned: { provider: string; models: string[] }[];
   totals: { running: number; waiting: number; admitted24h: number; preempted24h: number; rateLimited24h: number };
+  /** The liveness heartbeat's last ping, when the plugin runs one (never the URL). */
+  heartbeat?: HeartbeatView;
 }
 
 const DAY = 86_400_000;
 
-export function snapshot(gov: GovernorCore, opts: { eventsLimit?: number; hostProviders?: string[] } = {}): StatusSnapshot {
+export function snapshot(gov: GovernorCore, opts: { eventsLimit?: number; hostProviders?: string[]; heartbeat?: HeartbeatView } = {}): StatusSnapshot {
   const { db } = gov;
   const now = gov.clock.now();
   const settings = getSettings(db);
@@ -238,5 +241,6 @@ export function snapshot(gov: GovernorCore, opts: { eventsLimit?: number; hostPr
       preempted24h: sum((p) => p.preempted24h),
       rateLimited24h: sum((p) => p.rateLimited24h),
     },
+    ...(opts.heartbeat ? { heartbeat: opts.heartbeat } : {}),
   };
 }

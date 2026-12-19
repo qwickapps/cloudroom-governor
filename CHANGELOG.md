@@ -16,6 +16,19 @@ Recovery from failed turns.
 - Settings: `recovery_enabled`, `recovery_max_attempts`, `recovery_backoff_ms`,
   `recovery_backoff_max_ms`, `recovery_storm_limit`, `recovery_retry_interactive`.
 
+Liveness heartbeat to Uptime Kuma.
+
+- The control loop pings a Kuma push URL at most every `heartbeat_interval_ms` (60 s; 15 s to
+  1 h) with `status=up`, or `status=down` and a short reason when the loop is far behind or
+  failing, a P0 turn has used no tokens for an hour, or `recovery_storm_limit` failed turns went
+  to a person in the last hour. `ping` is the loop's lag. If the governor stops, the pings stop.
+- `heartbeat_url` is a secret plugin setting (https only, kept by the host, never logged, put in
+  an event or sent to the pages). Set or clear it on the Settings page, which shows only set / not
+  set. Off when empty.
+- A ping times out after 5 s, never holds up or breaks the loop and is not retried before the
+  next interval. The dashboard and `status` show the last ping and the last error; a failure and a
+  refused (non-https) URL each get one event (`heartbeat_failed`, `heartbeat_rejected`).
+
 ## 0.4.0 (unreleased)
 
 Pools and reservations: one budget per upstream account, whatever lane its work comes through.

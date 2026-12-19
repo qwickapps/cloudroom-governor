@@ -112,6 +112,11 @@ export interface GovernorSettings {
   recovery_storm_limit: number;
   /** Also retry P1 threads (a person's own); off, the person sees the failure and decides. */
   recovery_retry_interactive: boolean;
+  /**
+   * How often the control loop pings the heartbeat URL (an Uptime Kuma push monitor), at most.
+   * The URL itself is a secret plugin setting (`heartbeat_url`), not stored here.
+   */
+  heartbeat_interval_ms: number;
 }
 
 export const DEFAULT_SETTINGS: GovernorSettings = {
@@ -166,6 +171,7 @@ export const DEFAULT_SETTINGS: GovernorSettings = {
   recovery_backoff_max_ms: 900_000,
   recovery_storm_limit: 12,
   recovery_retry_interactive: false,
+  heartbeat_interval_ms: 60_000,
 };
 
 type Validator = (v: unknown) => string | null;
@@ -229,6 +235,7 @@ const VALIDATORS: Record<keyof GovernorSettings, Validator> = {
   recovery_backoff_max_ms: isInt(1000, 86_400_000),
   recovery_storm_limit: isInt(1, 1000),
   recovery_retry_interactive: isBool,
+  heartbeat_interval_ms: isInt(15_000, 3_600_000),
 };
 
 export const SETTING_KEYS = Object.keys(VALIDATORS) as (keyof GovernorSettings)[];

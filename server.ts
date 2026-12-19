@@ -10,6 +10,7 @@ import {
 } from '@cloudroom-dev/plugin-sdk';
 import { z } from 'zod';
 import { GovernorCore, msg, systemClock, type Clock, type CloudroomPort, type DispatchInput } from './src/core/governor.js';
+import { Heartbeat, heartbeatUrlError, redact, type HeartbeatFetch, type HeartbeatView } from './src/core/heartbeat.js';
 import { explain, pools, simulate, type Change } from './src/core/insight.js';
 import { readingFromUsageLimits } from './src/core/quota.js';
 import type { FailedTurn } from './src/core/recovery.js';
@@ -63,18 +64,45 @@ const settingsSchema = z.object(
 
 const resultSchema = z.object({ ok: z.boolean(), error: z.string().nullable() });
 
+/**
+ * The heartbeat URL, a secret plugin setting: the host keeps it in a 0600 file and never sends it
+ * to the pages. Only https (or empty, for off) is accepted.
+ */
+export const HEARTBEAT_SETTINGS = {
+  heartbeat_url: {
+    type: 'string',
+    label: 'Heartbeat URL (Uptime Kuma push)',
+    description:
+      'An Uptime Kuma push URL (https). The governor pings it from its control loop every heartbeat_interval_ms with status up or down; Kuma raises an alert when the pings stop or say down. Empty turns the heartbeat off.',
+    secret: true,
+    experimental_schema: {
+      '~standard': {
+        version: 1,
+        vendor: 'usage-governor',
+        validate: (value: unknown) => {
+          if (typeof value !== 'string') return { issues: [{ message: 'heartbeat_url must be text' }] };
+          const error = heartbeatUrlError(value);
+          return error ? { issues: [{ message: error }] } : { value };
+        },
+      },
+    },
+  },
+} as const;
+
 export const rpcContract = defineRpcContract({
   status: { input: z.null(), output: z.any() },
   'policies.list': { input: z.null(), output: z.object({ policies: z.array(policySchema) }) },
   'policies.upsert': { input: policyPatchSchema, output: resultSchema.extend({ policy: policySchema.nullable() }) },
   'policies.delete': { input: z.object({ id: z.string() }).strict(), output: resultSchema },
-  'settings.get': { input: z.null(), output: z.object({ settings: settingsSchema, defaults: settingsSchema }) },
+  'settings.get': { input: z.null(), output: z.object({ settings: settingsSchema, defaults: settingsSchema, heartbeatUrlSet: z.boolean() }) },
   'settings.update': { input: settingsSchema.partial().strict(), output: resultSchema.extend({ settings: settingsSchema }) },
   'threads.setPriority': {
     input: z.object({ threadId: z.string().min(1), priority: z.number().int().min(0).max(3), role: z.enum(ROLES).optional() }).strict(),
     output: resultSchema,
   },
   recheck: { input: z.null(), output: resultSchema },
+  // Set or clear (null or empty) the heartbeat URL. The answer says only whether one is set.
+  'heartbeat.set': { input: z.object({ url: z.string().max(2000).nullable() }).strict(), output: resultSchema.extend({ heartbeatUrlSet: z.boolean() }) },
   // Read-only: the account pools, why a thread waits, and what a change would do (nothing applies).
   pools: { input: z.null(), output: z.any() },
   'threads.explain': { input: z.object({ threadId: z.string().min(1) }).strict(), output: z.any() },
@@ -184,6 +212,8 @@ export function toDispatchInput(ctx: MessageDispatchHookContext, metadata: Recor
 export interface PluginOptions {
   clock?: Clock;
   port?: (bb: RoomPluginApi) => CloudroomPort;
+  /** The heartbeat's fetch (tests pass their own); the global fetch otherwise. */
+  fetch?: HeartbeatFetch;
 }
 
 export function createPlugin(options: PluginOptions = {}) {
@@ -201,6 +231,31 @@ export function createPlugin(options: PluginOptions = {}) {
         // no clients connected
       }
     };
+
+    // Liveness heartbeat. The URL is read once here and kept current through onChange; it is
+    // never logged, put in an event or returned to the pages.
+    const heartbeatSettings = bb.settings.define(HEARTBEAT_SETTINGS);
+    let heartbeatUrl = '';
+    try {
+      heartbeatUrl = ((await heartbeatSettings.get()).heartbeat_url ?? '').trim();
+    } catch (err) {
+      bb.log.warn(`reading the heartbeat setting failed: ${msg(err).slice(0, 200)}`);
+    }
+    const heartbeat = new Heartbeat({
+      db,
+      clock,
+      url: () => heartbeatUrl,
+      fetch: options.fetch,
+      log: (level, m) => bb.log[level](m),
+      event: (kind, f) => core.event(kind, f),
+    });
+    heartbeatSettings.onChange((next) => {
+      const url = (next.heartbeat_url ?? '').trim();
+      if (url === heartbeatUrl) return;
+      heartbeatUrl = url;
+      heartbeat.reset();
+      changed();
+    });
 
     // The checkpoint every message passes through. Fail open: a governor bug must never stall the fleet.
     // Providers the host offers, for the "not governed" list. Cached; refreshed every 10 minutes.
@@ -268,19 +323,27 @@ export function createPlugin(options: PluginOptions = {}) {
     bb.background.service('control-loop', {
       async start(signal) {
         while (!signal.aborted) {
+          let ok = true;
           try {
+            heartbeat.passStarted();
             await core.tick();
             changed();
           } catch (err) {
+            ok = false;
             bb.log.warn(`control loop pass failed: ${msg(err)}`);
           }
+          heartbeat.passEnded(ok);
+          // Not awaited: a slow or failing ping never holds up the loop (beat never rejects).
+          void heartbeat.beat().then((r) => {
+            if (r) changed();
+          });
           await sleep(getSettings(db).tick_interval_ms, signal);
         }
       },
     });
 
     bb.rpc.register(rpcContract, {
-      status: async () => snapshot(core, { hostProviders: await hostProviders() }),
+      status: async () => snapshot(core, { hostProviders: await hostProviders(), heartbeat: heartbeat.view() }),
       'policies.list': () => ({ policies: listPolicies(db) }),
       'policies.upsert': async (input) => {
         try {
@@ -305,7 +368,7 @@ export function createPlugin(options: PluginOptions = {}) {
           throw err;
         }
       },
-      'settings.get': () => ({ settings: getSettings(db), defaults: DEFAULT_SETTINGS }),
+      'settings.get': () => ({ settings: getSettings(db), defaults: DEFAULT_SETTINGS, heartbeatUrlSet: heartbeatUrl !== '' }),
       'settings.update': async (patch) => {
         try {
           const settings = updateSettings(db, patch);
@@ -328,12 +391,29 @@ export function createPlugin(options: PluginOptions = {}) {
         await core.recheck();
         return { ok: true, error: null };
       },
+      'heartbeat.set': async ({ url }) => {
+        const next = (url ?? '').trim();
+        const error = heartbeatUrlError(next);
+        if (error) return { ok: false, error, heartbeatUrlSet: heartbeatUrl !== '' };
+        try {
+          await heartbeatSettings.experimental_set({ heartbeat_url: next === '' ? null : next });
+        } catch (err) {
+          return { ok: false, error: `not saved: ${redact(msg(err), next)}`, heartbeatUrlSet: heartbeatUrl !== '' };
+        }
+        if (next !== heartbeatUrl) {
+          heartbeatUrl = next;
+          heartbeat.reset();
+        }
+        core.event('settings_updated', { detail: next ? 'heartbeat_url set' : 'heartbeat_url cleared' });
+        changed();
+        return { ok: true, error: null, heartbeatUrlSet: heartbeatUrl !== '' };
+      },
       pools: () => ({ pools: pools(core) }),
       'threads.explain': ({ threadId }) => explain(core, threadId),
       simulate: (change) => simulate(core, change as Change),
     });
 
-    bb.cli.register(buildCli(bb, core, clock, hostProviders));
+    bb.cli.register(buildCli(bb, core, clock, hostProviders, () => heartbeat.view()));
   };
 }
 
@@ -367,6 +447,16 @@ function fmtTokens(n: number): string {
   return n >= 1e6 ? `${(n / 1e6).toFixed(2)}M` : n >= 1e3 ? `${(n / 1e3).toFixed(1)}k` : String(n);
 }
 
+/** One line on the heartbeat, for the CLI (the dashboard has its own). Never includes the URL. */
+export function heartbeatLine(h: HeartbeatView): string {
+  if (!h.configured) return 'off (no heartbeat_url)';
+  const t = (at: number) => new Date(at).toISOString().slice(11, 19);
+  const parts = [`every ${Math.round(h.intervalMs / 1000)} s`];
+  parts.push(h.lastSent ? `last sent ${t(h.lastSent.at)} UTC (${h.lastSent.status}: ${h.lastSent.msg})` : 'nothing sent yet');
+  if (h.lastError) parts.push(`${h.failing ? 'failing' : 'last error'} ${t(h.lastError.at)} UTC: ${h.lastError.error}`);
+  return parts.join(' · ');
+}
+
 function json(v: unknown) {
   return { exitCode: 0, stdout: `${JSON.stringify(v, null, 2)}\n` };
 }
@@ -386,7 +476,13 @@ function operatorOnly(ctx: { threadId?: string }, what: string): void {
   }
 }
 
-export function buildCli(bb: RoomPluginApi, core: GovernorCore, clock: Clock, hostProviders: () => Promise<string[]> = async () => []) {
+export function buildCli(
+  bb: RoomPluginApi,
+  core: GovernorCore,
+  clock: Clock,
+  hostProviders: () => Promise<string[]> = async () => [],
+  heartbeatView: () => HeartbeatView | null = () => null,
+) {
   const db = core.db;
   return defineCli({
     name: 'usage-governor',
@@ -398,9 +494,13 @@ export function buildCli(bb: RoomPluginApi, core: GovernorCore, clock: Clock, ho
         summary: 'Slots, waiting threads and budget use per model',
         options: { json: { type: 'boolean', description: 'Print JSON' } },
         async run({ options }) {
-          const s = snapshot(core, { eventsLimit: 20, hostProviders: await hostProviders() });
+          const s = snapshot(core, { eventsLimit: 20, hostProviders: await hostProviders(), heartbeat: heartbeatView() ?? undefined });
           if (options.json) return json(s);
-          const lines = [`running ${s.totals.running} · waiting ${s.totals.waiting} · last 24h: ${s.totals.admitted24h} started, ${s.totals.preempted24h} preempted, ${s.totals.rateLimited24h} rate limited`, ''];
+          const lines = [
+            `running ${s.totals.running} · waiting ${s.totals.waiting} · last 24h: ${s.totals.admitted24h} started, ${s.totals.preempted24h} preempted, ${s.totals.rateLimited24h} rate limited`,
+            ...(s.heartbeat ? [`heartbeat: ${heartbeatLine(s.heartbeat)}`] : []),
+            '',
+          ];
           for (const p of s.policies) {
             const pol = p.policy;
             lines.push(

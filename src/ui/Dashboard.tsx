@@ -1,6 +1,7 @@
 import { useBbNavigate, useRealtime, useRpc } from '@cloudroom-dev/plugin-sdk/app';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { rpcContract } from '../../server.js';
+import type { HeartbeatView } from '../core/heartbeat.js';
 import type { PolicyStats, StatusSnapshot, ThreadRow } from '../core/stats.js';
 import { ago, clock, fmtTokens, P_BG, P_LABEL, P_TEXT, pct } from './format.js';
 
@@ -55,6 +56,7 @@ export function Dashboard() {
           kept for P0
         </span>
       </div>
+      {snap.heartbeat && <HeartbeatLine h={snap.heartbeat} />}
       <p className="text-xs text-muted-foreground">
         The governor decides when a turn may start. A turn that is already running is not cut short, except that at a hard stop running P2 and P3
         threads are stopped and asked to carry on later.
@@ -113,6 +115,23 @@ export function Dashboard() {
           </table>
         )}
       </section>
+    </div>
+  );
+}
+
+/** Off, or when the last ping went out and the last error. Never shows the URL. */
+function HeartbeatLine({ h }: { h: HeartbeatView }) {
+  if (!h.configured)
+    return (
+      <div className="text-xs text-muted-foreground" data-testid="heartbeat">
+        <span className="font-semibold">Heartbeat:</span> off. Set an Uptime Kuma push URL in Settings to be told when the governor stops.
+      </div>
+    );
+  return (
+    <div className={`text-xs ${h.failing ? 'text-destructive' : 'text-muted-foreground'}`} data-testid="heartbeat">
+      <span className="font-semibold">Heartbeat:</span> every {Math.round(h.intervalMs / 1000)} s ·{' '}
+      {h.lastSent ? `last sent ${clock(h.lastSent.at)} (${h.lastSent.status}: ${h.lastSent.msg})` : 'nothing sent yet'}
+      {h.lastError ? ` · ${h.failing ? 'failing' : 'last error'} ${clock(h.lastError.at)}: ${h.lastError.error}` : ''}
     </div>
   );
 }

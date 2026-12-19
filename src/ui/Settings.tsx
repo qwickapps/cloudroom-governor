@@ -92,12 +92,14 @@ const SETTING_LABELS: Record<keyof GovernorSettings, [string, string?]> = {
   recovery_backoff_max_ms: ['Longest wait between retries (ms)'],
   recovery_storm_limit: ['Most retries per policy in an hour', 'past this, failures are left for you'],
   recovery_retry_interactive: ['Also retry your own (P1) threads', 'off: you see the failure and decide'],
+  heartbeat_interval_ms: ['Heartbeat every (ms)', 'how often the Uptime Kuma push URL below is pinged; set the monitor to at least twice this'],
 };
 
 export function SettingsView() {
   const rpc = useRpc<typeof rpcContract>();
   const [policies, setPolicies] = useState<ModelPolicy[] | null>(null);
   const [settings, setSettings] = useState<GovernorSettings | null>(null);
+  const [heartbeatUrlSet, setHeartbeatUrlSet] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
 
   const load = useCallback(async () => {
@@ -105,6 +107,7 @@ export function SettingsView() {
       const [p, s] = await Promise.all([rpc.call('policies.list', null), rpc.call('settings.get', null)]);
       setPolicies(p.policies as ModelPolicy[]);
       setSettings(s.settings as GovernorSettings);
+      setHeartbeatUrlSet(s.heartbeatUrlSet);
       setLoadError(null);
     } catch (err) {
       setLoadError(err instanceof Error ? err.message : String(err));
@@ -148,6 +151,7 @@ export function SettingsView() {
       <section>
         <h2 className="text-sm font-semibold text-foreground">Global settings</h2>
         <GlobalForm settings={settings} onSaved={setSettings} />
+        <HeartbeatUrlForm isSet={heartbeatUrlSet} onSaved={setHeartbeatUrlSet} />
       </section>
     </div>
   );
@@ -281,6 +285,63 @@ function GlobalForm({ settings, onSaved }: { settings: GovernorSettings; onSaved
         <button type="submit" className="rounded-md bg-primary px-3 py-1.5 text-sm text-primary-foreground">
           Save settings
         </button>
+        {msg && <span className={`text-xs ${msg.ok ? 'text-emerald-600' : 'text-destructive'}`} role="status">{msg.text}</span>}
+      </div>
+    </form>
+  );
+}
+
+/**
+ * The heartbeat URL is a secret: the page never receives it, only whether one is set. Typing a new
+ * one replaces it; Clear turns the heartbeat off.
+ */
+function HeartbeatUrlForm({ isSet, onSaved }: { isSet: boolean; onSaved: (isSet: boolean) => void }) {
+  const rpc = useRpc<typeof rpcContract>();
+  const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [value, setValue] = useState('');
+
+  async function save(url: string | null) {
+    const r = await rpc.call('heartbeat.set', { url });
+    setMsg(r.ok ? { ok: true, text: url ? 'Saved' : 'Cleared' } : { ok: false, text: r.error ?? 'Not saved' });
+    if (r.ok) setValue('');
+    onSaved(r.heartbeatUrlSet);
+  }
+
+  return (
+    <form
+      onSubmit={(e) => {
+        e.preventDefault();
+        void save(value.trim());
+      }}
+      className="mt-2 rounded-lg border border-border bg-card p-3"
+      data-form="heartbeat-url"
+    >
+      <label className="flex flex-col gap-1 text-xs text-muted-foreground">
+        <span>
+          Heartbeat URL (Uptime Kuma push): <span className="font-semibold text-foreground" data-testid="heartbeat-url-state">{isSet ? 'set' : 'not set'}</span>
+        </span>
+        <input
+          name="heartbeat_url"
+          type="password"
+          autoComplete="off"
+          value={value}
+          onChange={(e) => setValue(e.target.value)}
+          placeholder={isSet ? 'Type a new https URL to replace it' : 'https://your-kuma/api/push/…'}
+          className="rounded-md border border-border bg-background px-2 py-1.5 text-sm text-foreground"
+        />
+        <span className="text-[11px]">
+          Pinged every heartbeat interval with status up or down; Kuma alerts when the pings stop or say down. https only. Kept as a secret and never shown again.
+        </span>
+      </label>
+      <div className="mt-3 flex items-center gap-2">
+        <button type="submit" className="rounded-md bg-primary px-3 py-1.5 text-sm text-primary-foreground" disabled={value.trim() === ''}>
+          Save URL
+        </button>
+        {isSet && (
+          <button type="button" onClick={() => void save(null)} className="rounded-md border border-border px-3 py-1.5 text-sm text-destructive">
+            Clear
+          </button>
+        )}
         {msg && <span className={`text-xs ${msg.ok ? 'text-emerald-600' : 'text-destructive'}`} role="status">{msg.text}</span>}
       </div>
     </form>

@@ -1,6 +1,7 @@
 import { createFakePluginHost, makeMessageDispatchHookContext, makeThreadResponse, makeTurnFailedEvent } from '@cloudroom-dev/plugin-sdk/testing';
 import { afterEach, describe, expect, it } from 'vitest';
 import { createPlugin } from '../../server.js';
+import type { HeartbeatFetch } from '../../src/core/heartbeat.js';
 import type { StatusSnapshot } from '../../src/core/stats.js';
 import { FakeClock } from '../helpers.js';
 
@@ -10,7 +11,7 @@ type Status = 'active' | 'idle' | 'error';
  * Load the plugin into the SDK's fake host, with the real `bb.sdk` port. The fake thread
  * store answers `threads.get`, `threads.stop`, `threads.send` and token events.
  */
-async function load() {
+async function load(opts: { settings?: Record<string, string | number | boolean>; fetch?: HeartbeatFetch } = {}) {
   const clock = new FakeClock();
   const threads = new Map<string, { status: Status; tokens: number | null; cached: number; metadata: Record<string, unknown> }>();
   const sent: { threadId: string; text: string }[] = [];
@@ -23,6 +24,7 @@ async function load() {
   };
   const host = createFakePluginHost({
     pluginId: 'usage-governor',
+    ...(opts.settings ? { settings: opts.settings } : {}),
     sdk: {
       threads: {
         get: ({ threadId }) => makeThreadResponse({ id: threadId, status: thread(threadId).status }),
@@ -58,7 +60,7 @@ async function load() {
       } as never,
     },
   });
-  await createPlugin({ clock })(host.bb);
+  await createPlugin({ clock, fetch: opts.fetch })(host.bb);
   const hook = host.harness.registrations.hooks['message.dispatch'];
   if (!hook) throw new Error('dispatch hook not registered');
   const dispatch = async (id: string, over: { parent?: string; origin?: string; provider?: string; model?: string; join?: boolean } = {}) =>
@@ -84,8 +86,8 @@ afterEach(async () => {
   for (const d of disposers) await d();
   disposers = [];
 });
-async function plugin() {
-  const p = await load();
+async function plugin(opts: Parameters<typeof load>[0] = {}) {
+  const p = await load(opts);
   disposers.push(() => p.harness.dispose());
   return p;
 }
@@ -380,5 +382,109 @@ describe('review fixes through the plugin', () => {
     expect((await harness.runCli(['priority', 'agent-1', '0'])).exitCode).toBe(0);
     expect((await harness.runCli(['policy', 'set', 'local-qwen', '--max-concurrent', '6'])).exitCode).toBe(0);
     expect((await harness.runCli(['settings', 'set', 'cache_read_weight', '0'])).exitCode).toBe(0);
+  });
+});
+
+describe('liveness heartbeat', () => {
+  const TOKEN = 'pluginKumaToken77';
+  const URL_OK = `https://kuma.example/api/push/${TOKEN}`;
+  const pings = () => {
+    const urls: URL[] = [];
+    const fetch: HeartbeatFetch = async (url) => {
+      urls.push(new URL(url));
+      return { ok: true, status: 200, text: async () => '{"ok":true}' };
+    };
+    return { urls, fetch };
+  };
+  const runLoop = async (harness: Awaited<ReturnType<typeof plugin>>['harness']) => {
+    const svc = harness.runService('control-loop');
+    await new Promise((r) => setTimeout(r, 20));
+    svc.controller.abort();
+    await svc.done;
+    await new Promise((r) => setTimeout(r, 0));
+  };
+
+  it('declares the URL as a secret setting and the interval as a governor setting', async () => {
+    const { harness } = await plugin();
+    expect(harness.registrations.settingsDescriptors.heartbeat_url).toMatchObject({ type: 'string', secret: true });
+    const s = (await harness.callRpc('settings.get')) as { settings: { heartbeat_interval_ms: number }; heartbeatUrlSet: boolean };
+    expect(s).toMatchObject({ settings: { heartbeat_interval_ms: 60_000 }, heartbeatUrlSet: false });
+    expect(await harness.callRpc('settings.update', { heartbeat_interval_ms: 1000 })).toMatchObject({ ok: false });
+  });
+
+  it('is off without a URL: the loop sends nothing and the dashboard says off', async () => {
+    const { urls, fetch } = pings();
+    const { harness, status } = await plugin({ fetch });
+    await runLoop(harness);
+    expect(urls).toEqual([]);
+    expect((await status()).heartbeat).toMatchObject({ configured: false, lastSent: null });
+  });
+
+  it('pings the URL from the control loop and shows the last ping, never the URL', async () => {
+    const { urls, fetch } = pings();
+    const { harness, status, dispatch, clock } = await plugin({ settings: { heartbeat_url: URL_OK }, fetch });
+    await dispatch('t1');
+    await runLoop(harness);
+    expect(urls).toHaveLength(1);
+    expect(urls[0]!.pathname).toBe(`/api/push/${TOKEN}`);
+    expect(urls[0]!.searchParams.get('status')).toBe('up');
+    expect(urls[0]!.searchParams.get('msg')).toBe('ok: 1 running, 0 held');
+    const s = await status();
+    expect(s.heartbeat).toMatchObject({ configured: true, intervalMs: 60_000, lastSent: { status: 'up', at: clock.now() }, lastError: null });
+
+    // Within the interval the next pass sends nothing; after it, it does.
+    await runLoop(harness);
+    expect(urls).toHaveLength(1);
+    clock.advance(60_000);
+    await runLoop(harness);
+    expect(urls).toHaveLength(2);
+
+    const cli = await harness.runCli(['status']);
+    expect(cli.stdout).toMatch(/heartbeat: every 60 s · last sent .* \(up: ok: 1 running, 0 held\)/);
+    const everything = JSON.stringify({ s: await status(), cli: cli.stdout, settings: await harness.callRpc('settings.get'), logs: harness.logEntries });
+    expect(everything).not.toContain(TOKEN);
+  });
+
+  it('records a failing ping without the URL and keeps the loop running', async () => {
+    const fetch: HeartbeatFetch = async (url) => {
+      throw new Error(`getaddrinfo ENOTFOUND for ${url}`);
+    };
+    const { harness, status } = await plugin({ settings: { heartbeat_url: URL_OK }, fetch });
+    await runLoop(harness);
+    const s = await status();
+    expect(s.heartbeat).toMatchObject({ failing: true, lastSent: null, lastError: { error: expect.stringMatching(/ENOTFOUND/) } });
+    expect(s.recentEvents.some((e) => e.kind === 'heartbeat_failed')).toBe(true);
+    expect(JSON.stringify({ s, logs: harness.logEntries })).not.toContain(TOKEN);
+  });
+
+  it('refuses a plain http URL stored outside the page: nothing is sent', async () => {
+    const { urls, fetch } = pings();
+    const { harness, status } = await plugin({ settings: { heartbeat_url: `http://kuma.example/api/push/${TOKEN}` }, fetch });
+    await runLoop(harness);
+    expect(urls).toEqual([]);
+    const s = await status();
+    expect(s.recentEvents.some((e) => e.kind === 'heartbeat_rejected')).toBe(true);
+    expect(JSON.stringify({ s, logs: harness.logEntries })).not.toContain(TOKEN);
+  });
+
+  it('sets and clears the URL through rpc, refusing http, and answers only set or not set', async () => {
+    const { urls, fetch } = pings();
+    const { harness } = await plugin({ fetch });
+    const bad = (await harness.callRpc('heartbeat.set', { url: `http://kuma.example/api/push/${TOKEN}` })) as { ok: boolean; error: string; heartbeatUrlSet: boolean };
+    expect(bad).toMatchObject({ ok: false, heartbeatUrlSet: false });
+    expect(bad.error).toMatch(/https/);
+    expect(bad.error).not.toContain(TOKEN);
+
+    const good = await harness.callRpc('heartbeat.set', { url: ` ${URL_OK} ` });
+    expect(good).toEqual({ ok: true, error: null, heartbeatUrlSet: true });
+    expect(JSON.stringify(good)).not.toContain(TOKEN);
+    expect(await harness.callRpc('settings.get')).toMatchObject({ heartbeatUrlSet: true });
+    await runLoop(harness);
+    expect(urls).toHaveLength(1);
+    expect(urls[0]!.pathname).toBe(`/api/push/${TOKEN}`);
+
+    expect(await harness.callRpc('heartbeat.set', { url: null })).toEqual({ ok: true, error: null, heartbeatUrlSet: false });
+    const events = ((await harness.callRpc('status')) as StatusSnapshot).recentEvents.filter((e) => e.kind === 'settings_updated').map((e) => e.detail);
+    expect(events).toEqual(['heartbeat_url cleared', 'heartbeat_url set']);
   });
 });
