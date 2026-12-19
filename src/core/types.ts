@@ -118,7 +118,9 @@ export type EventKind =
   | 'returned'
   | 'reroute_failed'
   | 'auto_policy'
-  | 'lane_manual';
+  | 'lane_manual'
+  | 'retry_scheduled'
+  | 'recovery_escalated';
 
 export interface GovernorEvent {
   id: number;
