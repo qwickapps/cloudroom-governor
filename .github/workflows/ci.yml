@@ -14,6 +14,25 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  migrations:
+    name: Migrations only append
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Fetch main and the rupa channel
+        run: |
+          base="${{ github.base_ref || 'main' }}"
+          git fetch --no-tags --depth=1 origin "$base:refs/remotes/origin/$base"
+          git fetch --no-tags --depth=1 origin rupa:refs/remotes/origin/rupa || echo "no rupa branch yet"
+      - name: Check migrations against main (fails) and rupa (warns)
+        run: node scripts/check-migrations.mjs "origin/${{ github.base_ref || 'main' }}" warn:origin/rupa
+
   test:
     name: ${{ matrix.os }} / node ${{ matrix.node }}
     runs-on: ${{ matrix.os }}
