@@ -14,8 +14,10 @@ Keep each model's thread count, launch rate and usage under control, pace every 
 - A pace forecast that holds P3, then P2, when a usage window would run out before it resets.
 - When a P0 thread finds every slot taken, the newest P2 or P3 thread is stopped and asked to carry on once a slot frees.
 - A hold on the whole model after a provider rate limit, until the provider's reset time.
-- A dashboard of slots, budgets, burn rate, running and held threads, and recent events.
-- A settings page for policies and global options.
+- An overview of each account's week and 5-hour window, with use, forecast and pace line, and what is running and waiting.
+- Why each thread waits, and what you can do about it.
+- Ask: questions and changes in your own words; a change waits for your OK with its forecast.
+- Presets, settings, a history of every change with Undo, and live logs with filters and paging.
 
 ## How it works
 

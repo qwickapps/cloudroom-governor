@@ -3,15 +3,16 @@ import { createFakePluginHost, makeMessageDispatchHookContext, makeThreadRespons
 import { loadPluginApp, renderSlot } from '@cloudroom-dev/plugin-sdk/testing/app';
 import { cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import app from '../../app.js';
+import app, { parseRoute } from '../../app.js';
 import { createPlugin, type rpcContract } from '../../server.js';
 import type { PluginRpcTestHandlers } from '@cloudroom-dev/plugin-sdk/testing/app';
 import { FakeClock } from '../helpers.js';
+import type { Complete } from '../../src/core/ask.js';
 
 afterEach(() => cleanup());
 
 /** A real plugin backend in the SDK's fake host; the pages talk to it through rpc. */
-async function backend() {
+async function backend(opts: { complete?: Complete | null } = {}) {
   const clock = new FakeClock(Date.now());
   const host = createFakePluginHost({
     pluginId: 'usage-governor',
@@ -39,7 +40,7 @@ async function backend() {
       } as never,
     },
   });
-  await createPlugin({ clock })(host.bb);
+  await createPlugin({ clock, complete: opts.complete ?? null })(host.bb);
   const hook = host.harness.registrations.hooks['message.dispatch']!;
   const dispatch = (id: string, over: { parent?: string; origin?: string } = {}) =>
     hook(
@@ -63,74 +64,177 @@ describe('app registration', () => {
   });
 });
 
-describe('dashboard', () => {
-  it('shows slots, the P0 reserve, running and held threads with reasons', async () => {
-    const { dispatch, clock, rpc } = await backend();
+async function readQuota(host: Awaited<ReturnType<typeof backend>>['host']) {
+  const svc = host.harness.runService('control-loop');
+  await new Promise((r) => setTimeout(r, 20));
+  svc.controller.abort();
+  await svc.done;
+}
+
+async function open(subPath: string, b: Awaited<ReturnType<typeof backend>>) {
+  const captured = await loadPluginApp(app);
+  return renderSlot(captured.navPanels[0]!, { subPath }, { rpc: b.rpc, pluginId: 'usage-governor' });
+}
+
+describe('route parsing', () => {
+  it('splits the tab, the rest and the query', () => {
+    expect(parseRoute('threads/abc%20d')).toMatchObject({ tab: 'threads', rest: 'abc d' });
+    expect(parseRoute('ask?q=why').params.get('q')).toBe('why');
+    expect(parseRoute('logs?thread=t1').params.get('thread')).toBe('t1');
+    expect(parseRoute('nonsense').tab).toBe('');
+  });
+});
+
+describe('overview', () => {
+  it('leads with what is running and waiting, shows the accounts, and links a waiting thread to its explanation', async () => {
+    const b = await backend();
     for (const id of ['a', 'b', 'c', 'd']) {
-      await dispatch(id, { parent: 'lead' });
-      clock.advance(2000);
+      await b.dispatch(id, { parent: 'lead' });
+      b.clock.advance(2000);
     }
-    await dispatch('boss', { origin: 'director' });
-
-    const captured = await loadPluginApp(app);
-    const view = renderSlot(captured.navPanels[0]!, { subPath: '' }, { rpc, pluginId: 'usage-governor' });
-    const card = await screen.findByTestId('policy-card-local-qwen');
-    const slots = card.querySelectorAll('[data-slot]');
-    expect(slots).toHaveLength(4);
-    expect([...slots].map((s) => s.getAttribute('data-slot')).sort()).toEqual(['p0', 'p2', 'p2', 'p2']);
-    expect(card.querySelectorAll('[data-reserved="yes"]').length).toBe(1);
-    expect(within(card).getByTestId('hold-reason').textContent).toMatch(/4 of 4 threads running/);
-
-    const running = screen.getByTestId('governor-running');
-    expect(within(running).getByText('Thread boss')).toBeTruthy();
-    const held = screen.getByTestId('governor-held');
-    expect(within(held).getByText('Thread d')).toBeTruthy();
-    expect(held.textContent).toMatch(/shared slots/);
-
-    // Clicking a thread opens it in Cloudroom.
-    fireEvent.click(within(running).getByText('Thread boss'));
-    expect(view.inspection.navigateCalls.at(-1)).toMatchObject({ method: 'toThread' });
-
-    // Changing a tier calls the backend.
-    fireEvent.change(within(held).getByLabelText('Tier for Thread d'), { target: { value: '0' } });
-    await waitFor(() => expect(view.inspection.rpcCalls.some((c) => c.method === 'threads.setPriority')).toBe(true));
+    await b.dispatch('boss', { origin: 'director' });
+    await readQuota(b.host);
+    const view = await open('', b);
+    await screen.findByTestId('optimus-overview');
+    expect(screen.getByRole('heading', { level: 1 }).textContent).toMatch(/4 threads running\. 1 is waiting\./);
+    // Codex's account windows, read live, with a bar each.
+    await waitFor(() => expect(screen.getByText('Codex this week')).toBeTruthy());
+    expect(screen.getByText('Codex 5-hour window')).toBeTruthy();
+    expect(screen.getAllByRole('img', { name: /Codex this week: 40% used/ }).length).toBe(1);
+    // The local lane shows its slots, all four busy.
+    expect(screen.getByRole('img', { name: '4 of 4 slots busy' })).toBeTruthy();
+    // pi had no policy and got one by itself; nothing listed as not governed for it.
+    expect(screen.getByText('Thread d')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Explain' }));
+    expect(view.inspection.navigateCalls.at(-1)).toMatchObject({ method: 'toPluginPanel' });
+    expect(JSON.stringify(view.inspection.navigateCalls.at(-1))).toContain('threads/d');
   });
 
   it('refreshes when the backend says something changed', async () => {
-    const { dispatch, rpc } = await backend();
-    const captured = await loadPluginApp(app);
-    const view = renderSlot(captured.navPanels[0]!, { subPath: '' }, { rpc, pluginId: 'usage-governor' });
-    await screen.findByTestId('policy-card-local-qwen');
-    await dispatch('late');
+    const b = await backend();
+    const view = await open('', b);
+    await screen.findByTestId('optimus-overview');
+    expect(screen.getByRole('heading', { level: 1 }).textContent).toMatch(/Nothing is running/);
+    await b.dispatch('late');
     await view.behavior.emitRealtime('changed', null);
-    await waitFor(() => expect(within(screen.getByTestId('governor-running')).getByText('Thread late')).toBeTruthy());
+    await waitFor(() => expect(screen.getByRole('heading', { level: 1 }).textContent).toMatch(/1 thread running/));
+  });
+
+  it('sends a question from the overview to Ask', async () => {
+    const b = await backend();
+    const view = await open('', b);
+    await screen.findByTestId('optimus-overview');
+    fireEvent.change(screen.getByLabelText('Ask Optimus'), { target: { value: 'why so slow?' } });
+    fireEvent.submit(screen.getByLabelText('Ask Optimus').closest('form')!);
+    expect(JSON.stringify(view.inspection.navigateCalls.at(-1))).toContain('ask?q=why%20so%20slow%3F');
   });
 });
 
-describe('dashboard budget and coverage', () => {
-  it('shows account usage windows, the fallback note, the start-gate note and ungoverned providers', async () => {
-    const { rpc, host } = await backend();
-    const svc = host.harness.runService('control-loop');
-    await new Promise((r) => setTimeout(r, 20));
-    svc.controller.abort();
-    await svc.done;
-    const captured = await loadPluginApp(app);
-    renderSlot(captured.navPanels[0]!, { subPath: '' }, { rpc, pluginId: 'usage-governor' });
-    const codex = await screen.findByTestId('policy-card-codex');
-    const windows = within(codex).getByTestId('quota-windows');
-    expect(windows.querySelector('[data-window="5h"]')!.textContent).toMatch(/5h: 20\.0%/);
-    expect(windows.querySelector('[data-window="weekly"]')!.textContent).toMatch(/weekly: 40\.0%/);
-    expect(within(codex).getByText(/Account usage/)).toBeTruthy();
-    // The tightest window's pace line: the weekly one, a day before its reset (day 7 allows 90%).
-    expect(within(codex).getByTestId('pace-line').textContent).toMatch(/Pace line \(codex 5h\)|Pace line \(codex weekly\)/);
-    const claude = screen.getByTestId('policy-card-claude-code');
-    expect(within(claude).getByTestId('budget-note').textContent).toMatch(/new work follows the token budget and nothing running is stopped/);
-    // pi had no policy: the governor added one by itself.
-    expect(screen.getByTestId('policy-card-auto-pi')).toBeTruthy();
-    expect(screen.getByText(/not cut short/)).toBeTruthy();
+describe('threads', () => {
+  it("explains why a thread waits and changes its priority, which History can undo", async () => {
+    const b = await backend();
+    for (const id of ['a', 'b', 'c', 'd']) {
+      await b.dispatch(id, { parent: 'lead' });
+      b.clock.advance(2000);
+    }
+    const view = await open('threads/d', b);
+    await screen.findByTestId('optimus-threads');
+    await waitFor(() => expect(screen.getByRole('heading', { level: 2, name: /shared slots|slots/i })).toBeTruthy());
+    expect(screen.getByText('What you can do')).toBeTruthy();
+    fireEvent.change(screen.getByLabelText('Priority'), { target: { value: '0' } });
+    await waitFor(() => expect(view.inspection.rpcCalls.some((c) => c.method === 'changes.apply')).toBe(true));
+    await waitFor(() => expect(screen.getByRole('status').textContent).toMatch(/Priority is Urgent now/));
+    const changes = (await b.host.harness.callRpc('changes.list', {})) as { changes: { id: number; title: string; canUndo: boolean }[] };
+    expect(changes.changes[0]).toMatchObject({ title: 'Thread d: priority Urgent', canUndo: true });
+    await b.host.harness.callRpc('changes.undo', { id: changes.changes[0]!.id });
+    const ex = (await b.host.harness.callRpc('threads.explain', { threadId: 'd' })) as { priority: number };
+    expect(ex.priority).toBe(2);
   });
 });
 
+describe('ask', () => {
+  it('shows a proposed change with its forecast, applies it, and History undoes it', async () => {
+    const complete: Complete = async () => ({
+      reply: 'I can do that by keeping more of each window back.',
+      threadId: null,
+      change: { title: 'Be more careful', tradeoff: 'Background work waits a little more.', ops: [{ kind: 'settings', json: '{"patch":{"pace_reserve_pct":25}}' }] },
+    });
+    const b = await backend({ complete });
+    await open('ask', b);
+    await screen.findByTestId('optimus-ask');
+    fireEvent.change(screen.getByPlaceholderText(/describe a change/), { target: { value: 'Be more careful with Claude' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+    await screen.findByText('I can do that by keeping more of each window back.');
+    expect(screen.getByText('How hard to use each account')).toBeTruthy();
+    expect(screen.getByText('Careful (ends near 75%)')).toBeTruthy();
+    expect(screen.getByText('Background work waits a little more.')).toBeTruthy();
+    // Nothing applies until Apply.
+    expect(((await b.host.harness.callRpc('settings.get')) as { settings: { pace_reserve_pct: number } }).settings.pace_reserve_pct).toBe(10);
+    fireEvent.click(screen.getByRole('button', { name: 'Apply change' }));
+    await waitFor(async () => expect(((await b.host.harness.callRpc('settings.get')) as { settings: { pace_reserve_pct: number } }).settings.pace_reserve_pct).toBe(25));
+    cleanup();
+    await open('history', b);
+    await screen.findByText('Be more careful');
+    expect(screen.getByText('You, from Ask')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
+    await waitFor(async () => expect(((await b.host.harness.callRpc('settings.get')) as { settings: { pace_reserve_pct: number } }).settings.pace_reserve_pct).toBe(10));
+  });
+
+  it('answers from the governor alone when the model cannot be reached', async () => {
+    const b = await backend({ complete: async () => Promise.reject(new Error('rate_limited')) });
+    await open('ask?q=what%20is%20running', b);
+    await screen.findByText(/threads are running and 0 waiting/);
+    expect(screen.getByText(/couldn't answer \(rate_limited\)/)).toBeTruthy();
+  });
+});
+
+describe('presets', () => {
+  it('lists presets with their models and saves an edit through History', async () => {
+    const b = await backend();
+    await open('presets', b);
+    await screen.findByTestId('optimus-presets');
+    await waitFor(() => expect(screen.getByRole('heading', { level: 2, name: 'Smart' })).toBeTruthy());
+    fireEvent.click(within(screen.getByRole('heading', { level: 2, name: 'Smart' }).closest('article')!).getByText('Edit'));
+    fireEvent.change(screen.getByDisplayValue('Smart'), { target: { value: 'Clever' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save preset' }));
+    await waitFor(() => expect(screen.getByRole('heading', { level: 2, name: 'Clever' })).toBeTruthy());
+    const changes = (await b.host.harness.callRpc('changes.list', {})) as { changes: { title: string }[] };
+    expect(changes.changes[0]!.title).toBe('Changed preset Clever');
+  });
+});
+
+describe('settings', () => {
+  it('sets how hard to use each account', async () => {
+    const b = await backend();
+    await open('settings', b);
+    await screen.findByTestId('optimus-settings');
+    fireEvent.click(screen.getByRole('radio', { name: /Careful/ }));
+    await waitFor(async () => expect(((await b.host.harness.callRpc('settings.get')) as { settings: { pace_reserve_pct: number } }).settings.pace_reserve_pct).toBe(25));
+    await waitFor(() => expect(screen.getByRole('radio', { name: /Careful/ }).getAttribute('aria-checked')).toBe('true'));
+  });
+});
+
+describe('logs', () => {
+  it('filters, and adds new events live', async () => {
+    const b = await backend();
+    for (const id of ['a', 'b', 'c', 'd', 'e']) {
+      await b.dispatch(id, { parent: 'lead' });
+      b.clock.advance(2000);
+    }
+    const view = await open('logs', b);
+    await screen.findByTestId('optimus-logs');
+    await waitFor(() => expect(screen.getAllByText('Started').length).toBe(3));
+    expect(screen.getAllByText('Waiting').length).toBeGreaterThan(0);
+    fireEvent.click(screen.getByRole('button', { name: 'Waits' }));
+    await waitFor(() => expect(screen.queryAllByText('Started').length).toBe(0));
+    fireEvent.click(screen.getByRole('button', { name: 'Everything' }));
+    await waitFor(() => expect(screen.getAllByText('Started').length).toBe(3));
+    await b.rpc['settings.update']({ hold_new_work: true } as never);
+    await view.behavior.emitRealtime('event', { id: 0, kind: 'change_applied' });
+    await waitFor(() => expect(screen.getAllByText('Change applied').length).toBe(1));
+    expect(screen.getByText(/Showing 1–/)).toBeTruthy();
+  });
+});
 describe('settings page', () => {
   it('saves a policy change and shows a validation error from the backend', async () => {
     const { rpc, host } = await backend();
@@ -183,7 +287,7 @@ describe('settings page', () => {
     await screen.findByTestId('governor-settings');
     const form = document.querySelector('form[data-form="global-settings"]') as HTMLFormElement;
     fireEvent.submit(form);
-    await waitFor(() => expect(within(form).getByRole('status').textContent).toBe('Saved'));
+    await waitFor(() => expect(within(form).getByRole('status').textContent).toBe('Nothing changed'));
     fireEvent.click(form.querySelector('input[name="preemption_enabled"]')!);
     fireEvent.submit(form);
     await waitFor(async () => {

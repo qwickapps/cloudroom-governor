@@ -1,5 +1,33 @@
 # Changelog
 
+## 0.6.0 (unreleased)
+
+The redesigned Optimus page, from the approved mockups, with the change engine behind it.
+
+- **Overview:** one sentence on what's running and waiting, each account's week and 5-hour
+  window with use, forecast to the reset and the pace line, local lanes by slot, changes
+  waiting for your OK, threads waiting now and the latest events.
+- **Threads:** every running and waiting thread; for one, why it runs where it does, step by
+  step, and what you can do: keep waiting, start it on another model that has room this time,
+  start it now as Urgent, or change its preset or priority.
+- **Ask:** a question or a change in your own words. A model (one cheap call, yours to pick in
+  Settings) answers from the governor's state; a requested change comes back as a proposal with
+  its forecast and nothing applies until you press Apply. Without a model it answers from the
+  governor alone.
+- **Presets:** each preset's models in order with whether each has room now, an editor (order,
+  effort, needs, step down), the preset for new threads, and how priority differs.
+- **Settings:** the accounts Optimus found, saying which account an unknown lane spends, how hard
+  to use each account (Careful, Balanced, Use it all), what to keep back for urgent threads, Ask's
+  model, and every lane and setting under Advanced.
+- **History:** every change, from the page, Ask, the terminal or an agent, with who made it and
+  Undo. Agents' proposals wait here for Apply or Discard.
+- **Logs:** every event, filtered by kind, thread, lane, time and words, paged, and live: new
+  events appear as they happen.
+- The page follows Cloudroom's light or dark theme and fits a phone.
+- CLI: `logs`, `changes`, `propose` (from a thread it only proposes), `undo` (operator only) and
+  `ask`.
+- Every change from the page now goes through the change log, so each can be undone.
+
 ## 0.5.0 (unreleased)
 
 Presets and priority: the governor picks a thread's model from what it needs, separately from

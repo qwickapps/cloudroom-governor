@@ -110,6 +110,7 @@ export function describe(core: GovernorCore, ops: ChangeOp[]): ChangeLine[] {
     switch (op.kind) {
       case 'settings':
         for (const [k, v] of Object.entries(op.patch)) {
+          if (JSON.stringify(s[k]) === JSON.stringify(v)) continue;
           if (k === 'pace_reserve_pct') {
             lines.push({ label: 'How hard to use each account', before: usageTargetName(Number(s[k])), after: usageTargetName(Number(v)) });
             continue;
@@ -126,7 +127,7 @@ export function describe(core: GovernorCore, ops: ChangeOp[]): ChangeLine[] {
           break;
         }
         for (const [k, v] of Object.entries(op.input)) {
-          if (k === 'id' || p[k] === v) continue;
+          if (k === 'id' || p[k] === v || (typeof v === 'number' && typeof p[k] === 'number' && Math.abs(v - (p[k] as number)) < 1e-9)) continue;
           lines.push({ label: `${name}: ${POLICY_NAMES[k] ?? k.replace(/_/g, ' ')}`, before: fmtValue(k, p[k]), after: fmtValue(k, v) });
         }
         break;

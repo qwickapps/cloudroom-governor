@@ -83,6 +83,7 @@ export const rpcContract = defineRpcContract({
   },
   'threads.setPreset': { input: z.object({ threadId: z.string().min(1), preset: z.string().nullable() }).strict(), output: resultSchema },
   'presets.list': { input: z.null(), output: z.any() },
+  'models.list': { input: z.null(), output: z.any() },
   'presets.upsert': {
     input: z
       .object({
@@ -453,7 +454,15 @@ export function createPlugin(options: PluginOptions = {}) {
         const r = await changeResult(() => fromPage(`${threadTitle(threadId)}: preset ${preset ? (getPreset(db, preset)?.name ?? preset) : 'none'}`, [{ kind: 'threadPreset', threadId, preset }]));
         return { ok: r.ok, error: r.error };
       },
-      'presets.list': () => ({ presets: listPresets(db).map((p) => ({ ...p, lanes_detail: core.presetCandidates(p) })) }),
+      'presets.list': () => ({
+        presets: listPresets(db).map((p) => ({
+          ...p,
+          lanes_detail: core.presetCandidates(p).map((c) => ({ ...c, kind: core.laneKind(c.lane), room: c.usable && core.laneCapacity(c.lane, '', 1).ok })),
+        })),
+      }),
+      'models.list': () => ({
+        models: db.prepare(`SELECT provider, model, in_catalog, vision, context_window, tags FROM model_caps ORDER BY provider, model`).all(),
+      }),
       'presets.upsert': async (input) => {
         try {
           const existed = getPreset(db, input.id);

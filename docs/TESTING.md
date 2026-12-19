@@ -111,9 +111,13 @@ intended provider and model. This is a fixture: it has not been shown on a live 
 ## Pages (`test/app`)
 
 Renders the Optimus page with the SDK's app harness (jsdom), backed by a real plugin
-backend in the fake host, so the pages and the rpc contract are tested together: slots and the
-P0 reserve, running/held tables, changing a tier, opening a thread, realtime refresh, saving and
-rejecting a policy, adding and deleting one, saving global settings.
+backend in the fake host, so the pages and the rpc contract are tested together: the overview's
+headline, account windows and local slots, realtime refresh, sending a question to Ask; why a
+thread waits and changing its priority, then undoing it; a proposed change from Ask (with a fake
+model) applied and undone from History, and Ask's answer when the model fails; editing a preset;
+how hard to use each account; logs filtered by kind and new events added live; and the advanced
+lane and settings forms. `test/core/changes.test.ts` covers the change log, undo, proposals,
+forecasts, the log query and Ask without the pages.
 
 ## Spec 7.6 scenario
 

@@ -3,7 +3,8 @@
 A Cloudroom plugin that keeps each model's thread count, launch rate and usage under control,
 paces every provider account so it lasts until it resets, moves held agent work to other models
 that have room, and always leaves room for P0 work. It installs from Cloudroom's Plugins page and adds
-an **Optimus** page with a dashboard and settings.
+an **Optimus** page: an overview, why each thread waits, Ask, presets, settings, history with
+undo, and live logs.
 
 Every message that starts a turn passes through Cloudroom's dispatch checkpoint, and the
 governor answers it: start now, or wait (with the reason on the message's queued card). No
@@ -32,13 +33,16 @@ that at a hard stop running P2 and P3 threads are stopped and asked to carry on 
 | **Coverage** | A thread counts against every policy that matches it (e.g. the Hermes provider cap and the Qwen model cap). Each ready provider, and each provider a thread ran on, that no policy covers gets an `auto-<provider>` policy (4 slots). |
 | **Rate limits** | A turn that fails on a provider rate limit holds the whole policy until the provider's reset time. |
 | **Recovery** | A turn that fails on the network, the provider or an app restart is queued to run again after a backoff (30 s, doubling, at most 3 retries), through the same checkpoint, so it waits for budget and can move lanes. A rate-limited turn comes back when the limit lifts; a full context is compacted first (one retry). Failures a retry can't fix (auth, billing, bad request), a policy past 12 retries in an hour, and a turn that began before the machine last booted are left for a person, with an event. Your own (P1) threads are left for you unless you allow them. |
-| **Dashboard** | Slots by tier, held threads by tier, budget bar, account windows with forecast, pace line and today's use, threads moved to another model, running/held tables (change a tier inline), recent events. |
-| **Settings** | Edit, add and delete policies; global options (preemption, resume message, which plugins count as P0/P3, tick interval, retention…). |
+| **The page** | Overview (one sentence on what's running and waiting, each account's week and 5-hour window with use, forecast and pace line, changes waiting for your OK, threads waiting now), Threads (why a thread runs where it does, and what you can do: wait, use another model this time, start now as Urgent, change its preset or priority), Ask, Presets, Settings, History and Logs. Follows Cloudroom's light or dark theme and fits a phone. |
+| **Ask** | A question or a change in your own words, answered by one call to a cheap model you choose (`ask_model`). A change comes back as a proposal with its forecast; nothing applies until you press Apply. Agents can `ask` and `propose` too; their changes wait for your OK. |
+| **History and undo** | Every change, from the page, Ask, the terminal or an agent, is logged with who made it and what undoes it. Undo puts things back as they were. |
+| **Logs** | Every event, filtered by kind, thread, lane, time and words, paged, and live. |
+| **Settings** | The accounts found, which account an unknown lane spends, how hard to use each account (Careful, Balanced, Use it all), what to keep back for urgent threads; every lane and setting under Advanced. |
 | **Pools** | Every lane on one account shares its budget: Claude Code and a Hermes lane that declares the Claude account (`quota_provider`) see each other's starts. Each start reserves its forecast turn on its account until the turn ends, and a restart keeps the reservations. `upstream: local` marks a model on your own machine. An ACP lane whose account is unknown runs only where it was picked and is never a fallback. |
 | **Explain and simulate** | `explain <thread>` says why a thread runs or waits and where it could move; `simulate --change <json>` shows what a change would start, hold or stop, without applying it. |
 | **Presets** | Super Smart, Smart, Average and Lightweight (examples to edit): an ordered list of models with an effort and needs. A thread with a preset runs on the first of its models with room, never steps down unless the preset says so, and a model someone picked always wins. Priority is separate. |
 | **Hermes** | The governor picks the model of Hermes threads with a preset; Hermes child calls take budget with `reserve` and `release` (docs/HERMES.md). |
-| **CLI** | `room-cli usage-governor status|pools|explain|simulate|preset|thread-preset|models|model tag|reserve|release|policy|settings|priority|spawn|cleanup`. |
+| **CLI** | `room-cli usage-governor status|pools|explain|simulate|ask|logs|changes|propose|undo|preset|thread-preset|models|model tag|reserve|release|policy|settings|priority|spawn|cleanup`. |
 
 How a thread's tier is chosen, first match wins:
 
@@ -49,7 +53,7 @@ How a thread's tier is chosen, first match wins:
 5. Anything else: `default_priority` (default P1).
 
 A message typed in the composer always counts as at least P1. You can change any thread's tier on
-the dashboard or with `room-cli usage-governor priority`.
+the Threads page or with `room-cli usage-governor priority`.
 
 Seeded policies (from the spec, edit them to match your setup):
 

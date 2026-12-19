@@ -1,0 +1,143 @@
+import { useRealtime, useRpc } from '@cloudroom-dev/plugin-sdk/app';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
+import type { rpcContract } from '../../server.js';
+
+export type Rpc = ReturnType<typeof useRpc<typeof rpcContract>>;
+
+export function useGov(): Rpc {
+  return useRpc<typeof rpcContract>();
+}
+
+/**
+ * Load something from the plugin and keep it current: again on every change the governor
+ * announces, and every `everyMs` as a backstop. A load already in flight is not repeated.
+ */
+export function useLive<T>(load: () => Promise<T>, deps: unknown[], everyMs = 15_000): { data: T | null; error: string | null; reload: () => void; loading: boolean } {
+  const [data, setData] = useState<T | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [loading, setLoading] = useState(true);
+  const busy = useRef(false);
+  const again = useRef(false);
+  const alive = useRef(true);
+  const run = useCallback(load, deps);
+  const reload = useCallback(() => {
+    if (busy.current) {
+      again.current = true;
+      return;
+    }
+    busy.current = true;
+    run()
+      .then((d) => {
+        if (!alive.current) return;
+        setData(d);
+        setError(null);
+      })
+      .catch((err: unknown) => alive.current && setError(err instanceof Error ? err.message : String(err)))
+      .finally(() => {
+        busy.current = false;
+        if (alive.current) setLoading(false);
+        if (again.current) {
+          again.current = false;
+          reload();
+        }
+      });
+  }, [run]);
+  useEffect(() => {
+    alive.current = true;
+    reload();
+    const t = everyMs > 0 ? setInterval(reload, everyMs) : null;
+    return () => {
+      alive.current = false;
+      if (t) clearInterval(t);
+    };
+  }, [reload, everyMs]);
+  useRealtime('changed', reload);
+  return { data, error, reload, loading };
+}
+
+/** Light or dark, from the colour the host paints behind the page. */
+export function useHostTheme(ref: RefObject<HTMLElement | null>): 'light' | 'dark' {
+  const [theme, setTheme] = useState<'light' | 'dark'>('light');
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el || typeof window === 'undefined' || typeof getComputedStyle !== 'function') return;
+    const read = () => {
+      let node: HTMLElement | null = el.parentElement;
+      while (node) {
+        const bg = getComputedStyle(node).backgroundColor;
+        const m = bg.match(/rgba?\(([\d.]+),\s*([\d.]+),\s*([\d.]+)(?:,\s*([\d.]+))?/);
+        if (m && (m[4] === undefined || Number(m[4]) > 0.5)) {
+          const lum = 0.2126 * Number(m[1]) + 0.7152 * Number(m[2]) + 0.0722 * Number(m[3]);
+          setTheme(lum < 128 ? 'dark' : 'light');
+          return;
+        }
+        node = node.parentElement;
+      }
+      const root = document.documentElement;
+      const dark = root.classList.contains('dark') || root.dataset.theme === 'dark' || (typeof matchMedia === 'function' && matchMedia('(prefers-color-scheme: dark)').matches && !root.classList.contains('light'));
+      setTheme(dark ? 'dark' : 'light');
+    };
+    read();
+    if (typeof MutationObserver === 'undefined') return;
+    const mo = new MutationObserver(read);
+    mo.observe(document.documentElement, { attributes: true, attributeFilter: ['class', 'style', 'data-theme'] });
+    if (document.body) mo.observe(document.body, { attributes: true, attributeFilter: ['class', 'style', 'data-theme'] });
+    return () => mo.disconnect();
+  }, [ref]);
+  return theme;
+}
+
+export function Pill({ tone = 'quiet', children }: { tone?: 'ok' | 'warn' | 'bad' | 'accent' | 'quiet'; children: ReactNode }) {
+  return <span className={`op-pill${tone === 'quiet' ? '' : ` op-pill-${tone}`}`}>{children}</span>;
+}
+
+export function Card({ children, className = '', label, id }: { children: ReactNode; className?: string; label?: string; id?: string }) {
+  return (
+    <section className={`op-card ${className}`} aria-labelledby={label} id={id}>
+      {children}
+    </section>
+  );
+}
+
+export function ErrorNote({ error }: { error: string | null | undefined }) {
+  if (!error) return null;
+  return (
+    <div className="op-error" role="alert">
+      {error}
+    </div>
+  );
+}
+
+export function Loading({ lines = 3 }: { lines?: number }) {
+  return (
+    <div className="op-stack" aria-busy="true" aria-label="Loading">
+      {Array.from({ length: lines }, (_, i) => (
+        <div key={i} className="op-skeleton" style={{ width: `${90 - i * 18}%` }} />
+      ))}
+    </div>
+  );
+}
+
+/** The bar on the overview: used, forecast to the reset, and the pace line. All 0..1. */
+export function UsageBar({ used, forecast, pace, label }: { used: number; forecast: number | null; pace: number | null; label: string }) {
+  const w = (x: number) => `${Math.max(0, Math.min(1, x)) * 100}%`;
+  const over = pace !== null && used > pace + 0.005;
+  return (
+    <div className="op-bar" role="img" aria-label={label}>
+      {forecast !== null && <div className="op-bar-fore" style={{ width: w(forecast) }} />}
+      <div className={`op-bar-used${over ? ' op-over' : ''}`} style={{ width: w(used) }} />
+      {pace !== null && <div className="op-bar-pace" style={{ left: `calc(${w(pace)} - 1px)` }} />}
+    </div>
+  );
+}
+
+export function GaugeIcon({ size = 22 }: { size?: number }) {
+  return (
+    <svg aria-hidden="true" width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="var(--op-accent)" strokeWidth="2" strokeLinecap="round">
+      <path d="M4 18a8 8 0 1 1 16 0" />
+      <path d="M12 18l4-6" />
+    </svg>
+  );
+}
+
+export type Go = (subPath: string) => void;

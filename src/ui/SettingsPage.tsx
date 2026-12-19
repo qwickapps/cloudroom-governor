@@ -1,0 +1,217 @@
+import { useState } from 'react';
+import type { ChangeOp } from '../core/changes.js';
+import type { PoolInfo } from '../core/insight.js';
+import { laneLabel } from '../core/labels.js';
+import type { GovernorSettings } from '../core/settings.js';
+import type { ModelPolicy } from '../core/types.js';
+import { poolName } from './ChangeCard.js';
+import { Card, ErrorNote, Loading, Pill, useGov, useLive } from './shared.js';
+import { SettingsView } from './Settings.js';
+
+const TARGETS = [
+  { name: 'Careful', reserve: 25, ends: 75 },
+  { name: 'Balanced', reserve: 10, ends: 90 },
+  { name: 'Use it all', reserve: 2, ends: 98 },
+];
+const URGENT = [
+  { label: 'None', v: 0 },
+  { label: '10% of each account', v: 0.1 },
+  { label: '20% of each account', v: 0.2 },
+];
+
+export function SettingsPage() {
+  const rpc = useGov();
+  const pools = useLive(async () => ((await rpc.call('pools', null)) as { pools: PoolInfo[] }).pools, [rpc], 30_000);
+  const settings = useLive(async () => ((await rpc.call('settings.get', null)) as { settings: GovernorSettings }).settings, [rpc], 0);
+  const policies = useLive(async () => ((await rpc.call('policies.list', null)) as { policies: ModelPolicy[] }).policies, [rpc], 0);
+  const [error, setError] = useState<string | null>(null);
+  const [saved, setSaved] = useState<string | null>(null);
+  const [askModel, setAskModel] = useState<string | null>(null);
+
+  const s = settings.data;
+  const ps = policies.data ?? [];
+  if (!s || !pools.data) return <main className="op-main">{settings.error || pools.error ? <ErrorNote error={settings.error ?? pools.error} /> : <Loading lines={6} />}</main>;
+
+  const apply = async (title: string, ops: ChangeOp[], done: string) => {
+    setError(null);
+    setSaved(null);
+    try {
+      const r = (await rpc.call('changes.apply', { title, ops })) as { ok: boolean; error: string | null };
+      if (!r.ok) setError(r.error);
+      else setSaved(done);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
+    settings.reload();
+    policies.reload();
+    pools.reload();
+  };
+
+  const accountPolicies = ps.filter((p) => p.enabled && p.quota_provider);
+  const urgentValues = new Set(accountPolicies.map((p) => Math.round(p.reserved_budget_pct * 100) / 100));
+  const urgent = urgentValues.size === 1 ? [...urgentValues][0]! : null;
+  const target = TARGETS.find((t) => t.reserve === s.pace_reserve_pct);
+
+  const accounts = pools.data.filter((p) => p.kind !== 'unverified');
+  const unknown = pools.data.filter((p) => p.kind === 'unverified');
+
+  return (
+    <main className="op-main" data-testid="optimus-settings">
+      <div className="op-stack">
+        <h1 className="op-h1-sm">Settings</h1>
+        <p className="op-lead">Optimus found these accounts by itself. Most people never need more than this page.</p>
+      </div>
+      <ErrorNote error={error} />
+      {saved && (
+        <div className="op-note" role="status">
+          {saved}
+        </div>
+      )}
+
+      <Card className="op-stack" label="op-acc2-h">
+        <h2 id="op-acc2-h" className="op-h2">
+          Accounts
+        </h2>
+        <div>
+          {accounts.map((p) => (
+            <div key={p.key} className="op-list-row">
+              <div className="op-grow">
+                <div className="op-h3">{p.kind === 'account' ? `${poolName(p.key)}${p.email && !p.key.includes(p.email) ? ` · ${p.email}` : ''}` : (p.lanes[0]?.name ?? p.key)}</div>
+                <div className="op-small">
+                  {p.kind === 'account' ? `Used by ${p.lanes.map((l) => l.name).join(', ')}${p.lanes.length > 1 ? '. Counted once.' : '.'}` : p.kind === 'local' ? `${p.lanes.map((l) => laneLabel({ provider: l.provider, model: l.model })).join(', ')}. Limited by slots, not by quota.` : `${p.lanes.map((l) => l.name).join(', ')}. Its own token budget.`}
+                  {p.hosts.filter(Boolean).length ? ` On ${p.hosts.filter(Boolean).join(', ')}.` : ''}
+                </div>
+              </div>
+              {p.kind === 'account' ? (
+                p.reading?.state === 'ok' ? <Pill tone="ok">Read live</Pill> : p.reading?.state === 'stale' ? <Pill tone="warn">Reading is old</Pill> : <Pill tone="bad">Can't read yet</Pill>
+              ) : p.kind === 'local' ? (
+                <Pill tone="accent">No quota</Pill>
+              ) : (
+                <Pill>Token budget</Pill>
+              )}
+            </div>
+          ))}
+          {unknown.map((p) => (
+            <UnknownLane key={p.key} pool={p} onPick={(title, ops) => void apply(title, ops, `${p.lanes[0]?.name ?? 'That lane'} now counts against the account you picked, and can be used as a fallback.`)} />
+          ))}
+          {pools.data.length === 0 && <p className="op-empty">No accounts yet. They appear once a thread runs.</p>}
+        </div>
+      </Card>
+
+      <Card className="op-stack-lg" label="op-push-h">
+        <div className="op-stack">
+          <h2 id="op-push-h" className="op-h2">
+            How hard to use each account
+          </h2>
+          <p className="op-small">Balanced aims to finish each week near the limit without running out early. Your own threads and urgent ones can still use what's kept back.</p>
+        </div>
+        <div className="op-seg" role="radiogroup" aria-label="Usage target">
+          {TARGETS.map((t) => (
+            <button
+              key={t.name}
+              type="button"
+              role="radio"
+              aria-checked={target?.reserve === t.reserve}
+              onClick={() => target?.reserve !== t.reserve && void apply(`How hard to use each account: ${t.name}`, [{ kind: 'settings', patch: { pace_reserve_pct: t.reserve } }], `${t.name}: each window now aims to end near ${t.ends}%.`)}
+            >
+              {t.name}
+              <span>Ends near {t.ends}%</span>
+            </button>
+          ))}
+        </div>
+        {!target && <p className="op-muted">Set by hand to keep {s.pace_reserve_pct} points back.</p>}
+        <div className="op-inline" style={{ gap: 12 }}>
+          <label htmlFor="op-reserve" className="op-label">
+            Keep back for urgent threads
+          </label>
+          <select
+            id="op-reserve"
+            className="op-select"
+            value={urgent === null ? 'mixed' : String(urgent)}
+            disabled={accountPolicies.length === 0}
+            onChange={(e) => {
+              const v = Number(e.target.value);
+              void apply(
+                `Keep back ${URGENT.find((u) => u.v === v)?.label.toLowerCase() ?? v} for urgent threads`,
+                accountPolicies.map((p) => ({ kind: 'policy' as const, input: { id: p.id, reserved_budget_pct: v } })),
+                'Saved. Urgent threads can use what is kept back; nothing else can.',
+              );
+            }}
+          >
+            {urgent === null && <option value="mixed">Differs by lane</option>}
+            {URGENT.map((u) => (
+              <option key={u.v} value={String(u.v)}>
+                {u.label}
+              </option>
+            ))}
+          </select>
+        </div>
+        <label className="op-inline" style={{ gap: 10 }}>
+          <input
+            type="checkbox"
+            checked={s.hold_new_work}
+            onChange={(e) => void apply(e.target.checked ? 'Hold all new work' : 'Stop holding new work', [{ kind: 'settings', patch: { hold_new_work: e.target.checked } }], e.target.checked ? 'Holding all new work. Running turns finish; urgent work still starts.' : 'New work starts again as usual.')}
+          />
+          <span>
+            <span className="op-strong">Hold all new work</span>
+            <span className="op-small"> · running turns finish, urgent work still starts</span>
+          </span>
+        </label>
+      </Card>
+
+      <Card className="op-stack" label="op-askm-h">
+        <h2 id="op-askm-h" className="op-h2">
+          Ask
+        </h2>
+        <p className="op-small">Ask uses one model call per message. A small, cheap model is plenty. Leave it empty to use Cloudroom's own inference model.</p>
+        <div className="op-inline">
+          <input className="op-input" style={{ minWidth: 280 }} aria-label="Model Ask uses" placeholder="e.g. claude-code/claude-haiku-5-5" value={askModel ?? s.ask_model} onChange={(e) => setAskModel(e.target.value)} />
+          <button
+            type="button"
+            className="op-btn"
+            disabled={askModel === null || askModel.trim() === s.ask_model}
+            onClick={() => {
+              const v = (askModel ?? '').trim();
+              void apply(`Ask uses ${v || "Cloudroom's model"}`, [{ kind: 'settings', patch: { ask_model: v } }], v ? `Ask uses ${v} now.` : "Ask uses Cloudroom's own inference model now.").then(() => setAskModel(null));
+            }}
+          >
+            Save
+          </button>
+        </div>
+      </Card>
+
+      <details className="op-card op-details">
+        <summary>Advanced: every lane and setting</summary>
+        <div style={{ marginTop: 16 }}>
+          <SettingsView />
+        </div>
+      </details>
+    </main>
+  );
+}
+
+function UnknownLane({ pool, onPick }: { pool: PoolInfo; onPick: (title: string, ops: ChangeOp[]) => void }) {
+  const lane = pool.lanes[0];
+  const [pick, setPick] = useState('');
+  if (!lane) return null;
+  const choose = (v: string) => {
+    setPick(v);
+    if (!v) return;
+    const input = v === 'local' ? { id: lane.id, upstream: 'local' as const, quota_provider: null } : { id: lane.id, quota_provider: v, upstream: null };
+    onPick(`${lane.name}: ${v === 'local' ? 'runs on your machine' : `spends ${poolName(v)}`}`, [{ kind: 'policy', input }]);
+  };
+  return (
+    <div className="op-list-row" style={{ flexWrap: 'wrap' }}>
+      <div className="op-grow" style={{ minWidth: 240 }}>
+        <div className="op-h3">{lane.name}</div>
+        <div className="op-small">Its account isn't known yet, so it runs only when someone picks it and is never used as a fallback.</div>
+      </div>
+      <select className="op-select" aria-label={`Which account ${lane.name} spends`} value={pick} onChange={(e) => choose(e.target.value)}>
+        <option value="">Say which account…</option>
+        <option value="claude-code">Claude Code account</option>
+        <option value="codex">Codex account</option>
+        <option value="local">A machine of mine (no quota)</option>
+      </select>
+    </div>
+  );
+}

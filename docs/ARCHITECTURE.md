@@ -29,7 +29,7 @@
        - at a policy's hard stop, stops its running P2/P3 threads (they resume later)
        - drops held entries Cloudroom stopped asking about; rechecks while anything waits
 
-     Pages (app.tsx): navPanel "governor" (Dashboard | Settings) + a settings section
+     Pages (app.tsx): navPanel "governor" (Overview | Threads | Ask | Presets | Settings | History | Logs) + a settings section
        └── useRpc → rpc contract in server.ts → snapshot / policies / settings / setPriority
        └── useRealtime("changed") → refresh
 ```
@@ -49,9 +49,13 @@
 | `src/core/policies.ts`, `settings.ts` | Validation and storage. |
 | `src/core/recovery.ts` | Failed turns: what kind of failure, whether to retry, and the backoff (pure). |
 | `src/core/quota.ts` | Account usage windows: reading checks, storage, staleness, projection, pace line per window, daily burn. |
-| `src/core/stats.ts` | The dashboard snapshot, including providers no policy covers. |
+| `src/core/stats.ts` | The status snapshot the pages read, including providers no policy covers. |
+| `src/core/changes.ts` | The change log: operations (settings, lanes, presets, a thread's priority, preset or model), applied in one transaction with their inverse recorded for Undo; proposals with a forecast that waits for Apply. Every change from the page goes through it. |
+| `src/core/ask.ts` | Ask: the governor's state as text, one JSON completion from Cloudroom (`experimental_aiServices.complete`, model `ask_model`), and a requested change saved as a proposal. Without a model it answers from the state alone. |
+| `src/core/logs.ts` | The log query: filters by group, thread, lane, time and words; pages back by id; `after` for the live view. Each new event is published on the `event` realtime channel. |
+| `src/core/labels.ts` | Plain names for settings, lane fields, priorities, providers and models. |
 | `src/core/schema.ts` | Append-only migrations and seed policies. |
-| `src/ui/*` | Dashboard and settings pages. |
+| `src/ui/*`, `app.css` | The Optimus pages. Styles are scoped under `.op` and follow the host's light or dark background. |
 
 ## Decisions in `decide`
 

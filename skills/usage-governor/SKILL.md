@@ -38,6 +38,13 @@ room-cli usage-governor thread-preset self lightweight   # let the governor pick
 room-cli usage-governor pools             # each account and the lanes that draw on it
 room-cli usage-governor simulate --change '{"policies":[{"id":"codex","max_concurrent":10}]}'
                                           # what a change would do; nothing is applied
+room-cli usage-governor ask "why is the billing review waiting?"   # ask Optimus in plain words
+room-cli usage-governor logs --thread self --group waits,moves      # what happened to this thread
+room-cli usage-governor propose --title "Docs work on local Qwen first" \
+  --ops '[{"kind":"preset","input":{"id":"lightweight","lanes":"acp-hermes-lead:custom:qwen4-local:default_model, claude-code:claude-haiku-5-5"}}]' \
+  --why "Saves Claude's week; docs threads may wait a little when Qwen is busy"
+                                          # a change that waits on the Optimus page for the user's OK
+room-cli usage-governor changes --status proposed                   # changes waiting for the OK
 room-cli usage-governor priority self 3   # mark this thread as background loop work
 room-cli usage-governor spawn --provider opencode --model <model> --priority 2 \
   --parent-self --title "Worker 1" --prompt "…"
@@ -60,3 +67,6 @@ from the Optimus page or a terminal; those commands are refused from a thread.
   lost.
 - Do not change policies or settings unless the user asked you to. To show the user what a
   change would do first, run `simulate`; it applies nothing.
+- When you think a change would help, `propose` it with a plain title and one sentence on the
+  trade-off. It is forecast and waits on the Optimus page; only the user applies it, and every
+  applied change can be undone from History. `ask` with a request in words also only proposes.

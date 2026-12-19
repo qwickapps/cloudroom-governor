@@ -27,22 +27,22 @@ export function SettingsView() {
     void rpc.call('policies.list', null).then((p) => setPolicies(p.policies as ModelPolicy[])).catch(() => undefined);
   });
 
-  if (loadError) return <div className="p-5 text-sm text-destructive">Couldn't load settings: {loadError}</div>;
-  if (!policies || !settings) return <div className="p-5 text-sm text-muted-foreground">Loading…</div>;
+  if (loadError) return <div className="op-error">Couldn't load settings: {loadError}</div>;
+  if (!policies || !settings) return <div className="op-muted">Loading…</div>;
   return (
-    <div className="flex flex-col gap-4 p-5" data-testid="governor-settings">
+    <div className="op-stack-lg" data-testid="governor-settings">
       <section>
-        <h2 className="text-sm font-semibold text-foreground">Model policies</h2>
-        <p className="mb-3 text-xs text-muted-foreground">
+        <h2 className="op-h3">Model policies</h2>
+        <p className="op-small" style={{ marginBottom: 12 }}>
           Each thread start is matched to the most specific policy by provider and model. Threads no policy matches run without limits. Changes apply to the next
           start; nothing running is stopped.
         </p>
-        <div className="flex flex-col gap-2">
+        <div className="op-stack">
           {policies.map((p) => (
-            <details key={p.id} className="rounded-lg border border-border bg-card p-3" data-policy={p.id}>
-              <summary className="cursor-pointer text-sm">
-                <span className="font-semibold text-foreground">{p.display_name}</span>{' '}
-                <span className="text-xs text-muted-foreground">
+            <details key={p.id} className="op-card op-card-tight" data-policy={p.id}>
+              <summary className="op-small" style={{ cursor: 'pointer' }}>
+                <span className="op-strong">{p.display_name}</span>{' '}
+                <span className="op-muted">
                   {p.provider}/{p.model_pattern} · {p.max_concurrent} slots ({p.reserved_slots} for P0) · {p.window_token_budget.toLocaleString()} tokens per{' '}
                   {Math.round(p.window_seconds / 360) / 10} h{p.enabled ? '' : ' · disabled'}
                 </span>
@@ -50,14 +50,14 @@ export function SettingsView() {
               <PolicyForm policy={p} onSaved={load} />
             </details>
           ))}
-          <details className="rounded-lg border border-dashed border-border p-3" data-policy="new">
-            <summary className="cursor-pointer text-sm font-semibold text-foreground">Add a policy</summary>
+          <details className="op-card op-card-tight" style={{ borderStyle: 'dashed' }} data-policy="new">
+            <summary className="op-strong" style={{ cursor: 'pointer' }}>Add a policy</summary>
             <PolicyForm policy={NEW_POLICY} isNew onSaved={load} />
           </details>
         </div>
       </section>
       <section>
-        <h2 className="text-sm font-semibold text-foreground">Global settings</h2>
+        <h2 className="op-h3">Global settings</h2>
         <GlobalForm settings={settings} onSaved={setSettings} />
       </section>
     </div>
@@ -91,29 +91,29 @@ function PolicyForm({ policy, isNew, onSaved }: { policy: Partial<ModelPolicy>; 
   }
 
   return (
-    <form onSubmit={(e) => void submit(e)} className="mt-3" data-form={isNew ? 'new-policy' : `policy-${policy.id}`}>
-      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+    <form onSubmit={(e) => void submit(e)} className="op-stack" style={{ marginTop: 12 }} data-form={isNew ? 'new-policy' : `policy-${policy.id}`}>
+      <div className="op-formgrid">
         {isNew && <Field label="Policy id" hint="lowercase, e.g. local-qwen" name="id" defaultValue="" type="text" required />}
         {POLICY_FIELDS.map(([k, label, type, hint]) => {
           const v = policy[k];
           const value = type === 'pct' && typeof v === 'number' ? Math.round(v * 1000) / 10 : v ?? '';
           return <Field key={k} name={k} label={type === 'pct' ? `${label} (%)` : label} hint={hint} type={type} defaultValue={String(value)} required={type !== 'opt' && (k !== 'display_name' || !isNew)} />;
         })}
-        <label className="flex items-center gap-2 text-sm text-foreground">
+        <label className="op-inline">
           <input type="checkbox" name="enabled" defaultChecked={policy.enabled !== 0} />
           Enabled
         </label>
       </div>
-      <div className="mt-3 flex items-center gap-2">
-        <button type="submit" className="rounded-md bg-primary px-3 py-1.5 text-sm text-primary-foreground">
+      <div className="op-inline">
+        <button type="submit" className="op-btn op-btn-primary op-btn-sm">
           {isNew ? 'Add policy' : 'Save'}
         </button>
         {!isNew && (
-          <button type="button" onClick={() => void remove()} className="rounded-md border border-border px-3 py-1.5 text-sm text-destructive">
+          <button type="button" onClick={() => void remove()} className="op-btn op-btn-sm op-btn-danger">
             Delete
           </button>
         )}
-        {msg && <span className={`text-xs ${msg.ok ? 'text-emerald-600' : 'text-destructive'}`} role="status">{msg.text}</span>}
+        {msg && <span className={`op-small ${msg.ok ? 'op-tone-ok' : 'op-tone-bad'}`} role="status">{msg.text}</span>}
       </div>
     </form>
   );
@@ -121,7 +121,7 @@ function PolicyForm({ policy, isNew, onSaved }: { policy: Partial<ModelPolicy>; 
 
 function Field({ name, label, hint, type, defaultValue, required }: { name: string; label: string; hint?: string; type: FieldType; defaultValue: string; required?: boolean }) {
   return (
-    <label className="flex flex-col gap-1 text-xs text-muted-foreground">
+    <label className="op-field op-muted">
       {label}
       <input
         name={name}
@@ -130,9 +130,9 @@ function Field({ name, label, hint, type, defaultValue, required }: { name: stri
         type={type === 'text' || type === 'opt' ? 'text' : 'number'}
         step={type === 'pct' ? '0.1' : '1'}
         min={type === 'text' || type === 'opt' ? undefined : 0}
-        className="rounded-md border border-border bg-background px-2 py-1.5 text-sm text-foreground"
+        className="op-input"
       />
-      {hint && <span className="text-[11px]">{hint}</span>}
+      {hint && <span className="op-hint">{hint}</span>}
     </label>
   );
 }
@@ -155,44 +155,49 @@ function GlobalForm({ settings, onSaved }: { settings: GovernorSettings; onSaved
           .filter(Boolean);
       else out[k] = String(form.get(k) ?? '');
     }
-    const r = await rpc.call('settings.update', out as Parameters<typeof rpc.call<'settings.update'>>[1]);
+    const changed = Object.fromEntries(Object.entries(out).filter(([k, v]) => JSON.stringify(v) !== JSON.stringify((settings as unknown as Record<string, unknown>)[k])));
+    if (!Object.keys(changed).length) {
+      setMsg({ ok: true, text: 'Nothing changed' });
+      return;
+    }
+    const r = await rpc.call('settings.update', changed as Parameters<typeof rpc.call<'settings.update'>>[1]);
     setMsg(r.ok ? { ok: true, text: 'Saved' } : { ok: false, text: r.error ?? 'Not saved' });
     if (r.ok) onSaved(r.settings as GovernorSettings);
   }
 
   return (
-    <form onSubmit={(e) => void submit(e)} className="mt-2 rounded-lg border border-border bg-card p-3" data-form="global-settings">
-      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+    <form onSubmit={(e) => void submit(e)} className="op-stack" data-form="global-settings">
+      <div className="op-formgrid">
         {(Object.keys(SETTING_LABELS) as (keyof GovernorSettings)[]).map((k) => {
           const v = settings[k];
           const [label, hint] = SETTING_LABELS[k];
           if (typeof v === 'boolean')
             return (
-              <label key={k} className="flex items-center gap-2 text-sm text-foreground">
+              <label key={k} className="op-inline">
                 <input type="checkbox" name={k} defaultChecked={v} />
                 {label}
               </label>
             );
           return (
-            <label key={k} className={`flex flex-col gap-1 text-xs text-muted-foreground ${k === 'resume_message' ? 'sm:col-span-2 lg:col-span-3' : ''}`}>
+            <label key={k} className={`op-field op-muted ${k === 'resume_message' ? 'op-span-all' : ''}`}>
               {label}
               <input
                 name={k}
                 defaultValue={Array.isArray(v) ? v.join(', ') : String(v)}
                 type={typeof v === 'number' ? 'number' : 'text'}
                 step={typeof v === 'number' ? 'any' : undefined}
-                className="rounded-md border border-border bg-background px-2 py-1.5 text-sm text-foreground"
+                className="op-input"
               />
-              {hint && <span className="text-[11px]">{hint}</span>}
+              {hint && <span className="op-hint">{hint}</span>}
             </label>
           );
         })}
       </div>
-      <div className="mt-3 flex items-center gap-2">
-        <button type="submit" className="rounded-md bg-primary px-3 py-1.5 text-sm text-primary-foreground">
+      <div className="op-inline">
+        <button type="submit" className="op-btn op-btn-primary op-btn-sm">
           Save settings
         </button>
-        {msg && <span className={`text-xs ${msg.ok ? 'text-emerald-600' : 'text-destructive'}`} role="status">{msg.text}</span>}
+        {msg && <span className={`op-small ${msg.ok ? 'op-tone-ok' : 'op-tone-bad'}`} role="status">{msg.text}</span>}
       </div>
     </form>
   );
