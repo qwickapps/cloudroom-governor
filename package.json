@@ -45,7 +45,8 @@
   "scripts": {
     "test": "vitest run",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "lint": "eslint ."
+    "lint": "eslint .",
+    "a11y": "A11Y_SNAPSHOT_DIR=.a11y vitest run test/app/pages.test.tsx -t accessibility && node test/e2e/a11y.e2e.mjs .a11y"
   },
   "dependencies": {
     "zod": "^4.6.7"
@@ -58,11 +59,13 @@
     "@types/node": "^22.20.8",
     "@types/react": "^19.3.4",
     "@types/react-dom": "^19.3.0",
+    "axe-core": "^4.14.1",
     "better-sqlite3": "^12.11.1",
     "cron-parser": "^5.10.7",
     "eslint": "^9.39.5",
     "hono": "^4.13.27",
     "jsdom": "^26.1.0",
+    "playwright": "^1.66.1",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "typescript": "^5.9.3",

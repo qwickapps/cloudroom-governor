@@ -2,7 +2,7 @@
 import { createFakePluginHost, makeMessageDispatchHookContext, makeThreadResponse } from '@cloudroom-dev/plugin-sdk/testing';
 import { loadPluginApp, renderSlot } from '@cloudroom-dev/plugin-sdk/testing/app';
 import { cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { VERSION } from '../../src/version.js';
 import app, { parseRoute } from '../../app.js';
 import { createPlugin, type rpcContract } from '../../server.js';
@@ -318,7 +318,7 @@ describe('model picker', () => {
     expect(within(picker).queryByRole('button', { name: 'Add' })).toBeNull();
     fireEvent.change(within(picker).getByLabelText('Search models'), { target: { value: 'codex-mini' } });
     fireEvent.click(await within(picker).findByRole('option', { name: /Codex Mini/ }));
-    fireEvent.click(within(picker).getByRole('button', { name: 'Done' }));
+    fireEvent.keyDown(document, { key: 'Escape' });
     fireEvent.click(screen.getByRole('button', { name: 'Save preset' }));
     await waitFor(async () => {
       const list = (await b.host.harness.callRpc('presets.list')) as { presets: { id: string; lanes: string }[] };
@@ -339,13 +339,19 @@ describe('model picker tabs (Raaj, Dec 19)', () => {
     const picker = await screen.findByRole('dialog', { name: 'Pick models' });
     const tabs = within(picker).getAllByRole('tab');
     expect(tabs.map((t) => t.getAttribute('aria-label'))).toEqual(expect.arrayContaining(['Codex', 'OpenCode · Built-in', 'OpenCode · ACP']));
-    // Cloudroom's logo where it has one, initials otherwise.
-    expect(picker.querySelector('img.op-picker-logo')!.getAttribute('src')).toBe('/logos/codex.svg');
+    // Cloudroom draws each mark itself (its logo as a mask in the text colour), as its own picker does.
+    expect(picker.querySelector('[data-provider-id="codex"]')!.getAttribute('data-provider-logo')).toBe('/logos/codex.svg');
+    // No Done button; a way to Cloudroom's Settings → Agents instead, from the foot and from "+".
+    expect(within(picker).queryByRole('button', { name: 'Done' })).toBeNull();
+    expect(within(picker).getByRole('button', { name: 'Connect agent' })).toBeTruthy();
     const acp = tabs.find((t) => t.getAttribute('aria-label') === 'OpenCode · ACP')!;
     expect(acp.className).toContain('op-picker-tab-off');
     fireEvent.click(acp);
     expect(await within(picker).findByRole('option', { name: /Qwen4 Think/ })).toBeTruthy();
     expect(within(picker).getByText(/isn't ready in Cloudroom yet/)).toBeTruthy();
+    fireEvent.click(within(picker).getByRole('button', { name: 'Manage agents in Settings' }));
+    expect(window.location.pathname).toBe('/settings/providers');
+    expect(screen.queryByRole('dialog', { name: 'Pick models' })).toBeNull();
   });
 });
 
@@ -471,3 +477,79 @@ describe('settings page', () => {
     });
   });
 });
+
+// Raaj, Dec 19: "how come you are not checking these things using accessibility check in the unit
+// tests/e2e validations?" Every page, light and dark, goes through axe (WCAG 2.1 A and AA). jsdom
+// has no layout, so colour contrast is checked here from the theme tokens (test/a11y/contrast.test.ts)
+// and in a real browser by test/e2e/a11y.e2e.mjs, which audits the pages these tests save when
+// A11Y_SNAPSHOT_DIR is set.
+describe('accessibility (axe, WCAG 2.1 AA)', () => {
+  const PAGES: [string, string, ((b: Awaited<ReturnType<typeof backend>>) => Promise<void>)?][] = [
+    ['overview', ''],
+    ['threads', 'threads/d'],
+    ['presets', 'presets'],
+    [
+      'model-picker',
+      'presets',
+      async () => {
+        await waitFor(() => expect(screen.getByRole('heading', { level: 2, name: 'Average' })).toBeTruthy());
+        fireEvent.click(within(screen.getByRole('heading', { level: 2, name: 'Average' }).closest('article')!).getByText('Edit'));
+        fireEvent.click(screen.getByRole('button', { name: '+ Add models' }));
+        await screen.findByRole('dialog', { name: 'Pick models' });
+      },
+    ],
+    [
+      'ask',
+      '',
+      async () => {
+        fireEvent.click(screen.getByRole('button', { name: 'Ask Optimus' }));
+        await screen.findByRole('complementary', { name: 'Ask Optimus' });
+      },
+    ],
+    ['settings', 'settings'],
+    ['history', 'history'],
+    ['logs', 'logs'],
+    ['terms', 'terms'],
+  ];
+  afterEach(() => document.documentElement.classList.remove('dark'));
+  // axe asks a canvas whether text is an icon font; jsdom has none, which only means "no".
+  beforeEach(() => void vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null));
+
+  for (const theme of ['light', 'dark'] as const) {
+    for (const [name, path, then] of PAGES) {
+      it(`${name} (${theme}) has no WCAG A or AA violations`, async () => {
+        const axe = (await import('axe-core')).default;
+        if (theme === 'dark') document.documentElement.classList.add('dark');
+        const b = await backend({ harnesses: true });
+        for (const id of ['a', 'b', 'c', 'd']) await b.dispatch(id, { parent: 'lead' });
+        await readQuota(b.host);
+        await open(path, b);
+        const root = await screen.findByTestId('optimus');
+        await waitFor(() => expect(root.getAttribute('data-op-theme')).toBe(theme));
+        await waitFor(() => expect(root.querySelector('.op-skeleton, [aria-busy="true"]')).toBeNull());
+        await then?.(b);
+        const result = await axe.run(root, {
+          runOnly: { type: 'tag', values: ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa'] },
+          // No layout in jsdom: contrast is checked from the tokens and in Chromium.
+          rules: { 'color-contrast': { enabled: false } },
+        });
+        await saveSnapshot(`${name}-${theme}`, theme);
+        expect(result.violations.map((v) => `${v.id}: ${v.help} (${v.nodes.map((n) => n.target.join(' ')).join(', ')})`)).toEqual([]);
+      });
+    }
+  }
+});
+
+/** Save the rendered page with its styles, for the real-browser audit (test/e2e/a11y.e2e.mjs). */
+async function saveSnapshot(name: string, theme: 'light' | 'dark') {
+  const dir = process.env.A11Y_SNAPSHOT_DIR;
+  if (!dir) return;
+  const { mkdirSync, readFileSync, writeFileSync } = await import('node:fs');
+  const read = (p: string) => readFileSync(`${process.cwd()}/${p}`, 'utf8');
+  const styles = ['app.css', 'src/ui/ask/ask-dock.css', 'src/ui/brand/brand.css'].map(read).join('\n');
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(
+    `${dir}/${name}.html`,
+    `<!doctype html><html lang="en" class="${theme}"><head><meta charset="utf-8"><title>Optimus ${name}</title><style>${styles}</style></head><body style="margin:0">${document.body.innerHTML}</body></html>`,
+  );
+}

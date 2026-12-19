@@ -215,8 +215,22 @@ export function sdkPort(bb: RoomPluginApi, clock: Clock = systemClock): Cloudroo
       return (r.providers ?? []).filter((p) => p.status === 'ready').map((p) => p.providerId);
     },
     async providerInfo() {
-      const list = (await bb.sdk.providers.list()) as { id: string; displayName?: string; logoUrl?: string | null; pluginId?: string }[];
-      return list.map((p) => ({ id: p.id, name: p.displayName?.trim() || p.id, logoUrl: p.logoUrl ?? null, pluginId: p.pluginId ?? null }));
+      const list = (await bb.sdk.providers.list()) as {
+        id: string;
+        displayName?: string;
+        logoUrl?: string | null;
+        pluginId?: string;
+        icon?: { glyph?: string } | null;
+        strings?: { iconTint?: { light: string; dark: string } };
+      }[];
+      return list.map((p) => ({
+        id: p.id,
+        name: p.displayName?.trim() || p.id,
+        logoUrl: p.logoUrl ?? null,
+        pluginId: p.pluginId ?? null,
+        glyph: p.icon?.glyph ?? null,
+        tint: p.strings?.iconTint ?? null,
+      }));
     },
     async allProviders() {
       const r = (await bb.sdk.system.providerStates()) as { providers?: { providerId: string; status: string }[] };

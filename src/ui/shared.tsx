@@ -219,3 +219,18 @@ export function usePanelBox(shell: RefObject<HTMLElement | null>, main: RefObjec
   }, [shell, main, embedded]);
   return box;
 }
+
+/**
+ * Open one of Cloudroom's own pages, such as Settings → Agents ('/settings/providers'). Cloudroom's
+ * app routes on the browser's history (react-router's browser history), so a pushed entry and a
+ * popstate event move it there without reloading, as its own links do.
+ */
+export function openCloudroomPage(path: string): void {
+  const h = window.history;
+  const idx = (h.state as { idx?: unknown } | null)?.idx;
+  h.pushState({ usr: null, key: Math.random().toString(36).slice(2, 10), idx: typeof idx === 'number' ? idx + 1 : 0 }, '', path);
+  window.dispatchEvent(new PopStateEvent('popstate', { state: h.state }));
+}
+
+/** Cloudroom's Settings → Agents, where agents (harnesses) are connected and their models set up. */
+export const CLOUDROOM_AGENTS_SETTINGS = '/settings/providers';

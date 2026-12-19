@@ -1,5 +1,7 @@
+import { experimental_ProviderIcon as CloudroomProviderIcon } from '@cloudroom-dev/plugin-sdk/app';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { modelLabel, providerLabel } from '../core/labels.js';
+import { CLOUDROOM_AGENTS_SETTINGS, openCloudroomPage } from './shared.js';
 import { sourceLabel } from '../core/upstreams.js';
 
 export interface CatalogRow {
@@ -20,6 +22,8 @@ export interface ProviderRow {
   name: string;
   logoUrl: string | null;
   pluginId: string | null;
+  glyph?: string | null;
+  tint?: { light: string; dark: string } | null;
 }
 
 /**
@@ -48,21 +52,24 @@ export function sourceChips(ids: string[], nameOf: (id: string) => string): Map<
   return chips;
 }
 
-/** A provider's mark: Cloudroom's logo when it has one, else its initials. */
-function ProviderMark({ name, logoUrl }: { name: string; logoUrl: string | null }) {
-  const [failed, setFailed] = useState(false);
-  if (logoUrl && !failed) return <img className="op-picker-logo" src={logoUrl} alt="" aria-hidden="true" onError={() => setFailed(true)} />;
-  const initials =
-    name
-      .split(/\s+/)
-      .filter(Boolean)
-      .slice(0, 2)
-      .map((w) => w[0]!.toUpperCase())
-      .join('') || '?';
+/**
+ * A provider's mark, drawn by Cloudroom itself the way its own model picker draws it: the logo as
+ * a mask filled with the text colour (or the provider's own tint), so it reads on light and dark.
+ */
+function ProviderMark({ provider }: { provider: ProviderRow }) {
   return (
-    <span className="op-picker-logo op-picker-initials" aria-hidden="true">
-      {initials}
-    </span>
+    <CloudroomProviderIcon
+      providerKind="agent"
+      provider={{
+        id: provider.id,
+        logoUrl: provider.logoUrl,
+        icon: provider.glyph ? { glyph: provider.glyph } : null,
+        strings: provider.tint ? { iconTint: provider.tint } : undefined,
+      }}
+      fallback="Code"
+      className="op-picker-logo"
+      aria-hidden="true"
+    />
   );
 }
 
@@ -126,8 +133,14 @@ export function ModelPicker({
     };
   }, [onClose]);
 
+  const toSettings = () => {
+    onClose();
+    openCloudroomPage(CLOUDROOM_AGENTS_SETTINGS);
+  };
   const query = q.trim().toLowerCase();
-  const rows = query ? listed.filter((m) => `${modelName(m)} ${m.model} ${providerLabel(m.provider)} ${m.source ? sourceLabel(m.source) : ''}`.toLowerCase().includes(query)) : listed.filter((m) => m.provider === tab);
+  const rows = query
+    ? listed.filter((m) => `${modelName(m)} ${m.model} ${providerLabel(m.provider)} ${m.source ? sourceLabel(m.source) : ''}`.toLowerCase().includes(query))
+    : listed.filter((m) => m.provider === tab);
   // Group: by provider while searching across all; by source within a harness tab.
   const groups = new Map<string, CatalogRow[]>();
   for (const m of rows) {
@@ -138,27 +151,32 @@ export function ModelPicker({
 
   return (
     <div ref={box} className="op-picker" role="dialog" aria-label="Pick models">
-      <div className="op-picker-tabs" role="tablist" aria-label="Providers">
-        {providers.map((p) => {
-          const label = [nameOf(p), chips.get(p)].filter(Boolean).join(' · ');
-          const on = !query && tab === p;
-          return (
-            <button
-              key={p}
-              type="button"
-              role="tab"
-              aria-selected={on}
-              aria-label={label}
-              title={notReady(p) ? `${label} (not ready in Cloudroom)` : label}
-              className={`op-picker-tab${notReady(p) ? ' op-picker-tab-off' : ''}`}
-              onClick={() => (setTab(p), setQ(''))}
-            >
-              <ProviderMark name={nameOf(p)} logoUrl={byId.get(p)?.logoUrl ?? null} />
-              {on && <span className="op-picker-tab-name">{nameOf(p)}</span>}
-              {chips.get(p) && <span className="op-picker-chip">{chips.get(p)}</span>}
-            </button>
-          );
-        })}
+      <div className="op-picker-strip">
+        <div className="op-picker-tabs" role="tablist" aria-label="Providers">
+          {providers.map((p) => {
+            const label = [nameOf(p), chips.get(p)].filter(Boolean).join(' · ');
+            const on = !query && tab === p;
+            return (
+              <button
+                key={p}
+                type="button"
+                role="tab"
+                aria-selected={on}
+                aria-label={label}
+                title={notReady(p) ? `${label} (not ready in Cloudroom)` : label}
+                className={`op-picker-tab${notReady(p) ? ' op-picker-tab-off' : ''}`}
+                onClick={() => (setTab(p), setQ(''))}
+              >
+                <ProviderMark provider={byId.get(p) ?? { id: p, name: nameOf(p), logoUrl: null, pluginId: null }} />
+                {on && <span className="op-picker-tab-name">{nameOf(p)}</span>}
+                {chips.get(p) && <span className="op-picker-chip">{chips.get(p)}</span>}
+              </button>
+            );
+          })}
+        </div>
+        <button type="button" className="op-picker-tab op-picker-connect" aria-label="Connect agent" title="Connect agent" onClick={toSettings}>
+          <span aria-hidden="true">+</span>
+        </button>
       </div>
       <div className="op-picker-search">
         <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
@@ -167,7 +185,7 @@ export function ModelPicker({
         </svg>
         <input ref={search} type="search" aria-label="Search models" placeholder="Search models" value={q} onChange={(e) => setQ(e.target.value)} />
       </div>
-      <div className="op-picker-list" role="listbox" aria-multiselectable="true">
+      <div className="op-picker-list" role="listbox" aria-multiselectable="true" aria-label="Models">
         {providers.length === 0 && <p className="op-empty">No model lists read yet. Optimus reads each provider's list every few minutes.</p>}
         {providers.length > 0 && rows.length === 0 && <p className="op-empty">No model matches.</p>}
         {!query && tab && notReady(tab) && (
@@ -189,7 +207,11 @@ export function ModelPicker({
                     </span>
                     {m.is_default ? <span className="op-picker-tag">Default</span> : null}
                     {m.vision ? <span className="op-picker-tag">Images</span> : null}
-                    {m.context_window ? <span className="op-picker-tag">{m.context_window >= 1_000_000 ? `${Math.round(m.context_window / 1_000_000)}M` : `${Math.round(m.context_window / 1000)}k`}</span> : null}
+                    {m.context_window ? (
+                      <span className="op-picker-tag">
+                        {m.context_window >= 1_000_000 ? `${Math.round(m.context_window / 1_000_000)}M` : `${Math.round(m.context_window / 1000)}k`}
+                      </span>
+                    ) : null}
                     <span className="op-picker-check" aria-hidden="true">
                       {on ? '✓' : ''}
                     </span>
@@ -200,9 +222,9 @@ export function ModelPicker({
         ))}
       </div>
       <div className="op-picker-foot">
-        <span className="op-muted op-grow">Models come from each provider in Cloudroom. Add a model there to see it here.</span>
-        <button type="button" className="op-btn op-btn-sm op-btn-primary" onClick={onClose}>
-          Done
+        <span className="op-grow">Models come from the agents connected in Cloudroom.</span>
+        <button type="button" className="op-btn op-btn-sm" onClick={toSettings}>
+          Manage agents in Settings
         </button>
       </div>
     </div>

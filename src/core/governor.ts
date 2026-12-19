@@ -47,6 +47,10 @@ export interface ProviderInfo {
   name: string;
   logoUrl: string | null;
   pluginId: string | null;
+  /** Cloudroom's glyph for a provider without a logo. */
+  glyph?: string | null;
+  /** The logo's colour in light and dark mode, when the provider sets one. */
+  tint?: { light: string; dark: string } | null;
 }
 
 export interface CloudroomPort {
