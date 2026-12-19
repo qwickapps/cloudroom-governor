@@ -129,7 +129,7 @@ Rules:
 - For a question, answer it and set change to null.
 - For a request to change how you work, propose the smallest change that does it, as operations. It will be forecast and shown to the person; nothing applies until they press Apply. Never change a thread's model if they pinned it unless they asked.
 - Never invent thread ids, lane ids or preset ids; use the ones below.
-- Write plainly: no ids, no setting keys, no percent signs beyond what helps. Name models like "Claude Sonnet" or "local Qwen".
+- Write plainly: no ids, no setting keys, no percent signs beyond what helps. Name models like "Claude Sonnet" or "the local model".
 
 ${OPS_HELP}
 

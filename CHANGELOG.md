@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.6.2 (unreleased)
+## 0.6.4 (unreleased)
 
 - **One way into Ask:** the overview's own "Ask Optimus anything" box is gone; the Ask Optimus
   button at the bottom right (and Cmd/Ctrl+K) opens the panel on every page, with its suggested
@@ -19,6 +19,15 @@
   from providers Cloudroom called ready, so a harness whose readiness Cloudroom couldn't confirm
   (a local Hermes, say) showed no models. It now reads every provider Cloudroom lists; a
   not-ready one is dimmed in the picker with a note, and its models wait until it is ready.
+
+## 0.6.3 (unreleased)
+
+- **No defaults from one person's setup:** a new install starts with policies for the two accounts
+  every Cloudroom has (Claude Code and Codex), and every other provider gets a policy of its own
+  when Optimus first sees it. The old seeds (a `local-qwen` pool that called any `*qwen*` model
+  local, and a Hermes agent pool) fit one fleet only. The Average and Lightweight presets no
+  longer start on a local Hermes harness. An install that has already run threads keeps all of
+  its policies and presets as they are.
 
 ## 0.6.1 (unreleased)
 

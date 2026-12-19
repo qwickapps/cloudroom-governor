@@ -26,9 +26,8 @@ does the same, and also waits for your approval in the app.
 ## First setup
 
 1. Open **Optimus → Settings**.
-2. Check the `local-qwen` policy matches how your local Qwen threads run. It matches any provider
-   whose model id contains `qwen`. If your threads use another model id, change the model pattern
-   (or set the provider, e.g. `opencode`, to make it more specific).
+2. Under *Model sources*, say where each harness's models go: an account, your own
+   machine (local), a free tier or an API key. Optimus asks once for each source it finds.
 3. Adjust the other policies' slots and budgets to your plans, or turn off the ones you don't use.
 4. If your Director runs under a different plugin id, add it to *Plugins whose threads are P0*.
 

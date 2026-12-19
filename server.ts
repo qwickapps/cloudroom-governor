@@ -29,7 +29,7 @@ import {
   PolicyError,
   upsertPolicy,
 } from './src/core/policies.js';
-import { MIGRATIONS, seedPolicies } from './src/core/schema.js';
+import { MIGRATIONS, seedPolicies, type SeedPolicy } from './src/core/schema.js';
 import { DEFAULT_SETTINGS, getSettings, parseSettingValue, SETTING_KEYS, SettingsError, updateSettings } from './src/core/settings.js';
 import { snapshot } from './src/core/stats.js';
 import { PRIORITY_LABELS, ROLES, type Priority, type Role } from './src/core/types.js';
@@ -446,6 +446,8 @@ export interface PluginOptions {
   port?: (bb: RoomPluginApi) => CloudroomPort;
   /** The model call Ask uses (tests pass a fake). Default: Cloudroom's completion service, when the host has it. */
   complete?: Complete | null;
+  /** The policies a new install starts with (tests seed an example fleet). Default: SEED_POLICIES. */
+  seedPolicies?: readonly SeedPolicy[];
 }
 
 /** Cloudroom's one-shot JSON completion, when this host offers it. */
@@ -501,7 +503,7 @@ export function createPlugin(options: PluginOptions = {}) {
     const clock = options.clock ?? systemClock;
     const db = bb.storage.database();
     bb.storage.migrate(db, MIGRATIONS);
-    seedPolicies(db, clock.now());
+    seedPolicies(db, clock.now(), options.seedPolicies);
     const port = options.port ? options.port(bb) : sdkPort(bb, clock);
     const core = new GovernorCore(db, port, clock, (level, m) => bb.log[level](m));
     const changed = () => {

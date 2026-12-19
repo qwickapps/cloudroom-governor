@@ -3,6 +3,7 @@ import { GovernorCore, type CloudroomPort, type DispatchInput, type TokenCounter
 import type { CatalogModel } from '../src/core/presets.js';
 import type { QuotaReading } from '../src/core/quota.js';
 import { runMigrations, seedPolicies, type DB } from '../src/core/schema.js';
+import { TEST_POLICIES } from './fixtures/example-policies.js';
 import type { TurnActivity } from '../src/core/stall.js';
 import type { ModelPolicy } from '../src/core/types.js';
 
@@ -139,7 +140,7 @@ export class FakeCloudroom implements CloudroomPort {
 export function memoryDb(seed = true, now = T0): DB {
   const db = new Database(':memory:');
   runMigrations(db);
-  if (seed) seedPolicies(db, now);
+  if (seed) seedPolicies(db, now, TEST_POLICIES);
   return db;
 }
 

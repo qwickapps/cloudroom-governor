@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { createPlugin, goalFrom, openItemFrom, turnActivityFrom, turnRequestIdFrom, waitingOnFrom } from '../../server.js';
 import type { StatusSnapshot } from '../../src/core/stats.js';
 import { FakeClock } from '../helpers.js';
+import { TEST_POLICIES } from '../fixtures/example-policies.js';
 
 type Status = 'active' | 'idle' | 'error';
 
@@ -72,7 +73,7 @@ async function load() {
       } as never,
     },
   });
-  await createPlugin({ clock })(host.bb);
+  await createPlugin({ clock, seedPolicies: TEST_POLICIES })(host.bb);
   const hook = host.harness.registrations.hooks['message.dispatch'];
   if (!hook) throw new Error('dispatch hook not registered');
   const dispatch = async (id: string, over: { parent?: string; origin?: string; provider?: string; model?: string; join?: boolean } = {}) =>

@@ -90,6 +90,8 @@ describe('the resolver', () => {
     const d = await core.decide(on('claude-code', 'claude-opus-5-5', 't'));
     expect(d.action).toBe('wait');
     expect(cloud.moved).toEqual([]);
+    // An example fleet whose Average preset starts on a local model behind Hermes.
+    upsertPreset(db, { id: 'average', lanes: 'acp-hermes-lead:custom:qwen4-think:default_model, codex:gpt-6-astra' }, clock.t);
     upsertPreset(db, { id: 'super-smart', step_down: 'average' }, clock.t);
     clock.advance(1000);
     expect((await core.decide(on('claude-code', 'claude-opus-5-5', 't'))).action).toBe('wait');

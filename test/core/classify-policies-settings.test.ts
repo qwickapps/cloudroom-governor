@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { classify } from '../../src/core/classify.js';
 import { coercePolicyInput, deletePolicy, getPolicy, globMatch, listPolicies, matchPolicy, PolicyError, upsertPolicy, validatePolicy } from '../../src/core/policies.js';
 import { seedPolicies } from '../../src/core/schema.js';
+import { TEST_POLICIES } from '../fixtures/example-policies.js';
 import { DEFAULT_SETTINGS, getSettings, parseSettingValue, SettingsError, updateSettings } from '../../src/core/settings.js';
 import { memoryDb, policy, setup, input, T0 } from '../helpers.js';
 
@@ -35,7 +36,7 @@ describe('policies', () => {
     expect(listPolicies(db).map((p) => p.id)).toEqual(['claude-code', 'codex', 'hermes', 'local-qwen']);
     deletePolicy(db, 'hermes');
     // Seeding again must not bring a deleted policy back.
-    seedPolicies(db, T0);
+    seedPolicies(db, T0, TEST_POLICIES);
     expect(getPolicy(db, 'hermes')).toBeUndefined();
   });
 
