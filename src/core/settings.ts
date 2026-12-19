@@ -102,6 +102,8 @@ export interface GovernorSettings {
   p0_stop_pct: number;
   /** Preset for a thread the governor sees for the first time (empty: none, models stay as picked). */
   default_preset: string;
+  /** The model Ask uses, as `<provider>/<model>` (e.g. claude-code/claude-haiku-5-5); empty: Cloudroom's inference model. */
+  ask_model: string;
   /** Try failed turns again by themselves (network, provider and restart failures). */
   recovery_enabled: boolean;
   /** Most retries of one turn; some failure kinds allow fewer (context full, unknown: 1). */
@@ -163,6 +165,7 @@ export const DEFAULT_SETTINGS: GovernorSettings = {
   auto_max_concurrent: 4,
   p0_stop_pct: 0.99,
   default_preset: '',
+  ask_model: '',
   recovery_enabled: true,
   recovery_max_attempts: 3,
   recovery_backoff_ms: 30_000,
@@ -226,6 +229,7 @@ const VALIDATORS: Record<keyof GovernorSettings, Validator> = {
   auto_policies: isBool,
   auto_max_concurrent: isInt(1, 100),
   p0_stop_pct: isFrac,
+  ask_model: (v) => (typeof v === 'string' && (v === '' || /^[a-z0-9][a-z0-9._-]*\/\S+$/i.test(v)) ? null : 'must be provider/model, or empty for the default'),
   default_preset: (v) => (typeof v === 'string' && (v === '' || /^[a-z0-9][a-z0-9._-]*$/.test(v)) ? null : 'must be a preset id, or empty for none'),
   recovery_enabled: isBool,
   recovery_max_attempts: isInt(0, 10),

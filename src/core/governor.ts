@@ -16,7 +16,7 @@ import {
 import type { DB } from './schema.js';
 import { getPreset, laneFits, presetLanes, presetNeeds, recordCatalog, type CatalogModel, type Preset } from './presets.js';
 import { getSettings, type GovernorSettings } from './settings.js';
-import type { EventKind, LeaseRow, ModelPolicy, Priority, Role, ThreadClassRow, WaiterRow } from './types.js';
+import type { EventKind, GovernorEvent, LeaseRow, ModelPolicy, Priority, Role, ThreadClassRow, WaiterRow } from './types.js';
 
 export interface Clock {
   now(): number;
@@ -1573,10 +1573,58 @@ export class GovernorCore {
     };
   }
 
+  /** Called after each event is written (the page's live log). Errors are ignored. */
+  onEvent: ((e: GovernorEvent) => void) | null = null;
+
   event(kind: EventKind, f: Partial<{ policy_id: string | null; thread_id: string | null; priority: number | null; detail: string | null }>): void {
-    this.db
+    const at = this.clock.now();
+    const row = { policy_id: f.policy_id ?? null, thread_id: f.thread_id ?? null, priority: f.priority ?? null, detail: f.detail ?? null };
+    const r = this.db
       .prepare(`INSERT INTO governor_events (at, kind, policy_id, thread_id, priority, detail) VALUES (?, ?, ?, ?, ?, ?)`)
-      .run(this.clock.now(), kind, f.policy_id ?? null, f.thread_id ?? null, f.priority ?? null, f.detail ?? null);
+      .run(at, kind, row.policy_id, row.thread_id, row.priority, row.detail);
+    if (this.onEvent && !this.db.inTransaction) {
+      try {
+        this.onEvent({ id: Number(r.lastInsertRowid), at, kind, ...row });
+      } catch {
+        // a page that isn't listening
+      }
+    }
+  }
+
+  /**
+   * Move a thread to another lane by hand, for its next start. Its home stays where it was, so it
+   * goes back once home has room, as after any move. Pinned threads can be moved this way too:
+   * the person chose it.
+   */
+  async moveThread(threadId: string, target: Lane, by: string): Promise<void> {
+    const row = this.db.prepare(`SELECT provider, model FROM thread_class WHERE thread_id = ?`).get(threadId) as { provider: string | null; model: string | null } | undefined;
+    if (!row?.provider) throw new Error('the governor has not seen this thread start yet');
+    const current: Lane = { provider: row.provider, model: row.model };
+    if (sameLane(current, target)) return;
+    await this.port.updateThread(threadId, target.provider, target.model);
+    const now = this.clock.now();
+    const lane = this.laneRow(threadId);
+    const home: Lane = lane ? { provider: lane.home_provider, model: lane.home_model } : current;
+    this.db.transaction(() => {
+      this.db.prepare(`UPDATE thread_class SET provider = ?, model = ? WHERE thread_id = ?`).run(target.provider, target.model, threadId);
+      if (sameLane(target, home)) this.db.prepare(`DELETE FROM thread_lanes WHERE thread_id = ?`).run(threadId);
+      else
+        this.db
+          .prepare(
+            `INSERT INTO thread_lanes (thread_id, home_provider, home_model, current_provider, current_model, since, return_ok_ticks, last_tick_at)
+             VALUES (?, ?, ?, ?, ?, ?, 0, 0)
+             ON CONFLICT(thread_id) DO UPDATE SET current_provider = excluded.current_provider, current_model = excluded.current_model,
+               since = excluded.since, return_ok_ticks = 0, last_tick_at = 0`,
+          )
+          .run(threadId, home.provider, home.model, target.provider, target.model, now);
+    })();
+    this.event('moved_by_hand', { thread_id: threadId, detail: `${laneName(current)} → ${laneName(target)} (${by})` });
+  }
+
+  /** A thread's lane as last seen, or null. */
+  threadLane(threadId: string): Lane | null {
+    const row = this.db.prepare(`SELECT provider, model FROM thread_class WHERE thread_id = ?`).get(threadId) as { provider: string | null; model: string | null } | undefined;
+    return row?.provider ? { provider: row.provider, model: row.model } : null;
   }
 
   private prune(now: number, s: GovernorSettings): void {
@@ -1607,7 +1655,7 @@ interface LaneRow {
   last_tick_at: number;
 }
 
-function sameLane(a: Lane, b: Lane): boolean {
+export function sameLane(a: Lane, b: Lane): boolean {
   return a.provider === b.provider && (a.model ?? null) === (b.model ?? null);
 }
 
@@ -1616,7 +1664,7 @@ function covers(lane: Lane, actual: Lane): boolean {
   return lane.provider === actual.provider && (lane.model === null || lane.model === actual.model);
 }
 
-function laneName(l: Lane): string {
+export function laneName(l: Lane): string {
   return l.model ? `${l.provider} (${l.model})` : l.provider;
 }
 

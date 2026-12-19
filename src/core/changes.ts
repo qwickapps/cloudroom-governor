@@ -1,0 +1,584 @@
+// The change log. Every change from the page, Ask, the CLI or an agent is a list of operations.
+// Applying one records what undoes it; a change from an agent or from Ask waits as a proposal
+// until someone applies it on the page. Undo applies the recorded inverse.
+
+import { laneName, type GovernorCore } from './governor.js';
+import { checkLane, type Snapshot } from './insight.js';
+import { PRIORITY_NAMES, SETTING_LABELS, laneLabel } from './labels.js';
+import { deletePolicy, getPolicy, PolicyError, upsertPolicy, type Lane } from './policies.js';
+import { deletePreset, getPreset, PresetError, upsertPreset, type PresetInput } from './presets.js';
+import { SettingsError, updateSettings, type GovernorSettings } from './settings.js';
+import type { PolicyInput, Priority } from './types.js';
+
+export type ChangeOp =
+  | { kind: 'settings'; patch: Record<string, unknown> }
+  | { kind: 'policy'; input: PolicyInput }
+  | { kind: 'policyDelete'; id: string }
+  | { kind: 'preset'; input: PresetInput }
+  | { kind: 'presetDelete'; id: string }
+  | { kind: 'threadPriority'; threadId: string; priority: Priority; reason?: string | null }
+  | { kind: 'threadPreset'; threadId: string; preset: string | null }
+  | { kind: 'threadMove'; threadId: string; provider: string; model: string | null };
+
+export type ChangeStatus = 'proposed' | 'applied' | 'undone' | 'discarded';
+export type ChangeWho = 'you' | 'agent' | 'optimus';
+
+export interface ChangeLine {
+  /** What changes, in plain words. */
+  label: string;
+  before: string;
+  after: string;
+}
+
+export interface Forecast {
+  pools: { key: string; before: number | null; after: number | null; slackBefore: number | null; slackAfter: number | null }[];
+  starts: { threadId: string; title: string | null }[];
+  held: { threadId: string; title: string | null }[];
+  stops: { threadId: string; title: string | null }[];
+}
+
+export interface ChangeRecord {
+  id: number;
+  at: number;
+  title: string;
+  /** What it costs, or why, in a sentence (from Ask or the agent that proposed it). */
+  note: string | null;
+  who: ChangeWho;
+  source: string;
+  threadId: string | null;
+  status: ChangeStatus;
+  ops: ChangeOp[];
+  lines: ChangeLine[];
+  forecast: Forecast | null;
+  decidedAt: number | null;
+  undoneAt: number | null;
+  /** Whether Undo is offered: applied, and every operation has an inverse. */
+  canUndo: boolean;
+}
+
+export class ChangeError extends Error {}
+
+interface Row {
+  id: number;
+  at: number;
+  title: string;
+  detail: string | null;
+  note: string | null;
+  who: string;
+  source: string;
+  thread_id: string | null;
+  status: string;
+  ops: string;
+  undo_ops: string | null;
+  forecast: string | null;
+  decided_at: number | null;
+  undone_at: number | null;
+}
+
+// ------------------------------------------------------------------ describing
+
+function fmtValue(key: string, v: unknown): string {
+  if (v === null || v === undefined || v === '') return 'none';
+  if (typeof v === 'boolean') return v ? 'on' : 'off';
+  if (typeof v === 'number' && /_pct$/.test(key) && v <= 1 && !/pace_reserve_pct|min_slack_pct|day_cap_pct/.test(key)) return `${Math.round(v * 100)}%`;
+  if (Array.isArray(v)) return v.length ? v.join(', ') : 'none';
+  return String(v);
+}
+
+const POLICY_NAMES: Record<string, string> = {
+  display_name: 'name',
+  max_concurrent: 'most running threads',
+  reserved_slots: 'slots kept for urgent work',
+  reserved_budget_pct: 'kept back for urgent threads',
+  p2_pause_pct: 'hold background work at',
+  p3_pause_pct: 'hold low-priority work at',
+  hard_stop_pct: 'hard stop at',
+  quota_provider: 'account',
+  upstream: 'runs on',
+  fallbacks: 'fallback models',
+  enabled: 'on',
+  min_launch_interval_ms: 'time between starts (ms)',
+};
+
+/** The change, line by line, against the governor's state now. */
+export function describe(core: GovernorCore, ops: ChangeOp[]): ChangeLine[] {
+  const db = core.db;
+  const s = core.settings() as unknown as Record<string, unknown>;
+  const lines: ChangeLine[] = [];
+  const title = (id: string) => (db.prepare(`SELECT title FROM thread_class WHERE thread_id = ?`).get(id) as { title: string | null } | undefined)?.title ?? 'A thread';
+  for (const op of ops) {
+    switch (op.kind) {
+      case 'settings':
+        for (const [k, v] of Object.entries(op.patch)) {
+          if (k === 'pace_reserve_pct') {
+            lines.push({ label: 'How hard to use each account', before: usageTargetName(Number(s[k])), after: usageTargetName(Number(v)) });
+            continue;
+          }
+          const label = SETTING_LABELS[k as keyof GovernorSettings]?.[0] ?? k;
+          lines.push({ label, before: fmtValue(k, s[k]), after: fmtValue(k, v) });
+        }
+        break;
+      case 'policy': {
+        const p = getPolicy(db, op.input.id) as unknown as Record<string, unknown> | undefined;
+        const name = (p?.display_name as string | undefined) ?? op.input.display_name ?? op.input.id;
+        if (!p) {
+          lines.push({ label: `New lane: ${name}`, before: 'none', after: `${op.input.provider ?? '*'} ${op.input.model_pattern ?? '*'}` });
+          break;
+        }
+        for (const [k, v] of Object.entries(op.input)) {
+          if (k === 'id' || p[k] === v) continue;
+          lines.push({ label: `${name}: ${POLICY_NAMES[k] ?? k.replace(/_/g, ' ')}`, before: fmtValue(k, p[k]), after: fmtValue(k, v) });
+        }
+        break;
+      }
+      case 'policyDelete':
+        lines.push({ label: `Lane ${getPolicy(db, op.id)?.display_name ?? op.id}`, before: 'on', after: 'deleted' });
+        break;
+      case 'preset': {
+        const p = getPreset(db, op.input.id);
+        const name = p?.name ?? op.input.name ?? op.input.id;
+        if (!p) {
+          lines.push({ label: `New preset: ${name}`, before: 'none', after: lanesText(op.input.lanes ?? '') });
+          break;
+        }
+        if (op.input.lanes !== undefined && op.input.lanes !== p.lanes) lines.push({ label: `${name} tries`, before: lanesText(p.lanes), after: lanesText(op.input.lanes) });
+        if (op.input.name !== undefined && op.input.name !== p.name) lines.push({ label: `Preset name`, before: p.name, after: op.input.name });
+        if (op.input.description !== undefined && op.input.description !== p.description) lines.push({ label: `${name}: what it's for`, before: p.description || 'none', after: op.input.description || 'none' });
+        if (op.input.effort !== undefined && op.input.effort !== p.effort) lines.push({ label: `${name}: reasoning effort`, before: p.effort ?? 'as set', after: op.input.effort ?? 'as set' });
+        if (op.input.needs !== undefined && op.input.needs !== p.needs) lines.push({ label: `${name}: needs`, before: p.needs || 'none', after: op.input.needs || 'none' });
+        if (op.input.step_down !== undefined && op.input.step_down !== p.step_down) lines.push({ label: `${name}: may step down to`, before: p.step_down ?? 'never', after: op.input.step_down ?? 'never' });
+        break;
+      }
+      case 'presetDelete':
+        lines.push({ label: `Preset ${getPreset(db, op.id)?.name ?? op.id}`, before: 'on', after: 'deleted' });
+        break;
+      case 'threadPriority': {
+        const before = core.threadPriority(op.threadId);
+        lines.push({ label: `${title(op.threadId)}: priority`, before: before === null ? 'not set' : PRIORITY_NAMES[before], after: PRIORITY_NAMES[op.priority] });
+        break;
+      }
+      case 'threadPreset': {
+        const before = core.threadPreset(op.threadId);
+        const n = (id: string | null) => (id ? (getPreset(db, id)?.name ?? id) : 'none');
+        lines.push({ label: `${title(op.threadId)}: preset`, before: n(before), after: n(op.preset) });
+        break;
+      }
+      case 'threadMove': {
+        const before = core.threadLane(op.threadId);
+        lines.push({ label: `${title(op.threadId)}: model`, before: before ? laneLabel(before) : 'unknown', after: laneLabel({ provider: op.provider, model: op.model }) });
+        break;
+      }
+    }
+  }
+  return lines;
+}
+
+function lanesText(lanes: string): string {
+  const parts = lanes
+    .split(',')
+    .map((x) => x.trim())
+    .filter(Boolean);
+  if (!parts.length) return 'none';
+  return parts
+    .map((p) => {
+      const i = p.indexOf(':');
+      return laneLabel(i < 0 ? { provider: p, model: null } : { provider: p.slice(0, i), model: p.slice(i + 1) });
+    })
+    .join(', then ');
+}
+
+/** The usage targets the page offers, as points kept back from each window's pace line. */
+export const USAGE_TARGETS = [
+  { id: 'careful', name: 'Careful', reserve: 25, ends: 75 },
+  { id: 'balanced', name: 'Balanced', reserve: 10, ends: 90 },
+  { id: 'all', name: 'Use it all', reserve: 2, ends: 98 },
+] as const;
+
+export function usageTargetName(reserve: number): string {
+  const t = USAGE_TARGETS.find((x) => x.reserve === reserve);
+  return t ? `${t.name} (ends near ${t.ends}%)` : `Ends near ${100 - reserve}%`;
+}
+
+// ------------------------------------------------------------------ applying
+
+/** Validate the shape of each operation, and that the threads, presets and lanes it names exist. */
+export function validateOps(core: GovernorCore, ops: unknown): ChangeOp[] {
+  if (!Array.isArray(ops) || ops.length === 0) throw new ChangeError('a change needs at least one operation');
+  if (ops.length > 30) throw new ChangeError('a change has at most 30 operations');
+  const out: ChangeOp[] = [];
+  const hasThread = (id: unknown) => typeof id === 'string' && !!core.db.prepare(`SELECT 1 FROM thread_class WHERE thread_id = ?`).get(id);
+  for (const raw of ops as Record<string, unknown>[]) {
+    const kind = raw?.kind;
+    switch (kind) {
+      case 'settings':
+        if (!raw.patch || typeof raw.patch !== 'object') throw new ChangeError('settings needs a patch');
+        out.push({ kind, patch: raw.patch as Record<string, unknown> });
+        break;
+      case 'policy':
+        if (!raw.input || typeof (raw.input as { id?: unknown }).id !== 'string') throw new ChangeError('a lane change needs its id');
+        out.push({ kind, input: raw.input as PolicyInput });
+        break;
+      case 'policyDelete':
+      case 'presetDelete':
+        if (typeof raw.id !== 'string') throw new ChangeError(`${kind} needs an id`);
+        out.push({ kind, id: raw.id });
+        break;
+      case 'preset':
+        if (!raw.input || typeof (raw.input as { id?: unknown }).id !== 'string') throw new ChangeError('a preset change needs its id');
+        out.push({ kind, input: raw.input as PresetInput });
+        break;
+      case 'threadPriority':
+        if (!hasThread(raw.threadId)) throw new ChangeError('no such thread');
+        if (![0, 1, 2, 3].includes(raw.priority as number)) throw new ChangeError('priority is 0 to 3');
+        out.push({ kind, threadId: raw.threadId as string, priority: raw.priority as Priority, reason: typeof raw.reason === 'string' ? raw.reason.slice(0, 300) : null });
+        break;
+      case 'threadPreset':
+        if (!hasThread(raw.threadId)) throw new ChangeError('no such thread');
+        if (raw.preset !== null && (typeof raw.preset !== 'string' || !getPreset(core.db, raw.preset))) throw new ChangeError(`no preset named ${String(raw.preset)}`);
+        out.push({ kind, threadId: raw.threadId as string, preset: raw.preset as string | null });
+        break;
+      case 'threadMove':
+        if (!hasThread(raw.threadId)) throw new ChangeError('no such thread');
+        if (typeof raw.provider !== 'string' || !raw.provider) throw new ChangeError('a move needs a provider');
+        out.push({ kind, threadId: raw.threadId as string, provider: raw.provider, model: typeof raw.model === 'string' && raw.model ? raw.model : null });
+        break;
+      default:
+        throw new ChangeError(`unknown operation ${String(kind)}`);
+    }
+  }
+  return out;
+}
+
+function withoutStamp<T extends { updated_at: number }>(row: T): Omit<T, 'updated_at'> {
+  const copy: Partial<T> = { ...row };
+  delete copy.updated_at;
+  return copy as Omit<T, 'updated_at'>;
+}
+
+/** What undoes each operation, from the state now (before it is applied). Null: no undo. */
+function inverseOf(core: GovernorCore, op: ChangeOp): ChangeOp | null {
+  const db = core.db;
+  switch (op.kind) {
+    case 'settings': {
+      const s = core.settings() as unknown as Record<string, unknown>;
+      return { kind: 'settings', patch: Object.fromEntries(Object.keys(op.patch).map((k) => [k, s[k]])) };
+    }
+    case 'policy': {
+      const p = getPolicy(db, op.input.id);
+      if (!p) return { kind: 'policyDelete', id: op.input.id };
+      const input = withoutStamp(p);
+      return { kind: 'policy', input };
+    }
+    case 'policyDelete': {
+      const p = getPolicy(db, op.id);
+      if (!p) return null;
+      const input = withoutStamp(p);
+      return { kind: 'policy', input };
+    }
+    case 'preset': {
+      const p = getPreset(db, op.input.id);
+      if (!p) return { kind: 'presetDelete', id: op.input.id };
+      const input = withoutStamp(p);
+      return { kind: 'preset', input };
+    }
+    case 'presetDelete': {
+      const p = getPreset(db, op.id);
+      if (!p) return null;
+      const input = withoutStamp(p);
+      return { kind: 'preset', input };
+    }
+    case 'threadPriority': {
+      const r = db.prepare(`SELECT priority, priority_reason FROM thread_class WHERE thread_id = ?`).get(op.threadId) as { priority: Priority; priority_reason: string | null } | undefined;
+      return r ? { kind: 'threadPriority', threadId: op.threadId, priority: r.priority, reason: r.priority_reason } : null;
+    }
+    case 'threadPreset':
+      return { kind: 'threadPreset', threadId: op.threadId, preset: core.threadPreset(op.threadId) };
+    case 'threadMove': {
+      const l = core.threadLane(op.threadId);
+      return l ? { kind: 'threadMove', threadId: op.threadId, provider: l.provider, model: l.model } : null;
+    }
+  }
+}
+
+function applySync(core: GovernorCore, op: ChangeOp, by: string): void {
+  const db = core.db;
+  const now = core.clock.now();
+  switch (op.kind) {
+    case 'settings':
+      updateSettings(db, op.patch);
+      break;
+    case 'policy':
+      upsertPolicy(db, op.input, now);
+      break;
+    case 'policyDelete':
+      if (!getPolicy(db, op.id)) throw new ChangeError(`no lane named ${op.id}`);
+      deletePolicy(db, op.id);
+      break;
+    case 'preset':
+      upsertPreset(db, op.input, now);
+      break;
+    case 'presetDelete':
+      if (!getPreset(db, op.id)) throw new ChangeError(`no preset named ${op.id}`);
+      deletePreset(db, op.id);
+      break;
+    case 'threadPriority':
+      core.setThreadPriority(op.threadId, op.priority, undefined, op.reason ?? null);
+      break;
+    case 'threadPreset':
+      core.setThreadPreset(op.threadId, op.preset, by);
+      break;
+    case 'threadMove':
+      break; // async, after the rest
+  }
+}
+
+function wrap(err: unknown): never {
+  if (err instanceof ChangeError) throw err;
+  if (err instanceof PolicyError || err instanceof PresetError || err instanceof SettingsError || (err instanceof Error && /^no preset named/.test(err.message))) throw new ChangeError(err.message);
+  throw err;
+}
+
+/** Apply operations now: the database ones in one transaction, then thread moves. Returns the inverse, or null if any can't be undone. */
+export async function applyOps(core: GovernorCore, ops: ChangeOp[], by: string): Promise<ChangeOp[] | null> {
+  const inverse: (ChangeOp | null)[] = [];
+  try {
+    core.db.transaction(() => {
+      for (const op of ops) {
+        inverse.push(inverseOf(core, op));
+        applySync(core, op, by);
+      }
+    })();
+  } catch (err) {
+    wrap(err);
+  }
+  for (const op of ops) {
+    if (op.kind !== 'threadMove') continue;
+    try {
+      await core.moveThread(op.threadId, { provider: op.provider, model: op.model }, by);
+    } catch (err) {
+      throw new ChangeError(`couldn't move the thread: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+  return inverse.some((x) => x === null) ? null : (inverse as ChangeOp[]).reverse();
+}
+
+// ------------------------------------------------------------------ forecast
+
+class Rollback extends Error {}
+
+/** What the governor would do now with the change applied: applied in a transaction that is always rolled back. */
+export function forecast(core: GovernorCore, ops: ChangeOp[]): Forecast {
+  const now = core.clock.now();
+  const before = poolsAndWaiting(core, now);
+  let after: ReturnType<typeof poolsAndWaiting> | null = null;
+  const moves = ops.filter((o): o is Extract<ChangeOp, { kind: 'threadMove' }> => o.kind === 'threadMove');
+  try {
+    core.db.transaction(() => {
+      try {
+        for (const op of ops) applySync(core, op, 'forecast');
+        for (const m of moves) core.db.prepare(`UPDATE thread_class SET provider = ?, model = ? WHERE thread_id = ?`).run(m.provider, m.model, m.threadId);
+      } catch (err) {
+        wrap(err);
+      }
+      after = poolsAndWaiting(core, now);
+      throw new Rollback();
+    })();
+  } catch (err) {
+    if (!(err instanceof Rollback)) throw err;
+  }
+  const a = after as ReturnType<typeof poolsAndWaiting> | null;
+  if (!a) throw new ChangeError('could not forecast the change');
+  const was = new Map(before.waiting.map((x) => [x.threadId, x.starts]));
+  const stoppedBefore = new Set(before.stops.map((x) => x.threadId));
+  const titles = new Map([...before.waiting, ...a.waiting].map((x) => [x.threadId, x.title]));
+  const t = (id: string) => ({ threadId: id, title: titles.get(id) ?? threadTitle(core, id) });
+  return {
+    pools: before.pools.map((p) => {
+      const q = a.pools.find((x) => x.key === p.key);
+      return { key: p.key, before: p.utilization, after: q?.utilization ?? null, slackBefore: p.slack, slackAfter: q?.slack ?? null };
+    }),
+    starts: a.waiting.filter((x) => x.starts && was.get(x.threadId) === false).map((x) => t(x.threadId)),
+    held: a.waiting.filter((x) => !x.starts && was.get(x.threadId) === true).map((x) => t(x.threadId)),
+    stops: [...new Set(a.stops.filter((x) => !stoppedBefore.has(x.threadId)).map((x) => x.threadId))].map(t),
+  };
+}
+
+function threadTitle(core: GovernorCore, id: string): string | null {
+  return (core.db.prepare(`SELECT title FROM thread_class WHERE thread_id = ?`).get(id) as { title: string | null } | undefined)?.title ?? null;
+}
+
+function poolsAndWaiting(core: GovernorCore, now: number): Snapshot {
+  const db = core.db;
+  const s = core.settings();
+  const pools: Snapshot['pools'] = [];
+  const seen = new Set<string>();
+  for (const p of db.prepare(`SELECT id FROM policies WHERE enabled = 1 ORDER BY id`).all() as { id: string }[]) {
+    const policy = getPolicy(db, p.id)!;
+    const key = core.accountOf(policy, null);
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    const load = core.load(policy, now, s, null);
+    pools.push({ key, utilization: load.utilization, slack: load.slack ?? null, label: load.slackLabel ?? null });
+  }
+  const waiting: Snapshot['waiting'] = [];
+  for (const w of db
+    .prepare(
+      `SELECT w.thread_id, w.priority, c.title, c.provider, c.model, c.host_id FROM waiters w LEFT JOIN thread_class c ON c.thread_id = w.thread_id
+       WHERE w.thread_id NOT IN (SELECT thread_id FROM leases) ORDER BY w.priority, w.first_seen_at`,
+    )
+    .all() as { thread_id: string; priority: Priority; title: string | null; provider: string | null; model: string | null; host_id: string | null }[]) {
+    if (!w.provider) continue;
+    const checks = checkLane(core, { provider: w.provider, model: w.model } as Lane, w.priority, w.host_id ?? null, now, s);
+    const blocked = checks.find((c) => !c.admits);
+    waiting.push({ threadId: w.thread_id, title: w.title, priority: w.priority, starts: !blocked, reason: blocked?.reason ?? null });
+  }
+  const stops: Snapshot['stops'] = [];
+  if (s.stop_at_hard_stop) {
+    for (const p of db.prepare(`SELECT id FROM policies WHERE enabled = 1`).all() as { id: string }[]) {
+      const policy = getPolicy(db, p.id)!;
+      for (const v of db
+        .prepare(
+          `SELECT l.thread_id, c.host_id FROM leases l JOIN lease_policies lp ON lp.thread_id = l.thread_id LEFT JOIN thread_class c ON c.thread_id = l.thread_id
+           WHERE lp.policy_id = ? AND l.status = 'running' AND l.priority >= 2`,
+        )
+        .all(p.id) as { thread_id: string; host_id: string | null }[]) {
+        const b = core.budget(policy, now, s, v.host_id ?? null);
+        if (!b.fallbackReason && Math.max(b.peak ?? 0, b.utilization) >= policy.hard_stop_pct) stops.push({ threadId: v.thread_id, policy: p.id });
+      }
+    }
+  }
+  return { pools, waiting, stops };
+}
+
+// ------------------------------------------------------------------ the log
+
+function toRecord(core: GovernorCore, r: Row): ChangeRecord {
+  const ops = JSON.parse(r.ops) as ChangeOp[];
+  let lines: ChangeLine[];
+  try {
+    lines = r.detail ? (JSON.parse(r.detail) as ChangeLine[]) : describe(core, ops);
+  } catch {
+    lines = [];
+  }
+  return {
+    id: r.id,
+    at: r.at,
+    title: r.title,
+    note: r.note,
+    who: r.who as ChangeWho,
+    source: r.source,
+    threadId: r.thread_id,
+    status: r.status as ChangeStatus,
+    ops,
+    lines,
+    forecast: r.forecast ? (JSON.parse(r.forecast) as Forecast) : null,
+    decidedAt: r.decided_at,
+    undoneAt: r.undone_at,
+    canUndo: r.status === 'applied' && r.undo_ops !== null,
+  };
+}
+
+export function getChange(core: GovernorCore, id: number): ChangeRecord | null {
+  const r = core.db.prepare(`SELECT * FROM changes WHERE id = ?`).get(id) as Row | undefined;
+  return r ? toRecord(core, r) : null;
+}
+
+export function listChanges(core: GovernorCore, q: { status?: ChangeStatus[]; before?: number; limit?: number } = {}): { changes: ChangeRecord[]; nextBefore: number | null } {
+  const limit = Math.min(Math.max(q.limit ?? 25, 1), 100);
+  const where: string[] = [];
+  const args: unknown[] = [];
+  if (q.status?.length) {
+    where.push(`status IN (${q.status.map(() => '?').join(',')})`);
+    args.push(...q.status);
+  }
+  if (q.before) {
+    where.push('id < ?');
+    args.push(q.before);
+  }
+  const rows = core.db.prepare(`SELECT * FROM changes ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY id DESC LIMIT ?`).all(...args, limit + 1) as Row[];
+  const more = rows.length > limit;
+  const page = rows.slice(0, limit);
+  return { changes: page.map((r) => toRecord(core, r)), nextBefore: more ? page[page.length - 1]!.id : null };
+}
+
+export interface NewChange {
+  title: string;
+  ops: ChangeOp[];
+  who: ChangeWho;
+  source: string;
+  threadId?: string | null;
+  note?: string | null;
+}
+
+/** Record a change that waits for someone to apply it on the page, with its forecast. */
+export function propose(core: GovernorCore, c: NewChange): ChangeRecord {
+  const ops = validateOps(core, c.ops);
+  const fc = forecast(core, ops);
+  const now = core.clock.now();
+  const r = core.db
+    .prepare(`INSERT INTO changes (at, title, note, who, source, thread_id, status, ops, forecast) VALUES (?, ?, ?, ?, ?, ?, 'proposed', ?, ?)`)
+    .run(now, c.title.slice(0, 200), c.note?.slice(0, 500) ?? null, c.who, c.source, c.threadId ?? null, JSON.stringify(ops), JSON.stringify(fc));
+  core.event('change_proposed', { thread_id: c.threadId ?? null, detail: `#${r.lastInsertRowid} ${c.title}`.slice(0, 1000) });
+  return getChange(core, Number(r.lastInsertRowid))!;
+}
+
+/** Apply a change now and record it with its undo. */
+export async function applyNew(core: GovernorCore, c: NewChange): Promise<ChangeRecord> {
+  const ops = validateOps(core, c.ops);
+  const lines = describe(core, ops);
+  const undo = await applyOps(core, ops, c.source === 'page' ? 'from the page' : `from ${c.source}`);
+  const now = core.clock.now();
+  const r = core.db
+    .prepare(`INSERT INTO changes (at, title, detail, note, who, source, thread_id, status, ops, undo_ops, decided_at) VALUES (?, ?, ?, ?, ?, ?, ?, 'applied', ?, ?, ?)`)
+    .run(now, c.title.slice(0, 200), JSON.stringify(lines), c.note?.slice(0, 500) ?? null, c.who, c.source, c.threadId ?? null, JSON.stringify(ops), undo ? JSON.stringify(undo) : null, now);
+  core.event('change_applied', { thread_id: c.threadId ?? null, detail: `#${r.lastInsertRowid} ${c.title}`.slice(0, 1000) });
+  return getChange(core, Number(r.lastInsertRowid))!;
+}
+
+/** Apply a proposed change. */
+export async function applyProposed(core: GovernorCore, id: number): Promise<ChangeRecord> {
+  const r = core.db.prepare(`SELECT * FROM changes WHERE id = ?`).get(id) as Row | undefined;
+  if (!r) throw new ChangeError('no such change');
+  if (r.status !== 'proposed') throw new ChangeError(`this change is already ${r.status}`);
+  const ops = validateOps(core, JSON.parse(r.ops));
+  const lines = describe(core, ops);
+  const undo = await applyOps(core, ops, 'from a proposal');
+  core.db
+    .prepare(`UPDATE changes SET status = 'applied', detail = ?, undo_ops = ?, decided_at = ? WHERE id = ?`)
+    .run(JSON.stringify(lines), undo ? JSON.stringify(undo) : null, core.clock.now(), id);
+  core.event('change_applied', { thread_id: r.thread_id, detail: `#${id} ${r.title}` });
+  return getChange(core, id)!;
+}
+
+export function discard(core: GovernorCore, id: number): ChangeRecord {
+  const r = core.db.prepare(`SELECT status, title FROM changes WHERE id = ?`).get(id) as { status: string; title: string } | undefined;
+  if (!r) throw new ChangeError('no such change');
+  if (r.status !== 'proposed') throw new ChangeError(`this change is already ${r.status}`);
+  core.db.prepare(`UPDATE changes SET status = 'discarded', decided_at = ? WHERE id = ?`).run(core.clock.now(), id);
+  core.event('change_discarded', { detail: `#${id} ${r.title}` });
+  return getChange(core, id)!;
+}
+
+/** Undo an applied change: apply its recorded inverse, and log the undo as a change of its own. */
+export async function undo(core: GovernorCore, id: number, who: ChangeWho = 'you'): Promise<ChangeRecord> {
+  const r = core.db.prepare(`SELECT * FROM changes WHERE id = ?`).get(id) as Row | undefined;
+  if (!r) throw new ChangeError('no such change');
+  if (r.status !== 'applied') throw new ChangeError(`only an applied change can be undone; this one is ${r.status}`);
+  if (!r.undo_ops) throw new ChangeError("this change can't be undone");
+  const ops = JSON.parse(r.undo_ops) as ChangeOp[];
+  const lines = describe(core, ops);
+  await applyOps(core, ops, 'undo');
+  const now = core.clock.now();
+  core.db.prepare(`UPDATE changes SET status = 'undone', undone_at = ? WHERE id = ?`).run(now, id);
+  core.db
+    .prepare(`INSERT INTO changes (at, title, detail, who, source, status, ops, decided_at) VALUES (?, ?, ?, ?, 'undo', 'applied', ?, ?)`)
+    .run(now, `Undo: ${r.title}`.slice(0, 200), JSON.stringify(lines), who, JSON.stringify(ops), now);
+  core.event('change_undone', { detail: `#${id} ${r.title}` });
+  return getChange(core, id)!;
+}
+
+/** Plain words for a lane, re-exported for the CLI. */
+export function laneWords(l: Lane): string {
+  return laneLabel(l) || laneName(l);
+}
+

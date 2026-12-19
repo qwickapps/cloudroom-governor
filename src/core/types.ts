@@ -126,7 +126,12 @@ export type EventKind =
   | 'reserved'
   | 'reserve_released'
   | 'retry_scheduled'
-  | 'recovery_escalated';
+  | 'recovery_escalated'
+  | 'change_proposed'
+  | 'change_applied'
+  | 'change_undone'
+  | 'change_discarded'
+  | 'moved_by_hand';
 
 export interface GovernorEvent {
   id: number;

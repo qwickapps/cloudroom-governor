@@ -279,6 +279,25 @@ export const MIGRATIONS: string[] = [
   // Reservations made outside a thread (a Hermes child call): who holds them and when they lapse.
   `ALTER TABLE reservations ADD COLUMN holder TEXT`,
   `ALTER TABLE reservations ADD COLUMN expires_at INTEGER`,
+  // 0.6.0 — the change log: every change from the page, Ask or an agent, with what undoes it.
+  `CREATE TABLE IF NOT EXISTS changes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    at INTEGER NOT NULL,
+    title TEXT NOT NULL,
+    detail TEXT,
+    note TEXT,
+    who TEXT NOT NULL,
+    source TEXT NOT NULL,
+    thread_id TEXT,
+    status TEXT NOT NULL,
+    ops TEXT NOT NULL,
+    undo_ops TEXT,
+    forecast TEXT,
+    decided_at INTEGER,
+    undone_at INTEGER
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_changes_at ON changes(at)`,
+  `CREATE INDEX IF NOT EXISTS idx_events_thread_at ON governor_events(thread_id, at)`,
 ];
 
 /** Default policies, from the spec's Section 4, mapped to Cloudroom provider ids. Seeded once. */
