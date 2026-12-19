@@ -9,6 +9,7 @@ import { createPlugin, type rpcContract } from '../../server.js';
 import type { PluginRpcTestHandlers } from '@cloudroom-dev/plugin-sdk/testing/app';
 import { FakeClock } from '../helpers.js';
 import type { Complete } from '../../src/core/ask.js';
+import { TEST_POLICIES } from '../fixtures/example-policies.js';
 
 afterEach(() => {
   cleanup();
@@ -60,7 +61,7 @@ async function backend(opts: { complete?: Complete | null } = {}) {
       } as never,
     },
   });
-  await createPlugin({ clock, complete: opts.complete ?? null })(host.bb);
+  await createPlugin({ clock, complete: opts.complete ?? null, seedPolicies: TEST_POLICIES })(host.bb);
   const hook = host.harness.registrations.hooks['message.dispatch']!;
   const dispatch = (id: string, over: { parent?: string; origin?: string } = {}) =>
     hook(

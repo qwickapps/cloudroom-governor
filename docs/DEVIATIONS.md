@@ -64,8 +64,8 @@ at a chosen tier.
 - **Tier thresholds are per policy** (spec: fixed 55%, 70%, 98%), validated so that
   P3 ≤ P2 ≤ shared ceiling ≤ hard stop.
 - **Policies match by provider and model pattern**, most specific first, instead of one model id.
-  Seeds: `local-qwen` (any provider, `*qwen*`), `claude-code`, `codex`, `hermes`
-  (`acp-hermes-agent`).
+  Seeds: `claude-code` and `codex` only; every other provider gets its own policy when first seen
+  (0.6 and earlier also seeded `local-qwen` and `hermes`, which fit one fleet only).
 - **Fail open.** If the governor errors while deciding, the message proceeds and the error is
   logged. A bug in the governor must not stall the fleet.
 - **Housekeeping.** Ledger rows older than the longest window, and events and thread records older

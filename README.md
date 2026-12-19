@@ -59,14 +59,16 @@ How a thread's tier is chosen, first match wins:
 A message typed in the composer always counts as at least P1. You can change any thread's tier on
 the Threads page or with `room-cli usage-governor priority`.
 
-Seeded policies (from the spec, edit them to match your setup):
+Policies a new install starts with (edit them to match your plans):
 
 | id | provider / model | slots (P0) | budget | pacing |
 |---|---|---|---|---|
-| `local-qwen` | any / `*qwen*`, local | 4 (1) | 2M tokens per 1 h | 2 s |
 | `claude-code` | `claude-code` / any, falls back to `codex` | 6 (1) | account usage (fallback 1.5M per 5 h) | 5 s |
 | `codex` | `codex` / any, falls back to `claude-code` | 8 (2) | account usage (fallback 2.5M per 5 h) | 4 s |
-| `hermes` | `acp-hermes-agent` / any, account unknown until you set one | 12 (2) | 5M tokens per 1 h | 1.5 s |
+
+Every other provider Cloudroom has (a harness such as OpenCode or Hermes, a local model server)
+gets a policy of its own the first time Optimus sees it, so nothing runs ungoverned. Settings asks
+where each harness's models are spent (an account, your own machine, a free tier or an API key).
 
 Policy, setting and P0 changes are refused from inside a thread, so agents can't raise their own
 tier or loosen limits by accident; you make them from the Optimus page or a terminal.
