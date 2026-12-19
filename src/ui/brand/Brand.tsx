@@ -62,7 +62,7 @@ export function BrandFooter({ product, compact = false }: { product: ProductInfo
           {!compact && <span className="qa-footer-tagline"> · {product.tagline}</span>}
         </span>
         <nav className="qa-footer-links" aria-label="QwickApps links">
-          {brandLinks(product).map((l) => (
+          {brandLinks().map((l) => (
             <a key={l.label} href={l.href} target="_blank" rel="noopener noreferrer">
               {l.label}
             </a>

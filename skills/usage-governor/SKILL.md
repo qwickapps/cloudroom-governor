@@ -41,7 +41,7 @@ room-cli usage-governor simulate --change '{"policies":[{"id":"codex","max_concu
 room-cli usage-governor ask "why is the billing review waiting?"   # ask Optimus in plain words
 room-cli usage-governor logs --thread self --group waits,moves      # what happened to this thread
 room-cli usage-governor propose --title "Docs work on local Qwen first" \
-  --ops '[{"kind":"preset","input":{"id":"lightweight","lanes":"acp-hermes-lead:custom:qwen4-local:default_model, claude-code:claude-haiku-5-5"}}]' \
+  --ops '[{"kind":"preset","input":{"id":"lightweight","lanes":"acp-hermes-agent:custom:qwen4-local:default_model, claude-code:claude-haiku-5-5"}}]' \
   --why "Saves Claude's week; docs threads may wait a little when Qwen is busy"
                                           # a change that waits on the Optimus page for the user's OK
 room-cli usage-governor changes --status proposed                   # changes waiting for the OK

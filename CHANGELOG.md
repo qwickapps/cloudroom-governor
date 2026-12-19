@@ -30,15 +30,34 @@ The redesigned Optimus page, from the approved mockups, with the change engine b
   as grouped cards with switches instead of a long form.
 - **Branding:** an Optimus icon (sidebar and menus), light and dark store tiles, a 1280×640
   banner, and a QwickApps footer on every page: version, tagline, copyright, terms, privacy,
-  support, source and qwickapps.com. The Ask panel and brand pieces are built to be reused by
+  contact and qwickapps.com (no source link: the plugin is closed source). The Ask panel and brand pieces are built to be reused by
   Wall-E (docs/REUSABLE_UI.md).
 - **Store settings, not published:** a short store description, PLUGIN_OVERVIEW.md rewritten,
-  the store category, publisher and links in package.json, and a draft QwickApps marketplace
-  entry (docs/MARKETPLACE.md says how to publish when you choose to).
+  the store category and publisher in package.json, a private licence (LICENSE) and an
+  .npmignore that keeps tests and docs out of the package (docs/MARKETPLACE.md says how to
+  publish when you choose to). Draft privacy and terms pages for all QwickApps Cloudroom plugins
+  are in docs/legal/, for review before they go on qwickapps.com.
 - The page follows Cloudroom's light or dark theme and fits a phone.
 - CLI: `logs`, `changes`, `propose` (from a thread it only proposes), `undo` (operator only) and
   `ask`.
 - Every change from the page now goes through the change log, so each can be undone.
+
+Fixes from the second install:
+
+- **Closed source:** no source link anywhere; a private licence (LICENSE), no repository in
+  package.json, and tests and docs kept out of the published package. Contact goes to
+  qwickapps.com/pages/contact; terms and privacy point to new pages whose drafts are in docs/legal/.
+- **Paused usage checks** show as "Usage check paused", say when the reading in use was taken,
+  and give the wait of the machine that was paused (it gave another machine's before).
+- **Fable** (and Haiku, and any "[1m]" model) counts as long context when its list is silent, so
+  Super Smart can use it.
+- **Removed harnesses:** a preset or fallback that names a harness Cloudroom no longer has (Hermes
+  lead) moves to the sibling harness that offers the same model (Hermes agent), as a change in
+  History you can undo. Lanes on a removed harness say so instead of "Not ready". New installs
+  seed Hermes agent.
+- **Preset cards:** wider columns; each model shows its name on its own line, then where it runs
+  and its state, so names no longer wrap word by word. Free models say "Free, has room", not
+  "Local". Brand names keep their spelling (OpenCode).
 
 Fixes from the first install:
 

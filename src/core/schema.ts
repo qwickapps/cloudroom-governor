@@ -258,8 +258,8 @@ export const MIGRATIONS: string[] = [
   `INSERT OR IGNORE INTO presets (id, name, description, lanes, effort, needs, step_down, position, updated_at) VALUES
     ('super-smart', 'Super Smart', 'Hard design, tricky bugs, big refactors', 'claude-code:claude-opus-5-5, codex:gpt-6-astra', 'high', 'long_context', NULL, 0, 0),
     ('smart', 'Smart', 'Most coding and reviews', 'claude-code:claude-sonnet-5-5, codex:gpt-6-astra, claude-code:claude-opus-5-5', 'medium', '', NULL, 1, 0),
-    ('average', 'Average', 'Tests, triage, routine edits', 'acp-hermes-lead:custom:qwen4-think:default_model, codex:gpt-6-astra', NULL, '', NULL, 2, 0),
-    ('lightweight', 'Lightweight', 'Docs, notes, summaries', 'acp-hermes-lead:custom:qwen4-local:default_model, claude-code:claude-haiku-5-5', 'low', '', NULL, 3, 0)`,
+    ('average', 'Average', 'Tests, triage, routine edits', 'acp-hermes-agent:custom:qwen4-think:default_model, codex:gpt-6-astra', NULL, '', NULL, 2, 0),
+    ('lightweight', 'Lightweight', 'Docs, notes, summaries', 'acp-hermes-agent:custom:qwen4-local:default_model, claude-code:claude-haiku-5-5', 'low', '', NULL, 3, 0)`,
   // A thread's preset, and why its priority was set by hand.
   `ALTER TABLE thread_class ADD COLUMN preset TEXT`,
   `ALTER TABLE thread_class ADD COLUMN priority_reason TEXT`,

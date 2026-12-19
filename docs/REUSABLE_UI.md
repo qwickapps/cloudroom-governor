@@ -32,7 +32,7 @@ variables; each falls back to `--op-*`, so set either.
 
 ## Brand: `src/ui/brand/`
 
-`brand-info.ts` holds the QwickApps name, legal line, tagline and links (terms, privacy, support,
+`brand-info.ts` holds the QwickApps name, legal line, tagline and links (terms, privacy, contact,
 qwickapps.com) in one place. `Brand.tsx` has:
 
 - `ProductMark`: the rounded gradient tile; pass your glyph's paths on a 24×24 grid.

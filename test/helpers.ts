@@ -56,6 +56,8 @@ export class FakeCloudroom implements CloudroomPort {
     return providerId ? (all[providerId] ? { [providerId]: all[providerId] } : {}) : all;
   }
   ready: string[] = ['claude-code', 'codex', 'opencode', 'acp-hermes-agent'];
+  /** Set to list every provider the host knows (ready or not); unset, removed harnesses aren't detected. */
+  allProviders?: () => Promise<string[]>;
   async providers(): Promise<string[]> {
     return this.ready;
   }

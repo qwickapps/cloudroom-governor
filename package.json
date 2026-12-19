@@ -4,19 +4,12 @@
   "private": true,
   "type": "module",
   "description": "Keep every agent busy without hitting your usage limits: Optimus paces each account and keeps room for urgent work.",
-  "license": "UNLICENSED",
+  "license": "SEE LICENSE IN LICENSE",
   "author": {
     "name": "QwickApps",
     "url": "https://qwickapps.com"
   },
-  "homepage": "https://github.com/qwickapps/cloudroom-governor#readme",
-  "repository": {
-    "type": "git",
-    "url": "git+https://github.com/qwickapps/cloudroom-governor.git"
-  },
-  "bugs": {
-    "url": "https://github.com/qwickapps/cloudroom-governor/issues"
-  },
+  "homepage": "https://qwickapps.com",
   "engines": {
     "room": ">=0.0",
     "roomPluginSdk": ">=0.6.0 <1"

@@ -11,8 +11,18 @@ export const POLICY_FIELDS: [keyof ModelPolicy, string, FieldType, string?][] = 
   ['reserved_slots', 'Slots kept for P0', 'int'],
   ['min_launch_interval_ms', 'Min time between starts (ms)', 'int', 'P0 skips this'],
   ['fallbacks', 'Fallback models', 'opt', 'In order: provider or provider:model, comma separated (e.g. codex). Held agent work moves here when it can run now'],
-  ['quota_provider', 'Budget from account usage of', 'opt', 'Provider id (claude-code, codex) whose 5h and weekly usage sets the budget. For an ACP lane, the account it really spends (e.g. claude-code for Hermes on Claude). Empty = token budget'],
-  ['upstream', 'Runs on your own machine', 'opt', "local: a model on a machine of yours, with no account quota. Empty otherwise. An ACP lane with no account and not local is unverified: it runs only when picked and is never a fallback"],
+  [
+    'quota_provider',
+    'Budget from account usage of',
+    'opt',
+    'Provider id (claude-code, codex) whose 5h and weekly usage sets the budget. For an ACP lane, the account it really spends (e.g. claude-code for Hermes on Claude). Empty = token budget',
+  ],
+  [
+    'upstream',
+    'Runs on your own machine',
+    'opt',
+    'local: a model on a machine of yours, with no account quota. Empty otherwise. An ACP lane with no account and not local is unverified: it runs only when picked and is never a fallback',
+  ],
   ['window_seconds', 'Token budget window (seconds)', 'int', '18000 = 5 h; used when there is no account usage'],
   ['window_token_budget', 'Token budget per window', 'int', 'cached input counts at the cache weight below'],
   ['reserved_budget_pct', 'Budget kept for P0', 'pct'],
@@ -74,7 +84,7 @@ export const SETTING_LABELS: Record<keyof GovernorSettings, [string, string?]> =
   min_slack_pct: ['P2/P3 need this many points of slack below the pace line'],
   account_day_cap_pct: ['Most P2/P3 work may use of an account per day (points)'],
   thread_day_cap_pct: ['Most one P2/P3 thread may use of an account per day (points)'],
-  reroute_enabled: ['Move held work to a policy\'s fallback models', 'only messages from agents, never a model you picked'],
+  reroute_enabled: ["Move held work to a policy's fallback models", 'only messages from agents, never a model you picked'],
   return_ticks: ['Move back home after this many checks with home eligible'],
   return_tick_gap_ms: ['…counting at most one check per (ms)'],
   min_dwell_ms: ['…and not before this long on the fallback (ms)'],
@@ -82,9 +92,9 @@ export const SETTING_LABELS: Record<keyof GovernorSettings, [string, string?]> =
   auto_policies: ['Add a policy by itself for each provider nothing covers'],
   auto_max_concurrent: ['Slots for an automatically added policy'],
   turn_estimate_ms: ['Expected length of a turn until some are seen', 'ms; used to forecast what running work will still use'],
-  pace_line_enabled: ['Hold P2/P3 to each window\'s pace line', 'day N of a week allows N/7 of it, less the reserve; starts slow down near the line'],
+  pace_line_enabled: ["Hold P2/P3 to each window's pace line", 'day N of a week allows N/7 of it, less the reserve; starts slow down near the line'],
   p0_stop_pct: ['Account usage at which even P0 waits', '0 to 1; the provider would refuse it past this'],
-  ask_model: ['Model Ask uses', 'provider/model, like claude-code/claude-haiku-5-5. Empty: Cloudroom\'s own inference model. A cheap model is enough'],
+  ask_model: ['Model Ask uses', "provider/model, like claude-code/claude-haiku-5-5. Empty: Cloudroom's own inference model. A cheap model is enough"],
   default_preset: ['Preset for new threads', 'A preset id (super-smart, smart, average, lightweight), or empty: a new thread keeps the model it was given'],
   recovery_enabled: ['Try failed turns again by themselves', 'network, provider and app-restart failures; each retry still waits for budget'],
   recovery_max_attempts: ['Most retries of one turn'],
@@ -101,7 +111,6 @@ export const SETTING_LABELS: Record<keyof GovernorSettings, [string, string?]> =
   stall_max_restarts: ['Most restarts of one thread in 24 hours', 'past this, the stall is left for you'],
   stall_open_item_ms: ['While a tool call or command is still running, stalled only after (ms)', 'long builds and test runs are quiet without being stuck'],
 };
-
 
 /** Priority names on the page. P0 is the urgent tier with the reserve; most of your threads are Normal. */
 export const PRIORITY_NAMES: Record<Priority, string> = { 0: 'Urgent', 1: 'Normal', 2: 'Background', 3: 'Low' };
@@ -120,11 +129,17 @@ const PROVIDER_NAMES: Record<string, string> = {
   pi: 'Pi',
 };
 
-/** A provider id in plain words: claude-code is Claude Code, acp-hermes-lead is Hermes lead. */
+const BRANDS: Record<string, string> = { opencode: 'OpenCode', openai: 'OpenAI', openrouter: 'OpenRouter', lmstudio: 'LM Studio', deepseek: 'DeepSeek', xai: 'xAI' };
+
+/** A provider id in plain words: claude-code is Claude Code, acp-hermes-agent is Hermes agent. */
 export function providerLabel(provider: string): string {
   if (PROVIDER_NAMES[provider]) return PROVIDER_NAMES[provider];
   const base = provider.replace(/^acp-/, '').replace(/[-_]+/g, ' ').trim();
-  return base ? base.charAt(0).toUpperCase() + base.slice(1) : provider;
+  if (!base) return provider;
+  // Brand names keep their own spelling: acp-opencode-rupa is "OpenCode rupa".
+  const [first = '', ...rest] = base.split(' ');
+  const brand = BRANDS[first.toLowerCase()] ?? first.charAt(0).toUpperCase() + first.slice(1);
+  return [brand, ...rest].join(' ');
 }
 
 /** A model id in plain words: claude-sonnet-5-5 is Claude Sonnet 5.5, custom:qwen4-think:default_model is Qwen4 think. */

@@ -75,16 +75,17 @@ describe('store listing and branding', () => {
     for (const m of overview.matchAll(/\b(\w+):\/\/\S+/g)) expect(m[1]).toBe('https');
   });
 
-  it('has a draft marketplace entry that matches the package', () => {
-    const m = JSON.parse(read('docs/marketplace/marketplace.json')) as {
-      plugins: { id: string; displayName: string; description: string; category: string; screenshots: string[] }[];
-    };
-    const e = m.plugins[0]!;
-    expect(e.id).toBe(pkg.name.replace(/^room-plugin-/, ''));
-    expect(e.displayName).toBe(pkg.room.name);
-    expect(e.description).toBe(pkg.room.description);
-    expect(e.category).toBe(pkg.roomMarketplace.category);
-    expect(e.screenshots.every((s) => /^https:\/\/\S+\.(png|jpe?g|webp)$/.test(s))).toBe(true);
+  it('ships closed source under a private licence, with no link to the code', () => {
+    const raw = pkg as unknown as Record<string, unknown>;
+    expect(raw.license).toBe('SEE LICENSE IN LICENSE');
+    expect(raw.repository).toBeUndefined();
+    expect(raw.bugs).toBeUndefined();
+    expect(String(raw.homepage)).toBe('https://qwickapps.com');
+    expect(read('LICENSE')).toMatch(/All rights reserved/);
+    expect(read('PLUGIN_OVERVIEW.md')).not.toMatch(/github/i);
+    // Tests, docs and build scripts stay out of the published package.
+    const ignored = read('.npmignore').split('\n');
+    for (const dir of ['test/', 'docs/', 'scripts/', '.github/']) expect(ignored).toContain(dir);
   });
 });
 
@@ -96,7 +97,7 @@ describe('brand components', () => {
     expect(footer.textContent).toContain(copyright());
     expect(footer.textContent).toContain(OPTIMUS.tagline);
     const links = screen.getAllByRole('link');
-    expect(links.map((l) => l.textContent)).toEqual(expect.arrayContaining(['Terms', 'Privacy', 'Support', 'Source', 'qwickapps.com']));
+    expect(links.map((l) => l.textContent)).toEqual(expect.arrayContaining(['Terms', 'Privacy', 'Contact', 'qwickapps.com']));
     for (const l of links) {
       expect(l.getAttribute('href')).toMatch(/^https:\/\//);
       expect(l.getAttribute('target')).toBe('_blank');
@@ -104,8 +105,9 @@ describe('brand components', () => {
     }
   });
 
-  it('links in order, and leaves out Source when there is none', () => {
-    expect(brandLinks({ ...OPTIMUS, repository: undefined }).map((l) => l.label)).toEqual(['Terms', 'Privacy', 'Support', 'qwickapps.com']);
+  it('links to the legal pages and contact, never to source code', () => {
+    expect(brandLinks().map((l) => l.href)).toEqual([QWICKAPPS.terms, QWICKAPPS.privacy, 'https://qwickapps.com/pages/contact', 'https://qwickapps.com']);
+    expect(brandLinks().some((l) => /github|source/i.test(l.href + l.label))).toBe(false);
     expect(copyright(2031)).toBe(`© 2031 ${QWICKAPPS.name} · ${QWICKAPPS.legalName}`);
   });
 

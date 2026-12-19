@@ -382,6 +382,7 @@ const EVENT_WORDS: Record<string, string> = {
   reserve_released: 'Reservation released',
   retry_scheduled: 'Retry planned',
   recovery_escalated: 'Left for you',
+  quota_paused: 'Usage check paused',
   stall_restarted: 'Restarted a stalled turn',
   stall_escalated: 'Stall left for you',
   stall_left: 'Stall left for you',

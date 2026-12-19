@@ -49,7 +49,7 @@ export interface ModelPolicy {
   upstream: 'local' | null;
   /**
    * Alternative lanes, in order, for P2/P3/P0 work this policy can't admit: comma-separated
-   * `provider` or `provider:model` (e.g. `codex, acp-hermes-lead:custom:qwen4-think:default_model`).
+   * `provider` or `provider:model` (e.g. `codex, acp-hermes-agent:custom:qwen4-think:default_model`).
    * Empty: no alternatives; the work waits.
    */
   fallbacks: string;
@@ -116,6 +116,7 @@ export type EventKind =
   | 'resume_failed'
   | 'hard_stop'
   | 'quota_unavailable'
+  | 'quota_paused'
   | 'rerouted'
   | 'returned'
   | 'reroute_failed'

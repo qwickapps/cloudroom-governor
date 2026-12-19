@@ -56,7 +56,10 @@ describe('a throttled usage check', () => {
     cloud.quota.set('claude-code', { status: 'unavailable', error: 'Anthropic temporarily throttled this usage check. This does not mean your Claude limit is exhausted. Try again later.' });
     clock.advance(60_000);
     await core.pollQuotas(clock.t, undefined, true);
-    expect(events(core, 'quota_unavailable')[0]!.detail).toMatch(/the provider paused usage checks .* keeps using the last reading and checks again in 2 min; nothing running is stopped/);
+    expect(events(core, 'quota_unavailable')).toEqual([]);
+    expect(events(core, 'quota_paused').map((e) => e.detail)).toEqual([
+      "Claude Code: the provider paused usage checks for a while. This doesn't mean the limit is used up. Optimus is using the reading from 1 min ago and checks again in 2 min. Nothing running was stopped.",
+    ]);
     // Twenty minutes on, past quota_stale_ms: still the account's reading, not the token budget.
     cloud.quotaReads.length = 0;
     for (let i = 0; i < 20; i++) {
@@ -142,5 +145,40 @@ describe("why a model can't be used", () => {
     expect(laneFits(db, { provider: 'claude-code', model: 'claude-opus-5-5' }, ['long_context']).ok).toBe(true);
     const superSmart = listPresets(db).find((p) => p.id === 'super-smart')!;
     expect(core.presetCandidates(superSmart).filter((c) => !c.stepDown).every((c) => c.usable)).toBe(true);
+  });
+});
+
+describe('review of build 53f68b4', () => {
+  const THROTTLE = 'Anthropic temporarily throttled this usage check. This does not mean your Claude limit is exhausted. Try again later.';
+  const signedIn = (used: number, resetsAt: number, account: string): QuotaReading => ({ status: 'ok', windows: [{ label: '7d', usedPercent: used, resetsAt }], account });
+
+  it("says when a machine's own paused check is tried again, not another machine's", async () => {
+    const { core, cloud, clock } = setup();
+    const reset = clock.t + 4 * DAY;
+    cloud.quota.set('claude-code', signedIn(30, reset, 'me@example.com'));
+    cloud.hostQuota.set('mac', new Map([['claude-code', signedIn(10, reset, 'work@example.com')]]));
+    await core.decide(agent('t', { hostId: 'mac', providerId: 'claude-code', model: 'claude-opus-5-5' }));
+    await core.pollQuotas(clock.t, undefined, true);
+    // The server's own check is paused for a long while (its backoff has grown)…
+    cloud.quota.set('claude-code', { status: 'unavailable', error: THROTTLE });
+    for (let i = 0; i < 40; i++) {
+      clock.advance(60_000);
+      await core.pollQuotas(clock.t, undefined, true);
+    }
+    // …then the Mac's is paused for the first time: its own backoff is 2 minutes.
+    cloud.hostQuota.set('mac', new Map([['claude-code', { status: 'unavailable', error: THROTTLE }]]));
+    clock.advance(60_000);
+    await core.pollQuotas(clock.t, undefined, true);
+    const mac = events(core, 'quota_paused').find((e) => e.detail!.startsWith('Claude Code (work@example.com)'));
+    expect(mac?.detail).toBe(
+      "Claude Code (work@example.com): the provider paused usage checks for a while. This doesn't mean the limit is used up. Optimus is using the reading from 1 min ago and checks again in 2 min. Nothing running was stopped.",
+    );
+  });
+
+  it('counts Fable, Haiku and 1M-context models as long context when their list is silent', () => {
+    expect(knownContext('claude-fable-5-2')).toBeGreaterThanOrEqual(200_000);
+    expect(knownContext('claude-haiku-5-5')).toBeGreaterThanOrEqual(200_000);
+    expect(knownContext('claude-opus-5-5[1m]')).toBe(1_000_000);
+    expect(knownContext('qwen4-think')).toBeNull();
   });
 });

@@ -30,6 +30,8 @@ import {
 import type { DB } from './schema.js';
 import { defaultModel, getPreset, laneFits, presetLanes, presetNeeds, recordCatalog, type CatalogModel, type Preset } from './presets.js';
 import { getSettings, type GovernorSettings } from './settings.js';
+import { providerLabel } from './labels.js';
+import { repointRemovedHarnesses } from './repoint.js';
 import { getSource, noteSource, noteSourcesFor, sourceOf } from './upstreams.js';
 import type { EventKind, GovernorEvent, LeaseRow, ModelPolicy, Priority, Role, ThreadClassRow, WaiterRow } from './types.js';
 
@@ -58,6 +60,8 @@ export interface CloudroomPort {
   usageLimits(hostId?: string | null, providerId?: string): Promise<Record<string, QuotaReading>>;
   /** Providers configured on the host and ready to run. */
   providers(): Promise<string[]>;
+  /** Every provider the host knows, ready or not. A harness missing here was removed. */
+  allProviders?(): Promise<string[]>;
   /**
    * Switch an idle thread to another provider and model (Cloudroom's `threads.update` with
    * idleSessionOnly), so its next turn runs there. Throws when the thread is busy.
@@ -620,7 +624,8 @@ export class GovernorCore {
       for (const lane of presetLanes(p)) {
         if (out.some((x) => sameLane(x.lane, lane))) continue;
         let why: string | null = null;
-        if (this.readyProviders && !this.readyProviders.has(lane.provider)) why = `${lane.provider} is not ready`;
+        if (this.allProviderIds && !this.allProviderIds.has(lane.provider)) why = `${lane.provider} was removed from Cloudroom`;
+        else if (this.readyProviders && !this.readyProviders.has(lane.provider)) why = `${lane.provider} is not ready`;
         else if (this.laneKind(lane, host) === 'unverified') why = 'its account is unknown';
         else why = laneFits(this.db, lane, needs).why;
         out.push({ lane, preset: p.id, stepDown, usable: why === null, why });
@@ -838,6 +843,8 @@ export class GovernorCore {
 
   /** Providers the host reported ready at the last check; null until the first check. */
   private readyProviders: Set<string> | null = null;
+  /** Every provider the host knows, ready or not (null until read). */
+  private allProviderIds: Set<string> | null = null;
 
   readyProviderList(): string[] | null {
     return this.readyProviders ? [...this.readyProviders] : null;
@@ -868,6 +875,15 @@ export class GovernorCore {
         } catch (err) {
           this.log('warn', `reading ${provider}'s models failed: ${msg(err)}`);
         }
+      }
+    }
+    if (this.port.allProviders) {
+      try {
+        const all = new Set(await this.port.allProviders());
+        this.allProviderIds = all.size ? all : null;
+        await repointRemovedHarnesses(this, all, this.readyProviders);
+      } catch (err) {
+        this.log('warn', `moving models off a removed harness failed: ${msg(err)}`);
       }
     }
     if (!s.auto_policies) return [];
@@ -1583,7 +1599,7 @@ export class GovernorCore {
     // and the account it is signed in to (by its email): the same account on two machines is one
     // account, and machines signed in to different accounts are kept apart.
     const hosts: (string | null)[] = [null, ...(this.db.prepare(`SELECT DISTINCT host_id FROM thread_class WHERE host_id IS NOT NULL ORDER BY host_id`).all() as { host_id: string }[]).map((r) => r.host_id)];
-    const accounts = new Map<string, { provider: string; reading: QuotaReading }>();
+    const accounts = new Map<string, { provider: string; reading: QuotaReading; hostKey: string }>();
     const defaultEmail = new Map<string, string>();
     for (const host of hosts) {
       if (host) this.knownHosts.add(host);
@@ -1638,7 +1654,7 @@ export class GovernorCore {
         }
         seen.add(provider);
         const have = accounts.get(account);
-        if (!have || (have.reading.status !== 'ok' && reading.status === 'ok')) accounts.set(account, { provider, reading });
+        if (!have || (have.reading.status !== 'ok' && reading.status === 'ok')) accounts.set(account, { provider, reading, hostKey });
       }
       // An account this machine reported before but not now: unavailable (degraded), never guessed.
       const expected =
@@ -1647,10 +1663,10 @@ export class GovernorCore {
           : (this.db.prepare(`SELECT provider, account FROM host_accounts WHERE host = ?`).all(hostKey) as { provider: string; account: string }[]);
       for (const e of expected) {
         if (seen.has(e.provider) || accounts.has(e.account)) continue;
-        accounts.set(e.account, { provider: e.provider, reading: { status: 'unavailable', error: 'the provider reported no usage' } });
+        accounts.set(e.account, { provider: e.provider, reading: { status: 'unavailable', error: 'the provider reported no usage' }, hostKey });
       }
     }
-    for (const [account, { provider, reading }] of accounts) {
+    for (const [account, { provider, reading, hostKey }] of accounts) {
       // A provider that never reported usage and no policy names is simply not an account.
       const known = this.db.prepare(`SELECT status FROM quota_state WHERE provider = ?`).get(account) as { status: string } | undefined;
       if (reading.status !== 'ok' && !bound.has(provider) && !known) continue;
@@ -1658,12 +1674,26 @@ export class GovernorCore {
       const { burn } = recordQuota(this.db, account, reading, now, s);
       if (reading.status === 'ok') this.learnRates(account, before, since, now);
       if (reading.status !== 'ok' && known && known.status !== 'unavailable') {
-        const t = this.throttle.get(`|${provider}`) ?? [...this.throttle.entries()].find(([k]) => k.endsWith(`|${provider}`))?.[1];
-        this.event('quota_unavailable', {
-          detail: THROTTLED.test(reading.error)
-            ? `${account}: the provider paused usage checks (${reading.error}). Optimus keeps using the last reading and checks again${t ? ` in ${Math.max(1, Math.round((t.until - now) / 60_000))} min` : ' later'}; nothing running is stopped`
-            : `${account}: ${reading.error}. Optimus keeps the last reading for ${Math.round(s.quota_stale_ms / 60_000)} min, then new work follows the token budget; nothing running is stopped`,
-        });
+        const who = accountWords(account);
+        const last = (this.db.prepare(`SELECT observed_at FROM quota_state WHERE provider = ?`).get(account) as { observed_at: number } | undefined)?.observed_at ?? 0;
+        const lastWords = last > 0 ? `the reading from ${agoWords(now - last)}` : 'the token budget until it has a reading';
+        if (THROTTLED.test(reading.error)) {
+          // The backoff of the machine that gave this reading, not another machine's.
+          const t = this.throttle.get(`${hostKey}|${provider}`);
+          const again = t ? `in ${Math.max(1, Math.round((t.until - now) / 60_000))} min` : 'shortly';
+          this.event('quota_paused', {
+            detail: `${who}: the provider paused usage checks for a while. This doesn't mean the limit is used up. Optimus is using ${lastWords} and checks again ${again}. Nothing running was stopped.`,
+          });
+        } else {
+          const staleMin = Math.round(s.quota_stale_ms / 60_000);
+          const plan =
+            last > 0 && now - last < s.quota_stale_ms
+              ? `Optimus is using ${lastWords} until it is ${staleMin} min old, then new work follows the token budget.`
+              : last > 0
+                ? `The last reading is from ${agoWords(now - last)}, so new work follows the token budget until usage can be read again.`
+                : 'There is no reading yet, so new work follows the token budget.';
+          this.event('quota_unavailable', { detail: `${who}: ${reading.error}. ${plan} Nothing running was stopped.` });
+        }
       }
       if (burn > 0) this.attributeBurn(account, burn, since, now);
     }
@@ -2182,4 +2212,20 @@ function round1(x: number): number {
 
 export function msg(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
+}
+
+/** "claude-code:me@example.com" is "Claude Code (me@example.com)"; "codex@host" is "Codex on host". */
+export function accountWords(account: string): string {
+  const at = account.indexOf(':');
+  if (at > 0) return `${providerLabel(account.slice(0, at))} (${account.slice(at + 1)})`;
+  const on = account.indexOf('@');
+  if (on > 0) return `${providerLabel(account.slice(0, on))} on ${account.slice(on + 1)}`;
+  return providerLabel(account);
+}
+
+/** 90_000 is "2 min ago"; 7_200_000 is "2 h ago". */
+export function agoWords(ms: number): string {
+  const min = Math.max(1, Math.round(ms / 60_000));
+  if (min < 90) return `${min} min ago`;
+  return `${Math.round(min / 60)} h ago`;
 }

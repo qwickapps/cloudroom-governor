@@ -7,7 +7,6 @@ export const OPTIMUS: ProductInfo = {
   name: 'Optimus',
   version: VERSION,
   tagline: 'Keep every agent busy without hitting your usage limits.',
-  repository: 'https://github.com/qwickapps/cloudroom-governor',
 };
 
 /** The gauge on the brand tile (same artwork as assets/logo.svg). */

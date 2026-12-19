@@ -11,9 +11,10 @@ export const QWICKAPPS = {
   legalName: 'Raajkumar Enterprises, LLC',
   tagline: 'AI-first software engineering with human governance',
   site: 'https://qwickapps.com',
-  terms: 'https://qwickapps.com/terms',
-  privacy: 'https://qwickapps.com/privacy',
-  support: 'https://qwickapps.com/contact',
+  // One pair of legal pages for every QwickApps Cloudroom plugin (drafts in docs/legal/).
+  terms: 'https://qwickapps.com/pages/cloudroom-plugins-terms',
+  privacy: 'https://qwickapps.com/pages/cloudroom-plugins-privacy',
+  contact: 'https://qwickapps.com/pages/contact',
 } as const;
 
 /** The plugin a page belongs to. */
@@ -24,20 +25,17 @@ export interface ProductInfo {
   version: string;
   /** One line on what the plugin gets you. */
   tagline: string;
-  /** Where its code and issues live, if public to its users. */
-  repository?: string;
 }
 
 /** The footer's links, in order. */
-export function brandLinks(product: ProductInfo): BrandLink[] {
-  const links: BrandLink[] = [
+// The plugins are closed source under a private licence: no source or issue tracker link.
+export function brandLinks(): BrandLink[] {
+  return [
     { label: 'Terms', href: QWICKAPPS.terms },
     { label: 'Privacy', href: QWICKAPPS.privacy },
-    { label: 'Support', href: QWICKAPPS.support },
+    { label: 'Contact', href: QWICKAPPS.contact },
+    { label: 'qwickapps.com', href: QWICKAPPS.site },
   ];
-  if (product.repository) links.push({ label: 'Source', href: product.repository });
-  links.push({ label: 'qwickapps.com', href: QWICKAPPS.site });
-  return links;
 }
 
 /** "© 2026 QwickApps, a Raajkumar Enterprises, LLC company" */

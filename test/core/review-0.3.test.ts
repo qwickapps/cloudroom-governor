@@ -153,7 +153,7 @@ describe('4. a missing or stale reading never stops running work', () => {
     const b = core.budget(listClaude(core));
     expect(b.source).toBe('tokens');
     expect(b.fallbackReason).toMatch(/nothing running is stopped/);
-    expect(events(core, 'quota_unavailable')[0]!.detail).toMatch(/usage endpoint timed out\. Optimus keeps the last reading for 15 min, then new work follows the token budget/);
+    expect(events(core, 'quota_unavailable')[0]!.detail).toMatch(/^Claude Code: usage endpoint timed out\. The last reading is from 16 min ago, so new work follows the token budget until usage can be read again\. Nothing running was stopped\.$/);
     expect(await core.decide(cl('new', P2))).toMatchObject({ action: 'wait', reason: expect.stringContaining('nothing running is stopped') });
     // A real reading at the hard stop still stops P2 as before.
     cloud.quota.set('claude-code', week(99, reset, undefined, 'spend'));

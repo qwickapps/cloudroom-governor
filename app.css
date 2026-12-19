@@ -773,7 +773,7 @@
 /* ---------------------------------------------------------------- presets */
 .op-preset-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(340px, 1fr));
   gap: 16px;
 }
 .op-lanes {
@@ -1299,4 +1299,52 @@
   .op-footer-wrap {
     padding: 0 14px;
   }
+}
+
+/* ---------------------------------------------------------------- preset model cards */
+.op-lane.op-lane-card {
+  display: grid;
+  grid-template-columns: 18px minmax(0, 1fr);
+  column-gap: 10px;
+  row-gap: 4px;
+  align-items: start;
+  padding: 12px 14px;
+}
+.op-lane.op-lane-card::before {
+  grid-column: 1;
+  grid-row: 1 / span 4;
+  line-height: 20px;
+}
+.op-lane-card > * {
+  grid-column: 2;
+  min-width: 0;
+}
+.op-lane-title {
+  font-weight: 600;
+  font-size: 14.5px;
+  line-height: 20px;
+  color: var(--op-ink);
+  overflow-wrap: anywhere;
+}
+.op-lane-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+}
+.op-lane-where {
+  font-size: 12.5px;
+  color: var(--op-ink3);
+  min-width: 0;
+}
+.op-lane-foot .op-pill {
+  flex: none;
+}
+.op-lane-card .op-lane-why {
+  margin-top: 0;
+}
+.op-lane-fix {
+  justify-self: start;
+  font-size: 12.5px;
 }

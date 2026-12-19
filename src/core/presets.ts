@@ -199,7 +199,10 @@ export function defaultModel(db: DB, provider: string): string | null {
  */
 export function knownContext(model: string): number | null {
   const m = model.toLowerCase();
-  if (/claude[-_ ]?(opus|sonnet)|(^|[/:])(opus|sonnet)\b/.test(m)) return 200_000;
+  // A "[1m]" model id asks for the one-million-token context.
+  if (/\[1m\]/.test(m)) return 1_000_000;
+  // Every current Claude model (Opus, Sonnet, Fable, Haiku) has at least 200k tokens.
+  if (/claude[-_ ]?(opus|sonnet|fable|haiku)|(^|[/:])(opus|sonnet|fable|haiku)\b/.test(m)) return 200_000;
   if (/gpt-?([5-9]|\d{2})/.test(m)) return 400_000;
   if (/gemini/.test(m)) return 1_000_000;
   return null;

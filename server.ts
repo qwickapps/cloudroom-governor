@@ -199,6 +199,10 @@ export function sdkPort(bb: RoomPluginApi): CloudroomPort {
       const r = (await bb.sdk.system.providerStates()) as { providers?: { providerId: string; status: string }[] };
       return (r.providers ?? []).filter((p) => p.status === 'ready').map((p) => p.providerId);
     },
+    async allProviders() {
+      const r = (await bb.sdk.system.providerStates()) as { providers?: { providerId: string; status: string }[] };
+      return (r.providers ?? []).map((p) => p.providerId);
+    },
     async updateThread(threadId, providerId, model, effort) {
       // An idle-session pick must name the harness and the model together, and must not resend.
       if (!model) throw new Error(`no model to pick on ${providerId}`);

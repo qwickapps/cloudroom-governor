@@ -200,3 +200,11 @@ Runs the same scenario on a real Cloudroom install (see [INSTALL.md](INSTALL.md#
 It uses `room-cli usage-governor spawn --tag` to start tagged threads, polls `status --json`, and
 always runs `cleanup --tag` and restores `trust_metadata_p0` at the end. Exit code 0 means every
 check passed.
+- `repoint.test.ts`: a harness removed from Cloudroom: presets and fallbacks moved to the sibling
+  harness offering the same model, as one undoable change, once; a harness that is only not ready
+  left alone; a removed harness with no replacement named as removed; no move to a non-sibling or
+  between two equal siblings.
+- `migrations.test.ts`: migrations run twice without change, a database where another build ran a
+  different migration at the same number is repaired, and a deleted seed preset isn't re-seeded.
+- `test/plugin/branding.test.tsx`: store listing rules, the private licence and package contents,
+  the footer's links (no source link) and version.

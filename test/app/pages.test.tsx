@@ -128,7 +128,7 @@ describe('overview', () => {
     // Every page ends with the QwickApps footer and the version.
     const footer = screen.getByRole('contentinfo', { name: 'About Optimus' });
     expect(footer.textContent).toContain(`v${VERSION}`);
-    expect(within(footer).getByRole('link', { name: 'Terms' }).getAttribute('href')).toBe('https://qwickapps.com/terms');
+    expect(within(footer).getByRole('link', { name: 'Terms' }).getAttribute('href')).toBe('https://qwickapps.com/pages/cloudroom-plugins-terms');
   });
 
   it('refreshes when the backend says something changed', async () => {

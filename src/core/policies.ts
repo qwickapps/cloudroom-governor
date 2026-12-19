@@ -225,7 +225,7 @@ export interface Lane {
   model: string | null;
 }
 
-/** Parse a fallbacks list: "codex, acp-hermes-lead:custom:qwen4-think:default_model". */
+/** Parse a fallbacks list: "codex, acp-hermes-agent:custom:qwen4-think:default_model". */
 export function parseLanes(text: string): Lane[] {
   return text
     .split(',')

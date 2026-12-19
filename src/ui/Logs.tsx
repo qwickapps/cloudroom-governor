@@ -20,7 +20,7 @@ type Page = LogPage & { groups: { id: string; name: string }[] };
 
 function tone(kind: string): 'ok' | 'warn' | 'bad' | 'accent' | 'quiet' {
   if (['admitted', 'resumed', 'returned', 'change_applied', 'provider_up'].includes(kind)) return 'ok';
-  if (['held', 'rerouted', 'moved_by_hand', 'retry_scheduled', 'change_proposed', 'reserved', 'stall_restarted', 'stall_left', 'director_stalled'].includes(kind)) return 'warn';
+  if (['held', 'rerouted', 'moved_by_hand', 'retry_scheduled', 'change_proposed', 'reserved', 'stall_restarted', 'stall_left', 'director_stalled', 'quota_paused'].includes(kind)) return 'warn';
   if (['preempted', 'hard_stop', 'rate_limited', 'stop_failed', 'resume_failed', 'reroute_failed', 'quota_unavailable', 'recovery_escalated', 'stall_escalated', 'provider_down'].includes(kind)) return 'bad';
   if (kind.startsWith('change_') || kind.endsWith('_updated') || kind.endsWith('_set')) return 'accent';
   return 'quiet';

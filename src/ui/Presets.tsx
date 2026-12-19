@@ -23,17 +23,28 @@ type PresetRow = Preset & { lanes_detail: LaneDetail[] };
 const EFFORTS = ['low', 'medium', 'high', 'xhigh'] as const;
 
 function laneState(d: LaneDetail): { text: string; tone: 'ok' | 'warn' | 'bad' | 'accent' } {
-  if (!d.usable) return /not ready/.test(d.why ?? '') ? { text: 'Not ready', tone: 'warn' } : { text: "Can't use", tone: 'bad' };
+  if (!d.usable) {
+    if (/was removed/.test(d.why ?? '')) return { text: 'Removed', tone: 'bad' };
+    return /not ready/.test(d.why ?? '') ? { text: 'Not ready', tone: 'warn' } : { text: "Can't use", tone: 'bad' };
+  }
   if (d.kind === 'local') return { text: d.room ? 'Local, has room' : 'Local, busy', tone: 'accent' };
+  if (d.kind === 'free') return { text: d.room ? 'Free, has room' : 'Free, busy', tone: 'accent' };
   return d.room ? { text: 'Has room', tone: 'ok' } : { text: 'Pacing', tone: 'warn' };
 }
 
-/** A lane's name from the catalog, and where it runs: the harness, or the source through it. */
-function laneWords(lane: { provider: string; model: string | null }, names: Map<string, CatalogRow>): { name: string; where: string } {
+/**
+ * A lane's name from the catalog, and where it runs. The harness is said once, in "where", so a
+ * catalog name that repeats it ("OpenCode Flash Free" on OpenCode) drops it.
+ */
+export function laneWords(lane: { provider: string; model: string | null }, names: Map<string, CatalogRow>): { name: string; where: string } {
   const row = lane.model ? names.get(`${lane.provider}:${lane.model}`) : undefined;
-  const name = row ? modelName(row) : lane.model ? modelLabel(lane.model) : `${providerLabel(lane.provider)}'s default model`;
+  let name = row ? modelName(row) : lane.model ? modelLabel(lane.model) : `${providerLabel(lane.provider)}'s default model`;
+  const harness = providerLabel(lane.provider);
+  const brand = harness.split(' ')[0]!;
+  if (lane.model && name.toLowerCase().startsWith(`${brand.toLowerCase()} `) && name.length > brand.length + 1) name = name.slice(brand.length + 1);
+  name = name.charAt(0).toUpperCase() + name.slice(1);
   const src = sourceOf(lane.provider, lane.model);
-  const where = src && src !== lane.provider ? `${sourceLabel(src)} via ${providerLabel(lane.provider)}` : providerLabel(lane.provider);
+  const where = src && src !== lane.provider && !src.startsWith(brand.toLowerCase()) ? `${sourceLabel(src)} · ${harness}` : harness;
   return { name, where };
 }
 
@@ -41,7 +52,10 @@ function laneWords(lane: { provider: string; model: string | null }, names: Map<
 function whyWords(why: string | null): { text: string; need: string | null } {
   if (!why) return { text: '', need: null };
   const need = why.match(/is not known to have (.+)$/)?.[1] ?? null;
-  if (need) return { text: `Its list doesn't say it has ${need.replace('long_context', 'a long context').replace('vision', 'image input')}.`, need: need.split(' and ')[0]!.trim() };
+  if (need)
+    return { text: `Its list doesn't say it has ${need.replace('long_context', 'a long context').replace('vision', 'image input')}.`, need: need.split(' and ')[0]!.trim() };
+  if (/was removed/.test(why))
+    return { text: `${providerLabel(why.replace(/ was removed.*$/, ''))} isn't in Cloudroom any more. Edit the preset to pick another harness.`, need: null };
   if (/not ready/.test(why)) return { text: `${why.replace(/ is not ready$/, '')} isn't ready on Cloudroom right now.`.replace(/^acp-/, ''), need: null };
   if (/not in .*model list/.test(why)) return { text: "It isn't in its provider's model list any more.", need: null };
   if (/account is unknown/.test(why)) return { text: "Where its models are spent isn't set. Set it in Settings, Model sources.", need: null };
@@ -61,7 +75,15 @@ export function Presets() {
   const tag = async (d: LaneDetail, need: string) => {
     if (!d.lane.model) return;
     const row = names.get(`${d.lane.provider}:${d.lane.model}`);
-    const tags = [...new Set([...(row?.tags ?? '').split(',').map((t) => t.trim()).filter(Boolean), need])];
+    const tags = [
+      ...new Set([
+        ...(row?.tags ?? '')
+          .split(',')
+          .map((t) => t.trim())
+          .filter(Boolean),
+        need,
+      ]),
+    ];
     await rpc.call('models.tag', { provider: d.lane.provider, model: d.lane.model, tags });
     presets.reload();
     catalog.reload();
@@ -86,7 +108,10 @@ export function Presets() {
       <div className="op-between" style={{ alignItems: 'flex-end' }}>
         <div className="op-stack" style={{ maxWidth: 720 }}>
           <h1 className="op-h1-sm">Presets</h1>
-          <p className="op-lead">A preset says how capable a thread's model must be. Optimus runs it on the first model in the list that has room, and never drops below the preset. A model someone picks by hand always wins.</p>
+          <p className="op-lead">
+            A preset says how capable a thread's model must be. Optimus runs it on the first model in the list that has room, and never drops below the preset. A model someone
+            picks by hand always wins.
+          </p>
         </div>
         <button type="button" className="op-btn op-btn-primary" onClick={() => setEditing('+new')}>
           Add a preset
@@ -134,18 +159,18 @@ export function Presets() {
                     const w = laneWords(d.lane, names);
                     const why = d.usable ? null : whyWords(d.why);
                     return (
-                      <li key={`${d.lane.provider}:${d.lane.model}`} className="op-lane">
-                        <span className="op-lane-name">
-                          <span className="op-strong">{w.name}</span>
-                          <span className="op-lane-why">{w.where}</span>
-                          {why?.text && <span className="op-lane-why op-tone-bad">{why.text}</span>}
-                          {why?.need && (
-                            <button type="button" className="op-link" style={{ fontSize: 12, alignSelf: 'flex-start', marginTop: 2 }} onClick={() => void tag(d, why.need!)}>
-                              It has {why.need === 'long_context' ? 'a long context' : why.need === 'vision' ? 'image input' : why.need}
-                            </button>
-                          )}
+                      <li key={`${d.lane.provider}:${d.lane.model}`} className="op-lane op-lane-card">
+                        <span className="op-lane-title">{w.name}</span>
+                        <span className="op-lane-foot">
+                          <span className="op-lane-where">{w.where}</span>
+                          <Pill tone={st.tone}>{st.text}</Pill>
                         </span>
-                        <Pill tone={st.tone}>{st.text}</Pill>
+                        {why?.text && <span className="op-lane-why op-tone-bad">{why.text}</span>}
+                        {why?.need && (
+                          <button type="button" className="op-link op-lane-fix" onClick={() => void tag(d, why.need!)}>
+                            Mark it as having {why.need === 'long_context' ? 'a long context' : why.need === 'vision' ? 'image input' : why.need}
+                          </button>
+                        )}
                       </li>
                     );
                   })}
@@ -167,7 +192,8 @@ export function Presets() {
           Priority is separate
         </h2>
         <p className="op-small" style={{ maxWidth: 720 }}>
-          Priority decides who starts first when an account is busy. The preset decides which models a thread may use. A Lightweight thread can be urgent, and a Super Smart one can wait its turn.
+          Priority decides who starts first when an account is busy. The preset decides which models a thread may use. A Lightweight thread can be urgent, and a Super Smart one can
+          wait its turn.
         </p>
         <div className="op-options" role="list" aria-label="Priority levels">
           {([0, 1, 2, 3] as Priority[]).map((p) => (
@@ -233,7 +259,15 @@ function PresetEditor({ preset, all, onClose, onSaved }: { preset: PresetRow | n
     setError(null);
     try {
       if (!id) throw new Error('Give the preset a name');
-      const r = (await rpc.call('presets.upsert', { id, name: name.trim(), description: description.trim(), lanes: lanes.join(', '), effort: effort ? (effort as 'low') : null, needs, step_down: stepDown || null })) as { ok: boolean; error: string | null };
+      const r = (await rpc.call('presets.upsert', {
+        id,
+        name: name.trim(),
+        description: description.trim(),
+        lanes: lanes.join(', '),
+        effort: effort ? (effort as 'low') : null,
+        needs,
+        step_down: stepDown || null,
+      })) as { ok: boolean; error: string | null };
       if (!r.ok) setError(r.error);
       else onSaved();
     } catch (err) {

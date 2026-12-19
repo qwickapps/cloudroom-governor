@@ -16,14 +16,14 @@ const week = (used: number, resetsAt: number): QuotaReading => ({ status: 'ok', 
 async function fleet(claude = 10, codex = 10) {
   const ctx = setup();
   const { cloud, core, clock, db } = ctx;
-  cloud.ready = ['claude-code', 'codex', 'acp-hermes-lead'];
+  cloud.ready = ['claude-code', 'codex', 'acp-hermes-agent'];
   cloud.catalog.set('claude-code', [
     { model: 'claude-opus-5-5', contextWindow: 1_000_000, vision: true },
     { model: 'claude-sonnet-5-5', contextWindow: 200_000, vision: true },
     { model: 'claude-haiku-5-5', contextWindow: 200_000 },
   ]);
   cloud.catalog.set('codex', [{ model: 'gpt-6-astra', contextWindow: 400_000 }]);
-  cloud.catalog.set('acp-hermes-lead', [{ model: 'custom:qwen4-think:default_model' }, { model: 'custom:qwen4-local:default_model' }]);
+  cloud.catalog.set('acp-hermes-agent', [{ model: 'custom:qwen4-think:default_model' }, { model: 'custom:qwen4-local:default_model' }]);
   await core.syncProviders();
   const reset = clock.t + 4.5 * DAY;
   cloud.quota.set('claude-code', week(claude, reset));
@@ -93,7 +93,7 @@ describe('the resolver', () => {
     upsertPreset(db, { id: 'super-smart', step_down: 'average' }, clock.t);
     clock.advance(1000);
     expect((await core.decide(on('claude-code', 'claude-opus-5-5', 't'))).action).toBe('wait');
-    expect(cloud.moved).toEqual([{ threadId: 't', providerId: 'acp-hermes-lead', model: 'custom:qwen4-think:default_model' }]);
+    expect(cloud.moved).toEqual([{ threadId: 't', providerId: 'acp-hermes-agent', model: 'custom:qwen4-think:default_model' }]);
   });
 
   it('a model someone picked is used as is, preset or not', async () => {

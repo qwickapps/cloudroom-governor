@@ -3,6 +3,16 @@
 Optimus is ready to list but **not published**. Nothing here runs on its own; each step below is a
 deliberate act by the owner.
 
+## Licence
+
+Closed source under a private licence (`LICENSE`, `package.json` `license: SEE LICENSE IN
+LICENSE`). No repository, issue tracker or source link appears in the package, the store listing
+or the page. `.npmignore` keeps tests, docs, build scripts and CI out of the published package.
+
+The plugin still runs on the user's own Cloudroom, so the code that runs (TypeScript for the
+server, a built bundle for the page) is on their machine and readable by them. The licence, not
+secrecy, is what protects it.
+
 ## What is already set
 
 | Setting | Where | Value |
@@ -15,32 +25,26 @@ deliberate act by the owner.
 | Store tile, light and dark | `room.branding.logo` | `assets/logo.svg`, `assets/logo-dark.svg` |
 | Banner / first screenshot | `assets/banner.png` (1280×640) | made by `python3 scripts/make-banner.py` |
 | Store category | `roomMarketplace.category` | `token-usage-and-limits` |
-| Publisher, homepage, issues | `author`, `homepage`, `bugs` | QwickApps, this repository |
-| In-app footer: version, copyright, terms, privacy, qwickapps.com | `src/ui/brand/brand-info.ts` | shared with Wall-E |
+| Publisher and homepage | `author`, `homepage` | QwickApps, https://qwickapps.com |
+| In-app footer: version, copyright, terms, privacy, contact, qwickapps.com | `src/ui/brand/brand-info.ts` | shared with Wall-E |
 
-`test/plugin/branding.test.ts` checks all of this on every run (files exist, SVGs carry no script,
-lengths and the category are valid, the shown version matches `package.json`).
+`test/plugin/branding.test.tsx` checks all of this on every run.
 
 ## Before publishing
 
-1. Make sure https://qwickapps.com/terms, https://qwickapps.com/privacy and
-   https://qwickapps.com/contact exist, or change them in `src/ui/brand/brand-info.ts`.
-2. Decide the license. `package.json` says `UNLICENSED` (all rights reserved), and `private: true`.
-3. Take two or three real screenshots of the Optimus page (Overview, Threads, Ask panel) at
-   1280×800 or so, PNG. The store shows up to six.
-4. Bump `version` (every publish needs a new one) and update `src/version.ts` to match.
+1. Publish the privacy and terms pages (drafts in `docs/legal/`) at
+   https://qwickapps.com/pages/cloudroom-plugins-privacy and
+   https://qwickapps.com/pages/cloudroom-plugins-terms, or change the addresses in
+   `src/ui/brand/brand-info.ts`, `LICENSE` and `PLUGIN_OVERVIEW.md`.
+2. Take two or three real screenshots of the Optimus page (Overview, Threads, Ask panel), PNG.
+3. Bump `version` (every publish needs a new one) and update `src/version.ts` to match.
 
-## Way 1: the Cloudroom Plugins page (hosted by Cloudroom)
+## Publishing
 
-Sign in to Cloudroom in the app, then run `room-cli plugin publish` in this folder. It builds
-`dist/`, packs the folder (under 3 MB) and uploads it. The first account to publish an id owns it.
+Sign in to Cloudroom in the app, then run `room-cli plugin publish` in this folder. Cloudroom
+hosts the package itself, so no public repository is needed. It builds `dist/`, packs the folder
+(under 3 MB) and uploads it. The first account to publish an id owns it.
 `room-cli plugin unpublish usage-governor` takes it off the page.
 
-## Way 2: a QwickApps marketplace
-
-`docs/marketplace/marketplace.json` is a draft catalog for a QwickApps marketplace that lists
-Optimus (and later Wall-E). To use it: put it at the root of a repository such as
-`qwickapps/cloudroom-plugins` with `overview/usage-governor.md` (a copy of `PLUGIN_OVERVIEW.md`),
-tag releases `v0.6.0`, `v0.6.1`…, and users add it with
-`room-cli marketplace add git:github.com/qwickapps/cloudroom-plugins@main`. Icons and screenshots
-must be public https addresses, so the repository has to be public first.
+A separate QwickApps marketplace (a `marketplace.json` listing git or npm sources) would need the
+code in a public repository or a public npm package, so it doesn't fit a closed-source plugin.
