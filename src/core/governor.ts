@@ -8,6 +8,7 @@ import {
   restartReason,
   resumeMessage,
   STALL_PROBE_MS,
+  STALL_RECENT_MS,
   STALL_RESTART_WINDOW_MS,
   stallKey,
   stallReason,
@@ -71,10 +72,16 @@ export interface CloudroomPort {
   compactThread(threadId: string): Promise<void>;
   /**
    * What a running turn has done lately, for the stall check: the thread's newest progress event
-   * (items, output, token use, turn events) and the newest time Cloudroom's own idle watchdog
-   * (`system/provider-turn-watchdog`) fired on it.
+   * (items, output, token use, turn events), the newest time Cloudroom's own idle watchdog
+   * (`system/provider-turn-watchdog`) fired on it, and its newest item that started without
+   * completing (a tool call or command still running).
    */
   turnActivity(threadId: string): Promise<TurnActivity>;
+  /**
+   * The request id (`client/turn/requested`) of the thread's newest turn, what `threads.retry`
+   * takes as `turnRequestId`, or null when it can't be told.
+   */
+  latestTurnRequestId(threadId: string): Promise<string | null>;
   /**
    * Why a quiet turn may be waiting rather than stuck (a question or approval waiting for a
    * person, background agents, commands or workflows, its machine reconnecting), or null.
@@ -83,10 +90,11 @@ export interface CloudroomPort {
   /** The thread's goal (its objective) while it has one that isn't complete, else null. */
   threadGoal(threadId: string): Promise<string | null>;
   /**
-   * Queue the thread's latest turn to run again at `sendAt` (Cloudroom's `threads.retry` with no
-   * request id, so Cloudroom picks the turn). It goes through the dispatch checkpoint like any start.
+   * Queue a stopped turn to run again at `sendAt` (Cloudroom's `threads.retry`): the turn with
+   * request id `turnRequestId`, or the one Cloudroom picks when it is null. It goes through the
+   * dispatch checkpoint like any start. Answers the request id of the turn Cloudroom queued.
    */
-  retryLatestTurn(threadId: string, sendAt: number, reason: string): Promise<void>;
+  restartTurn(threadId: string, turnRequestId: string | null, sendAt: number, reason: string): Promise<string | null>;
 }
 
 export interface TokenCounters {
@@ -699,6 +707,7 @@ export class GovernorCore {
 
   /** A thread's turn ended (idle/failed), or it was archived or deleted. Frees its slot. */
   async threadEnded(threadId: string, why: string, opts: { gone?: boolean } = {}): Promise<void> {
+    if (this.endOfStalledTurn(threadId, opts.gone ?? false)) return;
     const lease = this.lease(threadId);
     if (lease) {
       await this.readTokens(threadId);
@@ -780,6 +789,8 @@ export class GovernorCore {
     // to retry: whoever stopped it decides what comes next.
     if (f.interruptionReason === 'manual-stop') return;
     const now = this.clock.now();
+    // Cloudroom's own idle stop of a turn the governor is already restarting: one restart is enough.
+    if (f.interruptionReason === 'provider-turn-idle' && this.stalledLately(f.threadId, now)) return;
     const policyId = this.threadPolicies(f.threadId)[0] ?? null;
     const v = classifyFailure(f);
     const claimed = this.db
@@ -868,6 +879,36 @@ export class GovernorCore {
   private stallWatch = new Map<string, StallWatch>();
 
   /**
+   * Threads whose stalled turn the governor stopped, and when, until that turn's own idle (or
+   * error) arrives. Its lease was released at the stop, so that late event must not release the
+   * lease of the restarted turn. In memory: after a plugin restart the control loop's own reading
+   * of the thread's status frees what an event would have.
+   */
+  private stalledStops = new Map<string, number>();
+
+  /**
+   * True when this idle or error ends the turn the governor stopped as stalled and the restarted
+   * turn already holds a new lease: it is left alone. Each stop swallows at most one event.
+   */
+  private endOfStalledTurn(threadId: string, gone: boolean): boolean {
+    const stoppedAt = this.stalledStops.get(threadId);
+    if (stoppedAt === undefined) return false;
+    this.stalledStops.delete(threadId);
+    if (gone || this.clock.now() - stoppedAt > STALL_RECENT_MS) return false;
+    const lease = this.lease(threadId);
+    if (!lease || lease.acquired_at < stoppedAt) return false;
+    this.log('info', `${threadId}: the stopped stalled turn ended; its restart keeps its slot`);
+    return true;
+  }
+
+  /** A stall of this thread was handled in the last few minutes. */
+  private stalledLately(threadId: string, now: number): boolean {
+    return !!this.db
+      .prepare(`SELECT 1 FROM recovery_attempts WHERE thread_id = ? AND request_id LIKE 'stall:%' AND at >= ? LIMIT 1`)
+      .get(threadId, now - STALL_RECENT_MS);
+  }
+
+  /**
    * From the control loop: find running turns that make no progress and restart them. A turn is
    * read at most once a minute; it is stalled when no progress event (or token growth) came for
    * `stall_after_ms`, or Cloudroom's idle watchdog fired on it with nothing since. A turn waiting
@@ -888,8 +929,11 @@ export class GovernorCore {
       this.stallWatch.set(id, w);
       if (now - w.probedAt < STALL_PROBE_MS) continue;
       const key = stallKey(id, lease.acquired_at);
-      const handled = this.db.prepare(`SELECT action FROM recovery_attempts WHERE request_id = ?`).get(key) as { action: string } | undefined;
-      if (handled && handled.action !== 'stop_failed') continue; // this turn was restarted, escalated or left already
+      const handled = this.db.prepare(`SELECT action, at FROM recovery_attempts WHERE request_id = ?`).get(key) as { action: string; at: number } | undefined;
+      // A stop that failed is tried again; so is one left pending for minutes (the plugin stopped
+      // mid-way). Otherwise this turn was restarted, escalated or left already.
+      const again = handled?.action === 'stop_failed' || (handled?.action === 'pending' && now - handled.at >= STALL_RECENT_MS);
+      if (handled && !again) continue;
       let a: TurnActivity;
       try {
         a = await this.port.turnActivity(id);
@@ -900,7 +944,7 @@ export class GovernorCore {
       }
       w = observe(w, a, now);
       this.stallWatch.set(id, w);
-      const why = stallReason(w, a, now, s.stall_after_ms);
+      const why = stallReason(w, a, now, s.stall_after_ms, s.stall_open_item_ms);
       if (!why) continue;
       let waiting: string | null;
       try {
@@ -916,14 +960,16 @@ export class GovernorCore {
       }
       const cur = this.lease(id);
       if (!cur || cur.status !== 'running' || cur.acquired_at !== lease.acquired_at) continue; // stopped or ended meanwhile
-      await this.restartStalled(cur, key, handled?.action === 'stop_failed', why, now, s);
+      await this.restartStalled(cur, key, again, why, now, s);
     }
     for (const id of [...this.stallWatch.keys()]) if (!seen.has(id)) this.stallWatch.delete(id);
   }
 
   /**
-   * Stop a stalled turn and queue it again through the checkpoint, with a reason that restates
-   * the thread's goal. Recorded in `recovery_attempts` (failure `stall`, keyed by the turn), so a
+   * Stop a stalled turn and queue it again through the checkpoint (by the stalled turn's own
+   * request id when it can be read), with a reason that restates the thread's goal. The turn's
+   * slot is freed right after the stop, so the restart is admitted like any start and gets a
+   * lease, and a stall check, of its own. Recorded in `recovery_attempts` (failure `stall`, keyed by the turn), so a
    * turn is handled once. Left for a person, with a `stall_escalated` event: a thread past
    * `stall_max_restarts` restarts in 24 hours, a policy past the hourly storm limit (retries and
    * restarts together), a turn that can't be stopped twice, and a restart that can't be queued.
@@ -964,7 +1010,9 @@ export class GovernorCore {
     };
 
     if (priority === 1 && !director && !s.recovery_retry_interactive) {
-      done('left', `${why}; a person's thread, left for them`);
+      const detail = `${why}; a person's thread, left for them`;
+      done('left', detail);
+      this.event('stall_left', { policy_id: policyId, thread_id: id, priority, detail });
       return;
     }
     const restarts = (
@@ -987,6 +1035,13 @@ export class GovernorCore {
       }
     }
 
+    // The stalled turn's own request, so the retry re-runs that turn and not another one.
+    let asked: string | null = null;
+    try {
+      asked = await this.port.latestTurnRequestId(id);
+    } catch (err) {
+      this.log('warn', `reading the turn request of ${id} failed: ${msg(err)}`);
+    }
     try {
       await this.port.stopThread(id);
     } catch (err) {
@@ -995,6 +1050,13 @@ export class GovernorCore {
       this.event('stop_failed', { policy_id: policyId, thread_id: id, priority, detail: `stalled (${why}): ${msg(err)}; will try again` });
       return;
     }
+    // The slot is free from here: the restart goes through admission like any start and gets a
+    // lease (and a stall check) of its own. The stopped turn's own idle, whenever it arrives, must
+    // not release that new lease.
+    const held = this.lease(id);
+    if (held && held.acquired_at === lease.acquired_at) this.release(held, `stalled; stopped to restart (${why})`, false);
+    this.stalledStops.set(id, now);
+    this.stallWatch.delete(id);
     const n = restarts + 1;
     let goal: string | null = null;
     try {
@@ -1003,11 +1065,17 @@ export class GovernorCore {
       this.log('warn', `reading the goal of ${id} failed: ${msg(err)}`);
     }
     let asMessage = false;
+    let turnNote: string;
     try {
-      await this.port.retryLatestTurn(id, now, `${REASON_PREFIX}: ${restartReason(n, s.stall_max_restarts, why, goal)}`);
+      const queued = await this.port.restartTurn(id, asked, now, `${REASON_PREFIX}: ${restartReason(n, s.stall_max_restarts, why, goal)}`);
+      if (!asked) turnNote = `its turn request couldn't be read, so Cloudroom picked turn ${queued ?? '(not reported)'}`;
+      else if (queued && queued !== asked) turnNote = `turn ${asked}, queued by Cloudroom as ${queued}`;
+      else turnNote = `turn ${asked}`;
+      if (asked && queued && queued !== asked) this.log('info', `${id}: asked to restart turn ${asked}, Cloudroom queued ${queued}`);
     } catch (err) {
       // Cloudroom wouldn't queue the stopped turn again: ask the thread to carry on instead.
       this.log('warn', `queuing the stalled turn of ${id} again failed (${msg(err)}); sending a message instead`);
+      turnNote = 'sent as a message';
       try {
         await this.port.sendMessage(id, resumeMessage(why, goal));
         asMessage = true;
@@ -1016,9 +1084,8 @@ export class GovernorCore {
       }
     }
     const detail = `${why}; stopped it and queued restart ${n} of ${s.stall_max_restarts}${asMessage ? ' as a message' : ''}${goal ? ', restating its goal' : ''}`;
-    done('restart', detail, n);
-    this.event('stall_restarted', { policy_id: policyId, thread_id: id, priority, detail });
-    this.stallWatch.delete(id);
+    done('restart', `${detail}; ${turnNote}`, n);
+    this.event('stall_restarted', { policy_id: policyId, thread_id: id, priority, detail: asked || asMessage ? detail : `${detail} (${turnNote})` });
   }
 
   /** Policies a thread counts against: its current lease's, else the one it was last classified under. */
@@ -1029,11 +1096,12 @@ export class GovernorCore {
     return c?.policy_id ? [c.policy_id] : [];
   }
 
-  private release(lease: LeaseRow, why: string): void {
+  /** Free a thread's slot. `learn`: count how long the turn ran in the policy's average (not for a stalled turn). */
+  private release(lease: LeaseRow, why: string, learn = true): void {
     const ran = this.clock.now() - lease.acquired_at;
     this.db.transaction(() => {
       // Learn how long a turn lasts here, for the forecast of what running work will still use.
-      if (lease.status === 'running' && ran > 0) {
+      if (learn && lease.status === 'running' && ran > 0) {
         for (const pid of this.threadPolicies(lease.thread_id)) {
           this.db
             .prepare(

@@ -17,6 +17,19 @@ export interface Watchdog {
   thresholdMs: number;
 }
 
+/**
+ * The thread's newest item that started and has not completed: a tool call, command or other
+ * step still running in the foreground. Such a step can be quiet for a long time (a build, a long
+ * test run) without being stuck.
+ */
+export interface OpenItem {
+  id: string;
+  /** The item's kind (`commandExecution`, `toolCall`, ...), or null when it carries none. */
+  kind: string | null;
+  /** When it started (ms), or null. */
+  startedAt: number | null;
+}
+
 /** What a running turn has done lately, as read from the thread's events. */
 export interface TurnActivity {
   /** Sequence of the thread's newest progress event, or null when it has none. */
@@ -25,6 +38,8 @@ export interface TurnActivity {
   progressAt: number | null;
   /** The newest time Cloudroom's idle watchdog fired on the thread, or null. */
   watchdog: Watchdog | null;
+  /** The newest item that started and hasn't completed, or null (absent: none). */
+  openItem?: OpenItem | null;
 }
 
 /** What the governor remembers about one running turn between checks (in memory). */
@@ -46,6 +61,14 @@ export const STALL_PROBE_MS = 60_000;
 
 /** Restarts of one thread are counted over this long for `stall_max_restarts`. */
 export const STALL_RESTART_WINDOW_MS = 86_400_000;
+
+/**
+ * How recent a stall restart must be for a `provider-turn-idle` failure on the same thread to
+ * count as the same stall (Cloudroom's own idle stop racing the governor's), and how long the
+ * idle of a turn the governor stopped is waited for. Also: a stall left `pending` this long was
+ * cut short (the plugin stopped mid-way) and is handled again like a stop that failed.
+ */
+export const STALL_RECENT_MS = 5 * 60_000;
 
 export function newWatch(turn: number): StallWatch {
   return { turn, lastProgressAt: turn, seq: null, probed: false, probedAt: turn };
@@ -69,16 +92,47 @@ export function observe(w: StallWatch, a: TurnActivity, now: number): StallWatch
   return { ...w, lastProgressAt: last, seq: a.progressSeq, probed: true, probedAt: now };
 }
 
-/** Why the watched turn is stalled now, in plain words, or null when it isn't. */
-export function stallReason(w: StallWatch, a: TurnActivity, now: number, afterMs: number): string | null {
+/**
+ * Why the watched turn is stalled now, in plain words, or null when it isn't. While a step (a
+ * tool call, a command) is still open, the turn is waiting on it: only `openItemMs` of quiet
+ * counts as a stall then, and Cloudroom's watchdog alone does not.
+ */
+export function stallReason(w: StallWatch, a: TurnActivity, now: number, afterMs: number, openItemMs = afterMs): string | null {
   const quiet = now - w.lastProgressAt;
+  const open = a.openItem ?? null;
+  if (open) {
+    return quiet >= Math.max(afterMs, openItemMs) ? `no progress for ${duration(quiet)} while ${itemWords(open.kind)} ran` : null;
+  }
   if (quiet >= afterMs) return `no progress for ${duration(quiet)}`;
   const wd = a.watchdog;
-  // The watchdog fired during this turn, and no progress came after what it had seen.
-  if (wd && wd.firedAt >= w.turn && (a.progressSeq === null || a.progressSeq <= wd.lastActivitySeq)) {
+  // The watchdog fired during this turn, after the newest progress the governor knows of, and no
+  // progress came after what it had seen.
+  if (wd && wd.firedAt >= w.turn && wd.firedAt >= w.lastProgressAt && (a.progressSeq === null || a.progressSeq <= wd.lastActivitySeq)) {
     return `Cloudroom's watchdog saw no activity for ${duration(Math.max(wd.thresholdMs, now - w.lastProgressAt))}`;
   }
   return null;
+}
+
+/** An open item's kind in plain words. */
+function itemWords(kind: string | null): string {
+  switch (kind) {
+    case 'commandExecution':
+      return 'a command';
+    case 'toolCall':
+    case 'mcpToolCall':
+      return 'a tool call';
+    case 'fileChange':
+      return 'a file change';
+    case 'delegation':
+      return 'a delegation';
+    case 'webSearch':
+    case 'search':
+      return 'a search';
+    case 'webFetch':
+      return 'a fetch';
+    default:
+      return kind ? `a step (${kind})` : 'a step';
+  }
 }
 
 /** The reason a restart is queued with (shown on its queued card), restating the goal. */

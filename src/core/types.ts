@@ -123,6 +123,7 @@ export type EventKind =
   | 'recovery_escalated'
   | 'stall_restarted'
   | 'stall_escalated'
+  | 'stall_left'
   | 'director_stalled';
 
 export interface GovernorEvent {

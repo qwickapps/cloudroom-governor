@@ -154,7 +154,12 @@ class SimCloud implements CloudroomPort {
   async threadGoal(): Promise<string | null> {
     return null;
   }
-  async retryLatestTurn(): Promise<void> {}
+  async latestTurnRequestId(): Promise<string | null> {
+    return null;
+  }
+  async restartTurn(): Promise<string | null> {
+    return null;
+  }
 }
 
 const TIER: Record<ThreadSpec['kind'], string> = { director: 'P0', user: 'P1', agent: 'P2', loop: 'P3' };

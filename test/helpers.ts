@@ -98,11 +98,24 @@ export class FakeCloudroom implements CloudroomPort {
   async threadGoal(threadId: string): Promise<string | null> {
     return this.goals.get(threadId) ?? null;
   }
-  restarts: { threadId: string; sendAt: number; reason: string }[] = [];
+  /** The newest turn's request id per thread; a thread not listed reads as `req-<thread>`. */
+  turnRequests = new Map<string, string | null>();
+  failTurnRequest = false;
+  async latestTurnRequestId(threadId: string): Promise<string | null> {
+    if (this.failTurnRequest) throw new Error('events unavailable');
+    return this.turnRequests.has(threadId) ? (this.turnRequests.get(threadId) ?? null) : `req-${threadId}`;
+  }
+  restarts: { threadId: string; turnRequestId: string | null; sendAt: number; reason: string }[] = [];
   failRestart = false;
-  async retryLatestTurn(threadId: string, sendAt: number, reason: string): Promise<void> {
+  /** The request id Cloudroom answers it queued; default: the one asked for, or `req-picked`. */
+  restartAnswer: string | null | undefined = undefined;
+  /** Called when a restart is queued, e.g. to dispatch it at once. */
+  onRestart: ((threadId: string) => Promise<void>) | null = null;
+  async restartTurn(threadId: string, turnRequestId: string | null, sendAt: number, reason: string): Promise<string | null> {
     if (this.failRestart) throw new Error('turn not retryable');
-    this.restarts.push({ threadId, sendAt, reason });
+    this.restarts.push({ threadId, turnRequestId, sendAt, reason });
+    if (this.onRestart) await this.onRestart(threadId);
+    return this.restartAnswer !== undefined ? this.restartAnswer : (turnRequestId ?? 'req-picked');
   }
 }
 

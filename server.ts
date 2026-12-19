@@ -13,7 +13,7 @@ import { GovernorCore, msg, systemClock, type Clock, type CloudroomPort, type Di
 import { explain, pools, simulate, type Change } from './src/core/insight.js';
 import { readingFromUsageLimits } from './src/core/quota.js';
 import type { FailedTurn } from './src/core/recovery.js';
-import type { TurnActivity } from './src/core/stall.js';
+import type { OpenItem, TurnActivity } from './src/core/stall.js';
 import {
   coercePolicyInput,
   deletePolicy,
@@ -144,11 +144,22 @@ export function sdkPort(bb: RoomPluginApi): CloudroomPort {
       await bb.sdk.threads.compact({ threadId });
     },
     async turnActivity(threadId) {
-      const [progress, watchdog] = await Promise.all([
+      const [progress, watchdog, started] = await Promise.all([
         bb.sdk.threads.events.list({ threadId, types: PROGRESS_EVENTS, order: 'desc', limit: '1' }),
         bb.sdk.threads.events.list({ threadId, types: ['system/provider-turn-watchdog'], order: 'desc', limit: '1' }),
+        bb.sdk.threads.events.list({ threadId, types: ['item/started'], order: 'desc', limit: '1' }),
       ]);
-      return turnActivityFrom(progress[0], watchdog[0]);
+      // Is the newest item that started still open? Look for its completion after it.
+      const newest = started[0] as { seq?: unknown } | undefined;
+      const completed =
+        newest && typeof newest.seq === 'number'
+          ? await bb.sdk.threads.events.list({ threadId, types: ['item/completed'], afterSeq: String(newest.seq), order: 'asc', limit: '200' })
+          : [];
+      return { ...turnActivityFrom(progress[0], watchdog[0]), openItem: openItemFrom(started[0], completed) };
+    },
+    async latestTurnRequestId(threadId) {
+      const rows = await bb.sdk.threads.events.list({ threadId, types: ['client/turn/requested'], order: 'desc', limit: '20' });
+      return turnRequestIdFrom(rows);
     },
     async turnWaitingOn(threadId) {
       const [thread, pending] = await Promise.all([bb.sdk.threads.get({ threadId }), bb.sdk.threads.interactions.list({ threadId })]);
@@ -158,8 +169,10 @@ export function sdkPort(bb: RoomPluginApi): CloudroomPort {
       const rows = await bb.sdk.threads.events.list({ threadId, types: ['thread/goal/updated', 'thread/goal/cleared'], order: 'desc', limit: '1' });
       return goalFrom(rows[0]);
     },
-    async retryLatestTurn(threadId, sendAt, reason) {
-      await bb.sdk.threads.retry({ threadId, sendAt, reason });
+    async restartTurn(threadId, turnRequestId, sendAt, reason) {
+      const r = await bb.sdk.threads.retry({ threadId, ...(turnRequestId ? { turnRequestId } : {}), sendAt, reason });
+      const id = (r as { turnRequestId?: unknown } | undefined)?.turnRequestId;
+      return typeof id === 'string' && id !== '' ? id : null;
     },
   };
 }
@@ -208,6 +221,49 @@ export function turnActivityFrom(progress: unknown, watchdog: unknown): TurnActi
     progressAt: finite(p?.createdAt),
     watchdog: firedAt !== null && lastActivitySeq !== null ? { firedAt, lastActivitySeq, thresholdMs: finite(wd?.thresholdMs) ?? 0 } : null,
   };
+}
+
+/**
+ * Item kinds that are the model's own output (its message, reasoning, plan) or the person's
+ * message: an open one of these is not a step the turn waits on, so it never stretches the limit.
+ */
+const MODEL_ITEMS = new Set(['userMessage', 'agentMessage', 'reasoning', 'plan', 'planSteps']);
+
+/**
+ * The newest `item/started` event, unless an `item/completed` for the same item id came after it
+ * (`completedAfter` holds the completions written after it): the step still running, or null.
+ */
+export function openItemFrom(started: unknown, completedAfter: unknown): OpenItem | null {
+  const s = started as { type?: unknown; createdAt?: unknown; data?: { item?: { id?: unknown; type?: unknown } } } | undefined;
+  if (s?.type !== 'item/started') return null;
+  const id = s.data?.item?.id;
+  if (typeof id !== 'string' || id === '') return null;
+  const kind = typeof s.data?.item?.type === 'string' ? s.data.item.type : null;
+  if (kind !== null && MODEL_ITEMS.has(kind)) return null;
+  const done = Array.isArray(completedAfter)
+    ? completedAfter.some((r) => {
+        const c = r as { type?: unknown; data?: { item?: { id?: unknown } } } | undefined;
+        return c?.type === 'item/completed' && c.data?.item?.id === id;
+      })
+    : false;
+  return done ? null : { id, kind, startedAt: finite(s.createdAt) };
+}
+
+/**
+ * The request id of the thread's newest turn, from its `client/turn/requested` events (newest
+ * first). A steer joins the turn that is running, so it is skipped: the turn's own request is the
+ * one `threads.retry` re-runs.
+ */
+export function turnRequestIdFrom(rows: unknown): string | null {
+  if (!Array.isArray(rows)) return null;
+  for (const row of rows) {
+    const r = row as { type?: unknown; data?: { requestId?: unknown; target?: { kind?: unknown } } } | undefined;
+    if (r?.type !== 'client/turn/requested') continue;
+    if (r.data?.target?.kind === 'steer') continue;
+    const id = r.data?.requestId;
+    if (typeof id === 'string' && id !== '') return id;
+  }
+  return null;
 }
 
 /** Why a quiet thread may be waiting rather than stuck, from its DTO and its pending interactions. */

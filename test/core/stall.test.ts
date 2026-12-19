@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { GovernorCore } from '../../src/core/governor.js';
 import { updateSettings } from '../../src/core/settings.js';
+import { classifyFailure, type FailedTurn } from '../../src/core/recovery.js';
 import { newWatch, observe, stallReason, type TurnActivity } from '../../src/core/stall.js';
 import { input, setup, T0 } from '../helpers.js';
 
@@ -20,6 +21,24 @@ const attempts = (core: GovernorCore) =>
     failure: string;
     action: string;
   }[];
+
+const lease = (core: GovernorCore, id = 't1') =>
+  core.db.prepare(`SELECT acquired_at, status FROM leases WHERE thread_id = ?`).get(id) as { acquired_at: number; status: string } | undefined;
+
+const rows = (core: GovernorCore) =>
+  core.db.prepare(`SELECT request_id, action, detail FROM recovery_attempts ORDER BY at, request_id`).all() as { request_id: string; action: string; detail: string }[];
+
+const failed = (over: Partial<FailedTurn> = {}): FailedTurn => ({
+  threadId: 't1',
+  requestId: 'req-idle',
+  category: null,
+  httpStatus: null,
+  inputAccepted: true,
+  attemptNumber: 1,
+  interruptionReason: 'provider-turn-idle',
+  turnStartedBeforeBoot: false,
+  ...over,
+});
 
 /** Its newest progress event was written before the turn started: nothing since. */
 const quiet = (seq = 7): TurnActivity => ({ progressSeq: seq, progressAt: T0 - 1000, watchdog: null });
@@ -165,7 +184,7 @@ describe('stall restart', () => {
     clock.advance(10 * MIN);
     await core.tick();
     expect(cloud.restarts).toEqual([
-      { threadId: 't1', sendAt: clock.t, reason: 'Usage governor: restart 1 of 2 after no progress for 10 min; goal: Ship the parser fix and open a PR' },
+      { threadId: 't1', turnRequestId: 'req-t1', sendAt: clock.t, reason: 'Usage governor: restart 1 of 2 after no progress for 10 min; goal: Ship the parser fix and open a PR' },
     ]);
     expect(events(core, 'stall_restarted')).toEqual([
       { thread_id: 't1', priority: 2, detail: 'no progress for 10 min; stopped it and queued restart 1 of 2, restating its goal' },
@@ -379,6 +398,247 @@ describe('the Director', () => {
     expect(cloud.stopped).toEqual([]);
     expect(events(core, 'director_stalled')).toHaveLength(1);
     expect(events(core, 'stall_escalated')[0]).toMatchObject({ thread_id: 'boss', priority: 0 });
+  });
+});
+
+describe('the slot of a stalled turn', () => {
+  it('is freed at the stop, so the restart goes through admission and gets its own lease and stall check (restart dispatched before the idle)', async () => {
+    const ctx = await running();
+    const { core, cloud, clock } = ctx;
+    const first = lease(core)!.acquired_at;
+    let dispatched: unknown = null;
+    cloud.onRestart = async (id) => {
+      // Cloudroom dispatches the queued restart before the stopped turn's idle reaches the plugin.
+      expect(lease(core, id)).toBeUndefined(); // released before the retry was queued
+      clock.advance(1000);
+      dispatched = await core.decide(input(id, { parentThreadId: 'lead' }));
+      cloud.status.set(id, 'active');
+    };
+    clock.advance(10 * MIN);
+    await core.tick();
+    expect(dispatched).toEqual({ action: 'proceed' });
+    const second = lease(core)!.acquired_at;
+    expect(second).toBeGreaterThan(first);
+    expect(events(core, 'admitted')).toHaveLength(2); // the restart was admitted, not waved through
+    expect(events(core, 'released').map((e) => e.detail)).toEqual(['stalled; stopped to restart (no progress for 10 min)']);
+
+    // The stopped turn's idle arrives late: it must not free the restarted turn's slot.
+    await core.threadEnded('t1', 'thread idle');
+    expect(lease(core)).toEqual({ acquired_at: second, status: 'running' });
+
+    // The restarted turn is watched like any other: it stalls too, and the cap counts both.
+    cloud.onRestart = null;
+    clock.advance(10 * MIN);
+    await core.tick();
+    expect(cloud.stopped).toEqual(['t1', 't1']);
+    expect(cloud.restarts.map((r) => r.reason)).toEqual([expect.stringContaining('restart 1 of 2'), expect.stringContaining('restart 2 of 2')]);
+  });
+
+  it("is not freed twice when the stopped turn's idle comes before the restart, and the restarted turn's own end frees it", async () => {
+    const { core, cloud, clock } = await running();
+    clock.advance(10 * MIN);
+    await core.tick();
+    expect(lease(core)).toBeUndefined();
+    cloud.status.set('t1', 'idle');
+    await core.threadEnded('t1', 'thread idle'); // the stopped turn's idle: nothing to free
+    expect(events(core, 'released')).toHaveLength(1);
+    clock.advance(1000);
+    expect(await core.decide(input('t1', { parentThreadId: 'lead' }))).toEqual({ action: 'proceed' });
+    cloud.status.set('t1', 'active');
+    expect(lease(core)?.status).toBe('running');
+    await core.threadEnded('t1', 'thread idle'); // the restarted turn finished
+    expect(lease(core)).toBeUndefined();
+    expect(events(core, 'released')).toHaveLength(2);
+  });
+
+  it('frees the slot of a thread that is archived after the stop', async () => {
+    const { core, cloud, clock } = await running();
+    cloud.onRestart = async (id) => {
+      clock.advance(1000);
+      await core.decide(input(id, { parentThreadId: 'lead' }));
+    };
+    clock.advance(10 * MIN);
+    await core.tick();
+    expect(lease(core)?.status).toBe('running');
+    await core.threadEnded('t1', 'thread archived', { gone: true });
+    expect(lease(core)).toBeUndefined();
+  });
+
+  it('does not learn turn length from a stalled turn', async () => {
+    const { core, clock, db } = await running();
+    clock.advance(10 * MIN);
+    await core.tick();
+    expect(db.prepare(`SELECT avg_turn_ms FROM model_state WHERE policy_id = 'local-qwen'`).get()).toMatchObject({ avg_turn_ms: null });
+  });
+});
+
+describe('long steps', () => {
+  const open = (over: Partial<TurnActivity> = {}): TurnActivity => ({ ...quiet(), openItem: { id: 'cmd-1', kind: 'commandExecution', startedAt: T0 + 1000 }, ...over });
+
+  it('treats a turn with a tool call or command still open as waiting until stall_open_item_ms', async () => {
+    const { core, cloud, clock } = await running();
+    cloud.activity.set('t1', open());
+    clock.advance(10 * MIN);
+    await core.tick();
+    expect(cloud.stopped).toEqual([]);
+    clock.advance(49 * MIN);
+    await core.tick();
+    expect(cloud.stopped).toEqual([]);
+    clock.advance(1 * MIN); // an hour with the command open and nothing else
+    await core.tick();
+    expect(cloud.stopped).toEqual(['t1']);
+    expect(events(core, 'stall_restarted')[0]!.detail).toMatch(/^no progress for 60 min while a command ran; stopped it/);
+  });
+
+  it('honours stall_open_item_ms, and never uses a limit shorter than stall_after_ms', () => {
+    const w = newWatch(T0);
+    expect(stallReason(w, open(), T0 + 20 * MIN, 10 * MIN, 20 * MIN)).toBe('no progress for 20 min while a command ran');
+    expect(stallReason(w, open(), T0 + 19 * MIN, 10 * MIN, 20 * MIN)).toBeNull();
+    expect(stallReason(w, open(), T0 + 9 * MIN, 10 * MIN, 5 * MIN)).toBeNull();
+    expect(stallReason(w, open({ openItem: { id: 'x', kind: 'toolCall', startedAt: null } }), T0 + 10 * MIN, 10 * MIN, 5 * MIN)).toBe(
+      'no progress for 10 min while a tool call ran',
+    );
+  });
+
+  it("ignores Cloudroom's watchdog while a step is open", () => {
+    const w = observe(newWatch(T0), quiet(), T0 + MIN);
+    const a = open({ watchdog: { firedAt: T0 + 5 * MIN, lastActivitySeq: 7, thresholdMs: 3 * MIN } });
+    expect(stallReason(w, a, T0 + 6 * MIN, 10 * MIN, 60 * MIN)).toBeNull();
+  });
+
+  it('counts a step that completed: the turn is quiet again', async () => {
+    const { core, cloud, clock } = await running();
+    cloud.activity.set('t1', open());
+    clock.advance(5 * MIN);
+    await core.tick();
+    cloud.activity.set('t1', { progressSeq: 9, progressAt: T0 + 5 * MIN, watchdog: null, openItem: null });
+    clock.advance(1 * MIN);
+    await core.tick();
+    clock.advance(9 * MIN); // 10 min after the step finished, at minute 5
+    await core.tick();
+    expect(cloud.stopped).toEqual(['t1']);
+  });
+});
+
+describe('which turn is restarted', () => {
+  it("asks Cloudroom to re-run the stalled turn's own request and records it", async () => {
+    const { core, cloud, clock } = await running();
+    cloud.turnRequests.set('t1', 'req-42');
+    clock.advance(10 * MIN);
+    await core.tick();
+    expect(cloud.restarts[0]).toMatchObject({ threadId: 't1', turnRequestId: 'req-42' });
+    expect(rows(core)[0]!.detail).toBe('no progress for 10 min; stopped it and queued restart 1 of 2; turn req-42');
+    expect(events(core, 'stall_restarted')[0]!.detail).toBe('no progress for 10 min; stopped it and queued restart 1 of 2');
+  });
+
+  it('records the turn Cloudroom queued when it differs from the one asked for', async () => {
+    const { core, cloud, clock } = await running();
+    cloud.restartAnswer = 'req-chain-start';
+    clock.advance(10 * MIN);
+    await core.tick();
+    expect(rows(core)[0]!.detail).toMatch(/; turn req-t1, queued by Cloudroom as req-chain-start$/);
+  });
+
+  it("falls back to Cloudroom's pick when the request id can't be read, and says so", async () => {
+    const { core, cloud, clock } = await running();
+    cloud.failTurnRequest = true;
+    clock.advance(10 * MIN);
+    await core.tick();
+    expect(cloud.restarts[0]).toMatchObject({ threadId: 't1', turnRequestId: null });
+    expect(rows(core)[0]!.detail).toMatch(/; its turn request couldn't be read, so Cloudroom picked turn req-picked$/);
+    expect(events(core, 'stall_restarted')[0]!.detail).toMatch(/\(its turn request couldn't be read, so Cloudroom picked turn req-picked\)$/);
+  });
+
+  it('falls back the same way when the thread has no turn request', async () => {
+    const { core, cloud, clock } = await running();
+    cloud.turnRequests.set('t1', null);
+    cloud.restartAnswer = null;
+    clock.advance(10 * MIN);
+    await core.tick();
+    expect(cloud.restarts[0]!.turnRequestId).toBeNull();
+    expect(rows(core)[0]!.detail).toMatch(/Cloudroom picked turn \(not reported\)$/);
+  });
+});
+
+describe("Cloudroom's watchdog", () => {
+  it('is stale once the governor saw progress after it fired', () => {
+    // Token growth at minute 4 is newer than the watchdog that fired at minute 3.
+    const w = { ...observe(newWatch(T0), quiet(), T0 + MIN), lastProgressAt: T0 + 4 * MIN };
+    const a: TurnActivity = { progressSeq: 7, progressAt: T0 - 1000, watchdog: { firedAt: T0 + 3 * MIN, lastActivitySeq: 7, thresholdMs: 3 * MIN } };
+    expect(stallReason(w, a, T0 + 5 * MIN, 10 * MIN)).toBeNull();
+    expect(stallReason({ ...w, lastProgressAt: T0 + 2 * MIN }, a, T0 + 5 * MIN, 10 * MIN)).toMatch(/^Cloudroom's watchdog saw no activity/);
+  });
+
+  it('a stall the governor already restarted is not retried again when Cloudroom also stopped it for idling', async () => {
+    const { core, cloud, clock } = await running();
+    clock.advance(10 * MIN);
+    await core.tick();
+    expect(cloud.restarts).toHaveLength(1);
+    clock.advance(2 * MIN);
+    await core.turnFailed(failed());
+    expect(cloud.retries).toEqual([]);
+    expect(rows(core).map((r) => r.action)).toEqual(['restart']);
+  });
+
+  it("Cloudroom's own idle stop is otherwise retried as a stall", async () => {
+    const { core, cloud, clock } = await running();
+    cloud.status.set('t1', 'error');
+    clock.advance(1000);
+    await core.turnFailed(failed());
+    expect(cloud.retries.map((r) => r.turnRequestId)).toEqual(['req-idle']);
+    expect(attempts(core)).toEqual([{ thread_id: 't1', attempt: 1, failure: 'stall', action: 'retry' }]);
+    expect(classifyFailure(failed())).toMatchObject({ cls: 'stall', retry: true });
+  });
+
+  it('and so is one long after the last stall restart', async () => {
+    const { core, cloud, clock } = await running();
+    clock.advance(10 * MIN);
+    await core.tick();
+    cloud.status.set('t1', 'error');
+    clock.advance(6 * MIN);
+    await core.turnFailed(failed());
+    expect(cloud.retries).toHaveLength(1);
+  });
+});
+
+describe('loose ends', () => {
+  it('handles a stall left pending for minutes again, like a stop that failed', async () => {
+    const { core, cloud, clock, db } = await running();
+    clock.advance(10 * MIN);
+    // The plugin stopped right after claiming this turn.
+    db.prepare(
+      `INSERT INTO recovery_attempts (request_id, thread_id, policy_id, attempt, failure, action, due_at, at, detail)
+       VALUES (?, 't1', 'local-qwen', 0, 'stall', 'pending', NULL, ?, 'no progress for 10 min')`,
+    ).run(`stall:t1:${T0}`, clock.t);
+    await core.tick();
+    expect(cloud.stopped).toEqual([]); // still being handled
+    clock.advance(5 * MIN);
+    await core.tick();
+    expect(cloud.stopped).toEqual(['t1']);
+    expect(attempts(core).map((a) => a.action)).toEqual(['restart']);
+  });
+
+  it('escalates a stale pending stall whose stop fails', async () => {
+    const { core, cloud, clock, db } = await running();
+    cloud.failStop = true;
+    clock.advance(10 * MIN);
+    db.prepare(
+      `INSERT INTO recovery_attempts (request_id, thread_id, policy_id, attempt, failure, action, due_at, at, detail)
+       VALUES (?, 't1', 'local-qwen', 0, 'stall', 'pending', NULL, ?, 'no progress for 10 min')`,
+    ).run(`stall:t1:${T0}`, clock.t - 6 * MIN);
+    await core.tick();
+    expect(events(core, 'stall_escalated')[0]!.detail).toMatch(/^stopping it failed twice \(stop refused\)/);
+  });
+
+  it("shows a person's own stalled thread on the dashboard with stall_left", async () => {
+    const { core, cloud, clock } = await running('mine', { parent: null });
+    clock.advance(10 * MIN);
+    await core.tick();
+    expect(cloud.stopped).toEqual([]);
+    expect(events(core, 'stall_left')).toEqual([{ thread_id: 'mine', priority: 1, detail: "no progress for 10 min; a person's thread, left for them" }]);
+    clock.advance(5 * MIN);
+    await core.tick();
+    expect(events(core, 'stall_left')).toHaveLength(1);
   });
 });
 

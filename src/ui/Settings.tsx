@@ -95,6 +95,7 @@ const SETTING_LABELS: Record<keyof GovernorSettings, [string, string?]> = {
   stall_enabled: ['Restart turns that stop making progress', 'stopped, then resumed through the same checkpoint; the Director always, your own (P1) threads only if retried above'],
   stall_after_ms: ['A turn is stalled after this long with no progress (ms)', 'no new items, output or token use; Cloudroom\'s own idle watchdog counts too'],
   stall_max_restarts: ['Most restarts of one thread in 24 hours', 'past this, the stall is left for you'],
+  stall_open_item_ms: ['While a tool call or command is still running, stalled only after (ms)', 'long builds and test runs are quiet without being stuck'],
 };
 
 export function SettingsView() {

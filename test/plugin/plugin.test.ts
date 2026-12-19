@@ -1,6 +1,6 @@
 import { createFakePluginHost, makeMessageDispatchHookContext, makeThreadResponse, makeTurnFailedEvent } from '@cloudroom-dev/plugin-sdk/testing';
 import { afterEach, describe, expect, it } from 'vitest';
-import { createPlugin, goalFrom, turnActivityFrom, waitingOnFrom } from '../../server.js';
+import { createPlugin, goalFrom, openItemFrom, turnActivityFrom, turnRequestIdFrom, waitingOnFrom } from '../../server.js';
 import type { StatusSnapshot } from '../../src/core/stats.js';
 import { FakeClock } from '../helpers.js';
 
@@ -12,7 +12,10 @@ type Status = 'active' | 'idle' | 'error';
  */
 async function load() {
   const clock = new FakeClock();
-  const threads = new Map<string, { status: Status; tokens: number | null; cached: number; metadata: Record<string, unknown>; goal?: string }>();
+  const threads = new Map<
+    string,
+    { status: Status; tokens: number | null; cached: number; metadata: Record<string, unknown>; goal?: string; requestId?: string; openItem?: { id: string; type: string } }
+  >();
   const sent: { threadId: string; text: string }[] = [];
   const retries: { threadId: string; turnRequestId?: string; sendAt?: number; reason?: string }[] = [];
   const usage: Record<string, unknown> = {};
@@ -42,6 +45,13 @@ async function load() {
             if (types?.includes('thread/goal/updated')) {
               return t.goal ? [{ type: 'thread/goal/updated', seq: 3, createdAt: 0, data: { objective: t.goal, status: 'active' } }] : [];
             }
+            if (types?.length === 1 && types[0] === 'client/turn/requested') {
+              return t.requestId ? [{ type: 'client/turn/requested', seq: 2, createdAt: 0, data: { requestId: t.requestId, target: { kind: 'new-turn' } } }] : [];
+            }
+            if (types?.length === 1 && types[0] === 'item/started') {
+              return t.openItem ? [{ type: 'item/started', seq: 5, createdAt: clock.t, data: { item: t.openItem } }] : [];
+            }
+            if (types?.length === 1 && types[0] === 'item/completed') return [];
             return t.tokens === null ? [] : [{ data: { tokenUsage: { total: { totalTokens: t.tokens, cachedInputTokens: t.cached, cacheReadInputTokens: t.cached } } } }];
           },
         },
@@ -81,6 +91,14 @@ async function load() {
   };
   const status = async () => (await host.harness.callRpc('status')) as StatusSnapshot;
   return { host, harness: host.harness, clock, threads, thread, sent, retries, dispatch, idle, status, usage, hostProviders };
+}
+
+/** One pass of the control loop. */
+async function loop(harness: Awaited<ReturnType<typeof load>>['harness']) {
+  const svc = harness.runService('control-loop');
+  await new Promise((r) => setTimeout(r, 20));
+  svc.controller.abort();
+  await svc.done;
 }
 
 let disposers: (() => Promise<void>)[] = [];
@@ -252,6 +270,50 @@ describe('stalled turns', () => {
     expect(harness.sdk.callsTo('threads.stop')).toEqual([[{ threadId: 'stuck' }]]);
     expect(retries).toEqual([{ threadId: 'stuck', sendAt: clock.t, reason: 'Usage governor: restart 1 of 2 after no progress for 10 min; goal: Fix the flaky test' }]);
     expect((await status()).recentEvents.find((e) => e.kind === 'stall_restarted')).toMatchObject({ thread_id: 'stuck', priority: 2 });
+  });
+
+  it("names the stalled turn's request, and the stopped turn's late idle doesn't free the restarted turn's slot", async () => {
+    const { dispatch, harness, clock, thread, retries, status } = await plugin();
+    await dispatch('stuck', { parent: 'lead' });
+    thread('stuck').requestId = 'req-stuck';
+    clock.advance(10 * 60_000);
+    await loop(harness);
+    expect(retries).toEqual([expect.objectContaining({ threadId: 'stuck', turnRequestId: 'req-stuck' })]);
+    expect((await status()).running).toEqual([]); // the slot was freed at the stop
+    clock.advance(1000);
+    thread('stuck').status = 'active';
+    expect(await dispatch('stuck', { parent: 'lead' })).toEqual({ action: 'proceed' }); // the restart, through admission
+    await harness.emitThreadEvent('thread.idle', { thread: makeThreadResponse({ id: 'stuck', status: 'idle' }) } as never); // the stopped turn's
+    expect((await status()).running.map((t) => t.thread_id)).toEqual(['stuck']);
+  });
+
+  it('waits on a command that is still running, up to stall_open_item_ms', async () => {
+    const { dispatch, harness, clock, thread } = await plugin();
+    await dispatch('build', { parent: 'lead' });
+    thread('build').openItem = { id: 'cmd-1', type: 'commandExecution' };
+    clock.advance(10 * 60_000);
+    await loop(harness);
+    expect(harness.sdk.callsTo('threads.stop')).toEqual([]);
+    clock.advance(50 * 60_000);
+    await loop(harness);
+    expect(harness.sdk.callsTo('threads.stop')).toEqual([[{ threadId: 'build' }]]);
+  });
+
+  it("reads open steps and the turn's request id from Cloudroom's shapes", () => {
+    const started = { type: 'item/started', seq: 10, createdAt: 5000, data: { item: { id: 'cmd-1', type: 'commandExecution' } } };
+    expect(openItemFrom(started, [])).toEqual({ id: 'cmd-1', kind: 'commandExecution', startedAt: 5000 });
+    expect(openItemFrom(started, [{ type: 'item/completed', seq: 11, data: { item: { id: 'other' } } }])).toEqual({ id: 'cmd-1', kind: 'commandExecution', startedAt: 5000 });
+    expect(openItemFrom(started, [{ type: 'item/completed', seq: 12, data: { item: { id: 'cmd-1' } } }])).toBeNull();
+    expect(openItemFrom({ ...started, data: { item: { id: 'm1', type: 'agentMessage' } } }, [])).toBeNull(); // the model's own output is no step to wait on
+    expect(openItemFrom({ type: 'item/started', data: {} }, [])).toBeNull();
+    expect(openItemFrom(undefined, [])).toBeNull();
+
+    const req = (requestId: string, kind: string) => ({ type: 'client/turn/requested', data: { requestId, target: { kind } } });
+    expect(turnRequestIdFrom([req('r3', 'steer'), req('r2', 'new-turn'), req('r1', 'thread-start')])).toBe('r2');
+    expect(turnRequestIdFrom([req('r4', 'auto')])).toBe('r4');
+    expect(turnRequestIdFrom([req('r3', 'steer')])).toBeNull();
+    expect(turnRequestIdFrom([])).toBeNull();
+    expect(turnRequestIdFrom(undefined)).toBeNull();
   });
 
   it('reads progress, the watchdog, waits and the goal from Cloudroom\'s shapes', () => {

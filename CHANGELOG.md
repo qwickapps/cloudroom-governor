@@ -30,8 +30,21 @@ Stalled turns and the Director.
 - The Director is always watched and restarted (P1 threads only with
   `recovery_retry_interactive`); each of its stalls also gets a `director_stalled` event.
 - A turn stopped on purpose (`manual-stop`) is no longer retried as a failure.
-- Settings: `stall_enabled`, `stall_after_ms`, `stall_max_restarts`. Stalls are recorded in
-  `recovery_attempts` (no migration).
+- The stalled turn's slot is freed at the stop, so its restart goes through admission and gets a
+  lease and stall check of its own; the stopped turn's late idle no longer frees the restarted
+  turn's slot.
+- A turn with a tool call or command still open (an `item/started` with no `item/completed`) is
+  waiting on it: it counts as stalled only after `stall_open_item_ms` (60 min).
+- The restart names the stalled turn's own request (`turnRequestId`, from its
+  `client/turn/requested` event) and records the turn Cloudroom queued; without one, Cloudroom
+  picks and the attempt says so.
+- Cloudroom's watchdog only counts when it fired after the newest progress the governor saw.
+- Cloudroom's own idle stop (`provider-turn-idle`) is not retried when the governor restarted
+  that thread's stall in the last 5 minutes; otherwise it is retried as a `stall` failure.
+- A stall left `pending` for 5 minutes is handled again; a person's own stalled thread gets a
+  `stall_left` event.
+- Settings: `stall_enabled`, `stall_after_ms`, `stall_max_restarts`, `stall_open_item_ms`. Stalls
+  are recorded in `recovery_attempts` (no migration).
 
 ## 0.4.0 (unreleased)
 
