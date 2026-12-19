@@ -45,6 +45,7 @@
 | `src/core/classify.ts` | Picks a thread's tier. |
 | `src/core/governor.ts` | `GovernorCore`: decide, preempt, release, resume, rate-limit holds, tick, pools and reservations. Talks to Cloudroom only through `CloudroomPort`. |
 | `src/core/insight.ts` | Read-only views: the pool registry, `explain` and `simulate`. |
+| `src/core/presets.ts` | Presets, model catalogs and tags, and whether a lane fits a preset's needs. |
 | `src/core/policies.ts`, `settings.ts` | Validation and storage. |
 | `src/core/quota.ts` | Account usage windows: reading checks, storage, staleness, projection, pace line per window, daily burn. |
 | `src/core/stats.ts` | The dashboard snapshot, including providers no policy covers. |
@@ -125,6 +126,37 @@ reservation on the pool still holds + one turn for the start being decided), so 
 any lane sees the others. Starts since the last reading also add `inflight_reserve` each to the
 utilization, pool-wide. Reservations are released with the lease, stored in SQLite (a restart
 keeps them), and any left without a lease are cleared on the next tick.
+
+## Presets and the resolver
+
+A preset (`presets` table) is an ordered list of lanes, an optional reasoning effort, needs, and
+an optional preset it may step down to. A thread gets one from its metadata (`preset`), from
+`default_preset`, or with `thread-preset`; giving one clears an earlier pin, because it hands the
+choice of model to the governor. Priority is untouched by any of this.
+
+Each lane of a preset is usable when its provider is ready, its account is known (not an
+unverified ACP lane), it is in its provider's catalog when that has been read, and the catalog
+or your tags show every need (`vision`; `long_context` is a context window of 200k or more; any
+other need must be a tag). Catalogs come from `bb.sdk.providers.models` on every provider sync
+(`model_caps`).
+
+On a start, when the thread is not pinned, the resolver (`routePreset`) runs before admission:
+
+1. On a lane the preset doesn't list: move to its first usable lane with room (else its first usable lane, to wait there).
+2. Held for budget (pace line, used-up window, day cap): move to the next usable lane of the same preset with room, in order; then to the step-down preset's lanes only if the preset names one. Otherwise it waits with the reason.
+3. On a later lane it was moved to: back to the first once that has had room for `return_ticks` checks and `min_dwell_ms`. On a later lane it was not moved to (a new thread): to the earliest lane with room.
+
+A move is `threads.update` at a turn boundary with the preset's `reasoningLevel`; the message is
+held a second and starts on the new lane. With no usable lane in the preset, nothing is moved.
+Threads without a preset keep the 0.3 behaviour (agent work moves to its policy's fallbacks).
+
+## Reservations outside threads
+
+`reserve` judges a request like a start at its tier on every enabled policy that reads the
+account (budget, pace line, day cap; slots aside), in the same serialized queue as thread starts,
+and writes a reservation with a holder and an expiry (twice its length). `release` deletes it;
+the tick drops expired ones. Hermes uses this for child calls, which never pass Cloudroom's
+checkpoint.
 
 ## Explain and simulate
 
@@ -266,7 +298,8 @@ usage readings), `quota_window_state` (per window: accepted reading, projection,
 `budget_levels`, `window_rates` (learned use per running thread), `quota_day_burn` and
 `thread_day_burn` (daily caps), `thread_lanes` (threads moved off their home lane),
 `auto_policy_seen`, `reservations` (forecast turns per running thread and account pool),
-`host_accounts` (which account each provider is signed in to per machine), `governor_events`,
+`host_accounts` (which account each provider is signed in to per machine), `presets`,
+`model_caps` (catalogs and your tags), `governor_events`,
 `governor_settings`. Events and the ledger are pruned after
 `retention_days`.
 

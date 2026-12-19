@@ -86,6 +86,7 @@ const SETTING_LABELS: Record<keyof GovernorSettings, [string, string?]> = {
   turn_estimate_ms: ['Expected length of a turn until some are seen', 'ms; used to forecast what running work will still use'],
   pace_line_enabled: ['Hold P2/P3 to each window\'s pace line', 'day N of a week allows N/7 of it, less the reserve; starts slow down near the line'],
   p0_stop_pct: ['Account usage at which even P0 waits', '0 to 1; the provider would refuse it past this'],
+  default_preset: ['Preset for new threads', 'A preset id (super-smart, smart, average, lightweight), or empty: a new thread keeps the model it was given'],
 };
 
 export function SettingsView() {

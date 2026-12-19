@@ -100,6 +100,8 @@ export interface GovernorSettings {
    * fallback lane can take it.
    */
   p0_stop_pct: number;
+  /** Preset for a thread the governor sees for the first time (empty: none, models stay as picked). */
+  default_preset: string;
 }
 
 export const DEFAULT_SETTINGS: GovernorSettings = {
@@ -148,6 +150,7 @@ export const DEFAULT_SETTINGS: GovernorSettings = {
   auto_policies: true,
   auto_max_concurrent: 4,
   p0_stop_pct: 0.99,
+  default_preset: '',
 };
 
 type Validator = (v: unknown) => string | null;
@@ -205,6 +208,7 @@ const VALIDATORS: Record<keyof GovernorSettings, Validator> = {
   auto_policies: isBool,
   auto_max_concurrent: isInt(1, 100),
   p0_stop_pct: isFrac,
+  default_preset: (v) => (typeof v === 'string' && (v === '' || /^[a-z0-9][a-z0-9._-]*$/.test(v)) ? null : 'must be a preset id, or empty for none'),
 };
 
 export const SETTING_KEYS = Object.keys(VALIDATORS) as (keyof GovernorSettings)[];

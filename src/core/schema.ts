@@ -229,6 +229,42 @@ export const MIGRATIONS: string[] = [
   )`,
   // When a held message is expected to be sent again (null: when capacity frees).
   `ALTER TABLE waiters ADD COLUMN send_at INTEGER`,
+  // Presets: how capable a thread's model must be, as an ordered list of lanes. Seeded as examples.
+  `CREATE TABLE IF NOT EXISTS presets (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    lanes TEXT NOT NULL,
+    effort TEXT,
+    needs TEXT NOT NULL DEFAULT '',
+    step_down TEXT,
+    position INTEGER NOT NULL DEFAULT 0,
+    updated_at INTEGER NOT NULL
+  )`,
+  `INSERT OR IGNORE INTO presets (id, name, description, lanes, effort, needs, step_down, position, updated_at) VALUES
+    ('super-smart', 'Super Smart', 'Hard design, tricky bugs, big refactors', 'claude-code:claude-opus-5-5, codex:gpt-6-astra', 'high', 'long_context', NULL, 0, 0),
+    ('smart', 'Smart', 'Most coding and reviews', 'claude-code:claude-sonnet-5-5, codex:gpt-6-astra, claude-code:claude-opus-5-5', 'medium', '', NULL, 1, 0),
+    ('average', 'Average', 'Tests, triage, routine edits', 'acp-hermes-lead:custom:qwen4-think:default_model, codex:gpt-6-astra', NULL, '', NULL, 2, 0),
+    ('lightweight', 'Lightweight', 'Docs, notes, summaries', 'acp-hermes-lead:custom:qwen4-local:default_model, claude-code:claude-haiku-5-5', 'low', '', NULL, 3, 0)`,
+  // A thread's preset, and why its priority was set by hand.
+  `ALTER TABLE thread_class ADD COLUMN preset TEXT`,
+  `ALTER TABLE thread_class ADD COLUMN priority_reason TEXT`,
+  // What each provider's catalog says of a model, and tags you set (vision, long_context, ...).
+  `CREATE TABLE IF NOT EXISTS model_caps (
+    provider TEXT NOT NULL,
+    model TEXT NOT NULL,
+    in_catalog INTEGER NOT NULL DEFAULT 0,
+    vision INTEGER,
+    context_window INTEGER,
+    local_only INTEGER,
+    efforts TEXT,
+    tags TEXT NOT NULL DEFAULT '',
+    observed_at INTEGER,
+    PRIMARY KEY (provider, model)
+  )`,
+  // Reservations made outside a thread (a Hermes child call): who holds them and when they lapse.
+  `ALTER TABLE reservations ADD COLUMN holder TEXT`,
+  `ALTER TABLE reservations ADD COLUMN expires_at INTEGER`,
 ];
 
 /** Default policies, from the spec's Section 4, mapped to Cloudroom provider ids. Seeded once. */

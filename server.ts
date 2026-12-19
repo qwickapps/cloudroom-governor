@@ -10,6 +10,7 @@ import {
 import { z } from 'zod';
 import { GovernorCore, msg, systemClock, type Clock, type CloudroomPort, type DispatchInput } from './src/core/governor.js';
 import { explain, pools, simulate, type Change } from './src/core/insight.js';
+import { deletePreset, EFFORTS, getPreset, listPresets, PresetError, tagModel, upsertPreset, type CatalogModel } from './src/core/presets.js';
 import { readingFromUsageLimits } from './src/core/quota.js';
 import {
   coercePolicyInput,
@@ -69,9 +70,27 @@ export const rpcContract = defineRpcContract({
   'settings.get': { input: z.null(), output: z.object({ settings: settingsSchema, defaults: settingsSchema }) },
   'settings.update': { input: settingsSchema.partial().strict(), output: resultSchema.extend({ settings: settingsSchema }) },
   'threads.setPriority': {
-    input: z.object({ threadId: z.string().min(1), priority: z.number().int().min(0).max(3), role: z.enum(ROLES).optional() }).strict(),
+    input: z.object({ threadId: z.string().min(1), priority: z.number().int().min(0).max(3), role: z.enum(ROLES).optional(), reason: z.string().max(300).optional() }).strict(),
     output: resultSchema,
   },
+  'threads.setPreset': { input: z.object({ threadId: z.string().min(1), preset: z.string().nullable() }).strict(), output: resultSchema },
+  'presets.list': { input: z.null(), output: z.any() },
+  'presets.upsert': {
+    input: z
+      .object({
+        id: z.string().min(1).max(64),
+        name: z.string().optional(),
+        description: z.string().optional(),
+        lanes: z.string().optional(),
+        effort: z.enum(EFFORTS).nullable().optional(),
+        needs: z.string().optional(),
+        step_down: z.string().nullable().optional(),
+        position: z.number().int().optional(),
+      })
+      .strict(),
+    output: z.any(),
+  },
+  'presets.delete': { input: z.object({ id: z.string() }).strict(), output: resultSchema },
   recheck: { input: z.null(), output: resultSchema },
   // Read-only: the account pools, why a thread waits, and what a change would do (nothing applies).
   pools: { input: z.null(), output: z.any() },
@@ -128,8 +147,22 @@ export function sdkPort(bb: RoomPluginApi): CloudroomPort {
       const r = (await bb.sdk.system.providerStates()) as { providers?: { providerId: string; status: string }[] };
       return (r.providers ?? []).filter((p) => p.status === 'ready').map((p) => p.providerId);
     },
-    async updateThread(threadId, providerId, model) {
-      await bb.sdk.threads.update({ threadId, providerId, ...(model ? { model } : {}), idleSessionOnly: true } as Parameters<typeof bb.sdk.threads.update>[0]);
+    async updateThread(threadId, providerId, model, effort) {
+      await bb.sdk.threads.update({ threadId, providerId, ...(model ? { model } : {}), ...(effort ? { reasoningLevel: effort } : {}), idleSessionOnly: true } as Parameters<typeof bb.sdk.threads.update>[0]);
+    },
+    async models(providerId) {
+      const r = (await bb.sdk.providers.models({ providerId })) as {
+        models?: { model: string; modelInfo?: { vision?: boolean; contextWindow?: number }; localOnly?: boolean; supportedReasoningEfforts?: { reasoningEffort: string }[] }[];
+      };
+      return (r.models ?? []).map(
+        (m): CatalogModel => ({
+          model: m.model,
+          vision: m.modelInfo?.vision ?? null,
+          contextWindow: m.modelInfo?.contextWindow ?? null,
+          localOnly: m.localOnly ?? null,
+          efforts: (m.supportedReasoningEfforts ?? []).map((e) => e.reasoningEffort),
+        }),
+      );
     },
     async recheck() {
       await bb.experimental_hooks.recheck('message.dispatch');
@@ -293,8 +326,8 @@ export function createPlugin(options: PluginOptions = {}) {
           throw err;
         }
       },
-      'threads.setPriority': async ({ threadId, priority, role }) => {
-        core.setThreadPriority(threadId, priority as Priority, role as Role | undefined);
+      'threads.setPriority': async ({ threadId, priority, role, reason }) => {
+        core.setThreadPriority(threadId, priority as Priority, role as Role | undefined, reason ?? null);
         await core.recheck();
         changed();
         return { ok: true, error: null };
@@ -304,6 +337,36 @@ export function createPlugin(options: PluginOptions = {}) {
         return { ok: true, error: null };
       },
       pools: () => ({ pools: pools(core) }),
+      'threads.setPreset': async ({ threadId, preset }) => {
+        if (preset !== null && !getPreset(db, preset)) return { ok: false, error: `no preset named ${preset}` };
+        core.setThreadPreset(threadId, preset, 'from the page');
+        await core.recheck();
+        changed();
+        return { ok: true, error: null };
+      },
+      'presets.list': () => ({ presets: listPresets(db).map((p) => ({ ...p, lanes_detail: core.presetCandidates(p) })) }),
+      'presets.upsert': (input) => {
+        try {
+          const preset = upsertPreset(db, input, clock.now());
+          core.event('preset_updated', { detail: JSON.stringify(input).slice(0, 1000) });
+          changed();
+          return { ok: true, error: null, preset };
+        } catch (err) {
+          if (err instanceof PresetError) return { ok: false, error: err.message, preset: null };
+          throw err;
+        }
+      },
+      'presets.delete': ({ id }) => {
+        try {
+          deletePreset(db, id);
+          core.event('preset_updated', { detail: `deleted ${id}` });
+          changed();
+          return { ok: true, error: null };
+        } catch (err) {
+          if (err instanceof PresetError) return { ok: false, error: err.message };
+          throw err;
+        }
+      },
       'threads.explain': ({ threadId }) => explain(core, threadId),
       simulate: (change) => simulate(core, change as Change),
     });
@@ -552,13 +615,157 @@ export function buildCli(bb: RoomPluginApi, core: GovernorCore, clock: Clock, ho
           return { exitCode: 0, stdout: `${lines.join('\n')}\n` };
         },
       }),
+      'preset list': cliCommand({
+        summary: 'Presets: the models each allows, best first, and which can be used now',
+        options: { json: { type: 'boolean', description: 'Print JSON' } },
+        run({ options }) {
+          const ps = listPresets(db);
+          if (options.json) return json(ps.map((p) => ({ ...p, lanes_detail: core.presetCandidates(p) })));
+          const lines: string[] = [];
+          for (const p of ps) {
+            lines.push(`${p.id} · ${p.name}${p.effort ? ` · effort ${p.effort}` : ''}${p.needs ? ` · needs ${p.needs}` : ''}${p.step_down ? ` · may step down to ${p.step_down}` : ''}`);
+            for (const c of core.presetCandidates(p)) {
+              const name = c.lane.model ? `${c.lane.provider}:${c.lane.model}` : c.lane.provider;
+              lines.push(`  ${c.usable ? 'ok ' : 'no '} ${c.stepDown ? `(${c.preset}) ` : ''}${name}${c.why ? `: ${c.why}` : ''}`);
+            }
+          }
+          return { exitCode: 0, stdout: `${lines.join('\n')}\n` };
+        },
+      }),
+      'preset set': cliCommand({
+        summary: 'Create or change a preset',
+        positionals: [{ name: 'id', description: 'Preset id, e.g. smart', required: true }] as const,
+        options: {
+          name: { type: 'string', description: 'Display name' },
+          description: { type: 'string', description: 'What it is for' },
+          lanes: { type: 'string', description: 'Models best first: provider or provider:model, comma separated' },
+          effort: { type: 'string', description: `Reasoning effort when moving a thread onto it (${EFFORTS.join(', ')}), or empty` },
+          needs: { type: 'string', description: 'What each model must have: vision, long_context or your tags, comma separated' },
+          'step-down': { type: 'string', description: 'Preset it may step down to when none of its models has room, or empty' },
+        },
+        run({ positionals, options }, ctx) {
+          operatorOnly(ctx, 'Changing a preset');
+          try {
+            const p = upsertPreset(
+              db,
+              {
+                id: positionals.id,
+                name: options.name,
+                description: options.description,
+                lanes: options.lanes,
+                effort: options.effort === undefined ? undefined : ((options.effort || null) as never),
+                needs: options.needs,
+                step_down: options['step-down'] === undefined ? undefined : options['step-down'] || null,
+              },
+              clock.now(),
+            );
+            core.event('preset_updated', { detail: `${p.id}: ${p.lanes}` });
+            return json(p);
+          } catch (err) {
+            if (err instanceof PresetError) throw new PluginCliError(err.message, { code: 'invalid_preset' });
+            throw err;
+          }
+        },
+      }),
+      'preset delete': cliCommand({
+        summary: 'Delete a preset (refused while threads use it)',
+        positionals: [{ name: 'id', description: 'Preset id', required: true }] as const,
+        run({ positionals }, ctx) {
+          operatorOnly(ctx, 'Deleting a preset');
+          try {
+            deletePreset(db, positionals.id);
+          } catch (err) {
+            if (err instanceof PresetError) throw new PluginCliError(err.message, { code: 'preset_busy' });
+            throw err;
+          }
+          return { exitCode: 0, stdout: `deleted ${positionals.id}\n` };
+        },
+      }),
+      'thread-preset': cliCommand({
+        summary: "Set a thread's preset (or none); the governor then picks its model from it on its next start",
+        positionals: [
+          { name: 'thread', description: 'Thread id, or "self" for the calling thread', required: true },
+          { name: 'preset', description: 'Preset id, or none', required: true },
+        ] as const,
+        async run({ positionals }, ctx) {
+          const threadId = positionals.thread === 'self' ? ctx.threadId : positionals.thread;
+          if (!threadId) throw new PluginCliError('"self" only works from inside a thread', { code: 'no_thread' });
+          const target = positionals.preset === 'none' ? null : positionals.preset;
+          const next = target ? getPreset(db, target) : null;
+          if (target && !next) throw new PluginCliError(`no preset named ${target}`, { code: 'invalid_preset' });
+          if (ctx.threadId) {
+            // From inside a thread: only the thread itself, and only to a preset no more capable than its own.
+            if (threadId !== ctx.threadId) operatorOnly(ctx, "Changing another thread's preset");
+            const cur = core.threadPreset(threadId);
+            const curP = cur ? getPreset(db, cur) : undefined;
+            if (!next || !curP || next.position < curP.position) operatorOnly(ctx, 'Moving a thread to a more capable preset (or off its preset)');
+          }
+          core.setThreadPreset(threadId, target, ctx.threadId ? 'by the thread' : 'by hand');
+          await core.recheck();
+          return { exitCode: 0, stdout: `${threadId}: preset ${target ?? 'none'}\n` };
+        },
+      }),
+      models: cliCommand({
+        summary: "What each provider's catalog says of its models, and your tags",
+        options: { provider: { type: 'string', description: 'Only this provider' }, json: { type: 'boolean', description: 'Print JSON' } },
+        run({ options }) {
+          const rows = (options.provider
+            ? db.prepare(`SELECT * FROM model_caps WHERE provider = ? ORDER BY provider, model`).all(options.provider)
+            : db.prepare(`SELECT * FROM model_caps ORDER BY provider, model`).all()) as { provider: string; model: string; in_catalog: number; vision: number | null; context_window: number | null; tags: string }[];
+          if (options.json) return json(rows);
+          return {
+            exitCode: 0,
+            stdout: `${rows.map((r) => `${r.provider}:${r.model}${r.in_catalog ? '' : ' (not listed now)'}${r.vision ? ' · vision' : ''}${r.context_window ? ` · ${Math.round(r.context_window / 1000)}k context` : ''}${r.tags ? ` · tags ${r.tags}` : ''}`).join('\n') || 'no models read yet'}\n`,
+          };
+        },
+      }),
+      'model tag': cliCommand({
+        summary: 'Set your tags on a model (vision, long_context, or any word a preset needs)',
+        positionals: [
+          { name: 'lane', description: 'provider:model', required: true },
+          { name: 'tags', description: 'Comma separated; empty to clear', required: true },
+        ] as const,
+        run({ positionals }, ctx) {
+          operatorOnly(ctx, "Tagging a model");
+          const i = positionals.lane.indexOf(':');
+          if (i < 1) throw new PluginCliError('lane must be provider:model', { code: 'invalid_lane' });
+          tagModel(db, positionals.lane.slice(0, i), positionals.lane.slice(i + 1), positionals.tags.split(','));
+          return { exitCode: 0, stdout: `${positionals.lane}: ${positionals.tags || 'no tags'}\n` };
+        },
+      }),
+      reserve: cliCommand({
+        summary: 'Reserve account budget for work that runs outside a thread (a Hermes child call); release it when done',
+        options: {
+          pool: { type: 'string', description: 'Account, as `pools` lists it (e.g. claude-code)', required: true },
+          minutes: { type: 'integer', min: 1, max: 600, description: 'Expected length; it lapses after twice this', required: true },
+          holder: { type: 'string', description: 'Who holds it, e.g. hermes:coder', required: true },
+          priority: { type: 'integer', min: 0, max: 3, description: 'Tier (default 2)' },
+        },
+        async run({ options }, ctx) {
+          if (options.priority === 0) operatorOnly(ctx, 'A P0 reservation');
+          const r = await core.reserve({ pool: options.pool, minutes: options.minutes, holder: options.holder, priority: (options.priority ?? 2) as Priority });
+          if (!r.ok) return { exitCode: 75, stdout: `${JSON.stringify(r)}\n` };
+          return json(r);
+        },
+      }),
+      release: cliCommand({
+        summary: 'Release a reservation made with reserve',
+        positionals: [{ name: 'id', description: 'The id reserve printed', required: true }] as const,
+        run({ positionals }) {
+          const had = core.releaseReservation(positionals.id);
+          return { exitCode: 0, stdout: had ? `released ${positionals.id}\n` : `${positionals.id} was not held (released or lapsed)\n` };
+        },
+      }),
       priority: cliCommand({
         summary: "Set a thread's tier (0-3); applies from its next start",
         positionals: [
           { name: 'thread', description: 'Thread id, or "self" for the calling thread', required: true },
           { name: 'priority', description: '0 director/emergency, 1 interactive, 2 subagent, 3 loop', required: true },
         ] as const,
-        options: { role: { type: 'enum', values: ROLES, description: 'Role to record (director or emergency for P0)' } },
+        options: {
+          role: { type: 'enum', values: ROLES, description: 'Role to record (director or emergency for P0)' },
+          reason: { type: 'string', description: 'Why, shown with the thread' },
+        },
         async run({ positionals, options }, ctx) {
           const threadId = positionals.thread === 'self' ? ctx.threadId : positionals.thread;
           if (!threadId) throw new PluginCliError('"self" only works from inside a thread', { code: 'no_thread' });
@@ -570,7 +777,7 @@ export function buildCli(bb: RoomPluginApi, core: GovernorCore, clock: Clock, ho
             const current = core.threadPriority(threadId);
             if (p === 0 || (current !== null && p < current)) operatorOnly(ctx, `Raising a thread to P${p}`);
           }
-          core.setThreadPriority(threadId, p as Priority, options.role as Role | undefined);
+          core.setThreadPriority(threadId, p as Priority, options.role as Role | undefined, options.reason ?? null);
           await core.recheck();
           return { exitCode: 0, stdout: `${threadId} is now ${PRIORITY_LABELS[p as Priority]}\n` };
         },
@@ -587,6 +794,7 @@ export function buildCli(bb: RoomPluginApi, core: GovernorCore, clock: Clock, ho
           prompt: { type: 'string', description: 'The task', required: true },
           'parent-self': { type: 'boolean', description: 'Make the calling thread its parent' },
           tag: { type: 'string', description: 'Label to find the thread later (cleanup --tag)' },
+          preset: { type: 'string', description: 'Preset: the governor picks the model from it (leave out --model to let it)' },
           hidden: { type: 'boolean', description: 'Start as a hidden background thread' },
           json: { type: 'boolean', description: 'Print JSON' },
         },
@@ -597,6 +805,10 @@ export function buildCli(bb: RoomPluginApi, core: GovernorCore, clock: Clock, ho
           const metadata: Record<string, string | number> = { priority: options.priority };
           if (options.role) metadata.role = options.role;
           if (options.tag) metadata.tag = options.tag;
+          if (options.preset) {
+            if (!getPreset(db, options.preset)) throw new PluginCliError(`no preset named ${options.preset}`, { code: 'invalid_preset' });
+            metadata.preset = options.preset;
+          }
           const thread = await bb.sdk.threads.spawn({
             projectId,
             environment: { type: 'project-default' },

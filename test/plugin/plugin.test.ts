@@ -272,6 +272,29 @@ describe('room-cli usage-governor', () => {
     expect(await harness.callRpc('pools', null)).toMatchObject({ pools: expect.arrayContaining([expect.objectContaining({ key: 'local:local-qwen' })]) });
   });
 
+  it('lists presets, sets a thread preset within limits, and reserves for work outside a thread', async () => {
+    const { harness } = await plugin();
+    const list = await harness.runCli(['preset', 'list']);
+    expect(list.exitCode).toBe(0);
+    expect(list.stdout).toContain('smart · Smart');
+    expect((await harness.runCli(['preset', 'set', 'smart', '--effort', 'turbo'])).exitCode).not.toBe(0);
+    expect((await harness.runCli(['preset', 'set', 'fast', '--lanes', 'codex', '--effort', 'low'])).exitCode).toBe(0);
+    const inThread = { threadId: 'w1', projectId: 'proj' };
+    // A thread may move itself to a less capable preset, not to a more capable one.
+    expect((await harness.runCli(['thread-preset', 'w1', 'smart'])).exitCode).toBe(0);
+    expect((await harness.runCli(['thread-preset', 'self', 'lightweight'], inThread)).exitCode).toBe(0);
+    expect((await harness.runCli(['thread-preset', 'self', 'super-smart'], inThread)).exitCode).not.toBe(0);
+    expect((await harness.runCli(['preset', 'set', 'smart', '--lanes', 'codex'], inThread)).exitCode).not.toBe(0);
+    expect(await harness.callRpc('threads.setPreset', { threadId: 'w2', preset: 'nope' })).toMatchObject({ ok: false });
+    expect(await harness.callRpc('threads.setPriority', { threadId: 'w2', priority: 3, reason: 'batch' })).toMatchObject({ ok: true });
+    expect(await harness.callRpc('threads.explain', { threadId: 'w2' })).toMatchObject({ priorityReason: 'batch' });
+    const r = await harness.runCli(['reserve', '--pool', 'claude-code', '--minutes', '5', '--holder', 'hermes:coder']);
+    expect(r.exitCode).toBe(0);
+    const id = (JSON.parse(r.stdout) as { id: string }).id;
+    expect((await harness.runCli(['release', id])).stdout).toContain('released');
+    expect((await harness.runCli(['reserve', '--pool', 'claude-code', '--minutes', '5', '--holder', 'x', '--priority', '0'], inThread)).exitCode).not.toBe(0);
+  });
+
   it('sets a policy and refuses a bad one', async () => {
     const { harness } = await plugin();
     const ok = await harness.runCli(['policy', 'set', 'gpt', '--provider', 'codex', '--model', 'gpt-5*', '--max-concurrent', '3']);

@@ -33,6 +33,8 @@ counts as at least P1.
 room-cli usage-governor status            # slots, held threads, budget per model
 room-cli usage-governor status --json
 room-cli usage-governor explain self      # why this thread waits, and where it could run
+room-cli usage-governor preset list       # presets and the models each allows
+room-cli usage-governor thread-preset self lightweight   # let the governor pick a lighter model
 room-cli usage-governor pools             # each account and the lanes that draw on it
 room-cli usage-governor simulate --change '{"policies":[{"id":"codex","max_concurrent":10}]}'
                                           # what a change would do; nothing is applied
@@ -40,6 +42,10 @@ room-cli usage-governor priority self 3   # mark this thread as background loop 
 room-cli usage-governor spawn --provider opencode --model <model> --priority 2 \
   --parent-self --title "Worker 1" --prompt "…"
 ```
+
+A preset says how capable your model must be; priority says who goes first. They are separate.
+If the user or your parent picked your model, it is never changed. From inside a thread you can
+move yourself to a less capable preset, not a more capable one.
 
 `priority` takes effect from the thread's next start. From inside a thread you can only lower
 your own tier (a higher number). P0, other threads' tiers, policies and settings are for the user,

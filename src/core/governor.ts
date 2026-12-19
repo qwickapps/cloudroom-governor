@@ -13,6 +13,7 @@ import {
   type QuotaView,
 } from './quota.js';
 import type { DB } from './schema.js';
+import { getPreset, laneFits, presetLanes, presetNeeds, recordCatalog, type CatalogModel, type Preset } from './presets.js';
 import { getSettings, type GovernorSettings } from './settings.js';
 import type { EventKind, LeaseRow, ModelPolicy, Priority, Role, ThreadClassRow, WaiterRow } from './types.js';
 
@@ -45,7 +46,9 @@ export interface CloudroomPort {
    * Switch an idle thread to another provider and model (Cloudroom's `threads.update` with
    * idleSessionOnly), so its next turn runs there. Throws when the thread is busy.
    */
-  updateThread(threadId: string, providerId: string, model: string | null): Promise<void>;
+  updateThread(threadId: string, providerId: string, model: string | null, effort?: string | null): Promise<void>;
+  /** A provider's model catalog (models, vision, context window, efforts). Optional: without it, presets can't check needs. */
+  models?(providerId: string): Promise<CatalogModel[]>;
   /** Ask Cloudroom to re-ask the dispatch checkpoint about every held message. */
   recheck(): Promise<void>;
 }
@@ -103,6 +106,9 @@ export type Decision = { action: 'proceed' } | { action: 'wait'; reason: string;
 export const REASON_PREFIX = 'Usage governor';
 
 const TERMINAL = new Set(['idle', 'error']);
+
+/** thread_class.source of a row made by giving a thread a preset before the governor saw it start. */
+const UNCLASSIFIED = 'not seen yet';
 
 export type PoolKind = 'account' | 'local' | 'tokens' | 'unverified';
 
@@ -182,8 +188,14 @@ export class GovernorCore {
     const pinned = this.notePin(input, now);
     const agentWork = !input.fromComposer && input.initiator !== 'user';
     const overCap = agentWork ? this.threadOverDayCap(input.threadId, policies, now, settings, host) : null;
-    if (settings.reroute_enabled && agentWork && !pinned) {
-      const moved = await this.route(input, priority, checks, overCap !== null, waiter, now, settings);
+    // A thread with a preset has handed the choice of model to the governor, whoever sends the
+    // message; without one, only agent work is moved, and only to its policy's fallbacks.
+    const presetId = this.threadPreset(input.threadId);
+    const preset = presetId ? (getPreset(this.db, presetId) ?? null) : null;
+    if (settings.reroute_enabled && !pinned && (agentWork || preset)) {
+      const moved = preset
+        ? await this.routePreset(input, priority, preset, checks, overCap !== null, waiter, now, settings)
+        : await this.route(input, priority, checks, overCap !== null, waiter, now, settings);
       if (moved) return moved;
     }
     if (overCap && priority > 0) {
@@ -238,6 +250,14 @@ export class GovernorCore {
 
   private classifyThread(input: DispatchInput, policyId: string | null, settings: GovernorSettings, now: number) {
     const row = this.db.prepare(`SELECT * FROM thread_class WHERE thread_id = ?`).get(input.threadId) as ThreadClassRow | undefined;
+    if (row?.source === UNCLASSIFIED) {
+      // Given a preset before its first start: classify it now, keeping the preset.
+      const c = classify(input, settings);
+      this.db
+        .prepare(`UPDATE thread_class SET policy_id = ?, priority = ?, role = ?, source = ?, title = ?, project_id = ?, provider = ?, model = ?, host_id = ? WHERE thread_id = ?`)
+        .run(policyId, c.priority, c.role, c.source, input.title, input.projectId, input.providerId, input.model, input.hostId ?? null, input.threadId);
+      return c;
+    }
     if (row) {
       if (row.policy_id !== policyId || row.model !== input.model || row.provider !== input.providerId || (input.hostId != null && row.host_id !== input.hostId)) {
         this.db.prepare(`UPDATE thread_class SET policy_id = ?, provider = ?, model = ?, title = COALESCE(?, title), host_id = COALESCE(?, host_id) WHERE thread_id = ?`)
@@ -246,12 +266,14 @@ export class GovernorCore {
       return { priority: row.priority, role: row.role };
     }
     const c = classify(input, settings);
+    const mp = input.metadata?.preset;
+    const preset = typeof mp === 'string' && getPreset(this.db, mp) ? mp : settings.default_preset && getPreset(this.db, settings.default_preset) ? settings.default_preset : null;
     this.db
       .prepare(
-        `INSERT INTO thread_class (thread_id, policy_id, priority, role, source, title, project_id, provider, model, first_seen_at, host_id)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO thread_class (thread_id, policy_id, priority, role, source, title, project_id, provider, model, first_seen_at, host_id, preset)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
-      .run(input.threadId, policyId, c.priority, c.role, c.source, input.title, input.projectId, input.providerId, input.model, now, input.hostId ?? null);
+      .run(input.threadId, policyId, c.priority, c.role, c.source, input.title, input.projectId, input.providerId, input.model, now, input.hostId ?? null, preset);
 
     return c;
   }
@@ -263,17 +285,44 @@ export class GovernorCore {
   }
 
   /** Change a thread's tier (from the CLI, the dashboard, or metadata). Takes effect on its next start. */
-  setThreadPriority(threadId: string, priority: Priority, role?: Role): void {
+  setThreadPriority(threadId: string, priority: Priority, role?: Role, reason?: string | null): void {
     const r: Role = role ?? (priority === 0 ? 'emergency' : priority === 3 ? 'loop' : 'worker');
     const now = this.clock.now();
+    const why = reason?.trim() ? reason.trim().slice(0, 300) : null;
     this.db
       .prepare(
-        `INSERT INTO thread_class (thread_id, policy_id, priority, role, source, first_seen_at) VALUES (?, NULL, ?, ?, 'set by hand', ?)
-         ON CONFLICT(thread_id) DO UPDATE SET priority = excluded.priority, role = excluded.role, source = 'set by hand'`,
+        `INSERT INTO thread_class (thread_id, policy_id, priority, role, source, first_seen_at, priority_reason) VALUES (?, NULL, ?, ?, 'set by hand', ?, ?)
+         ON CONFLICT(thread_id) DO UPDATE SET priority = excluded.priority, role = excluded.role, source = 'set by hand', priority_reason = excluded.priority_reason`,
       )
-      .run(threadId, priority, r, now);
+      .run(threadId, priority, r, now, why);
     this.db.prepare(`UPDATE waiters SET priority = ?, role = ? WHERE thread_id = ?`).run(priority, r, threadId);
-    this.event('priority_set', { thread_id: threadId, priority });
+    this.event('priority_set', { thread_id: threadId, priority, detail: why });
+  }
+
+  /** A thread's preset id, or null. */
+  threadPreset(threadId: string): string | null {
+    const r = this.db.prepare(`SELECT preset FROM thread_class WHERE thread_id = ?`).get(threadId) as { preset: string | null } | undefined;
+    return r?.preset ?? null;
+  }
+
+  /**
+   * Give a thread a preset (null: none). Choosing a preset hands the choice of model to the
+   * governor, so it replaces an earlier pick of a model and the thread's stored lane. Takes effect
+   * on its next start. Its priority is not changed.
+   */
+  setThreadPreset(threadId: string, presetId: string | null, by = 'by hand'): void {
+    if (presetId !== null && !getPreset(this.db, presetId)) throw new Error(`no preset named ${presetId}`);
+    const now = this.clock.now();
+    this.db.transaction(() => {
+      this.db
+        .prepare(
+          `INSERT INTO thread_class (thread_id, policy_id, priority, role, source, first_seen_at, preset) VALUES (?, NULL, ?, 'worker', '${UNCLASSIFIED}', ?, ?)
+           ON CONFLICT(thread_id) DO UPDATE SET preset = excluded.preset, pinned = CASE WHEN excluded.preset IS NULL THEN pinned ELSE 0 END`,
+        )
+        .run(threadId, this.settings().default_priority, now, presetId);
+      if (presetId !== null) this.db.prepare(`DELETE FROM thread_lanes WHERE thread_id = ?`).run(threadId);
+    })();
+    this.event('preset_set', { thread_id: threadId, detail: presetId ? `${presetId} (${by})` : `none (${by})` });
   }
 
   private touchWaiter(threadId: string, policyId: string, priority: Priority, role: Role, now: number): WaiterRow {
@@ -459,6 +508,8 @@ export class GovernorCore {
       this.event('reroute_failed', { thread_id: input.threadId, priority, detail: `to ${laneName(target)}: ${msg(err)}` });
       return null;
     }
+    // Its next start comes on the new lane: until then it must not hold up work on the old one.
+    this.db.prepare(`UPDATE thread_class SET provider = ?, model = ? WHERE thread_id = ?`).run(target.provider, target.model, input.threadId);
     const back = sameLane(target, home);
     if (back) {
       this.db.prepare(`DELETE FROM thread_lanes WHERE thread_id = ?`).run(input.threadId);
@@ -475,6 +526,109 @@ export class GovernorCore {
       this.event('rerouted', { thread_id: input.threadId, priority, detail: `${laneName(current)} → ${laneName(target)}: ${why}` });
     }
     return this.hold(waiter, back ? `going back to ${laneName(home)}` : `moved to ${laneName(target)} because ${why}`, now + 1000, now);
+  }
+
+  /**
+   * The lanes a preset allows on this machine, best first, each with whether it can be used at
+   * all (catalog, needs, ready provider, known account): its own lanes, then, only if it names
+   * one, the lanes of the preset it may step down to.
+   */
+  presetCandidates(preset: Preset, host: string | null = null): { lane: Lane; preset: string; stepDown: boolean; usable: boolean; why: string | null }[] {
+    const out: { lane: Lane; preset: string; stepDown: boolean; usable: boolean; why: string | null }[] = [];
+    const visit = (p: Preset, stepDown: boolean) => {
+      const needs = presetNeeds(p);
+      for (const lane of presetLanes(p)) {
+        if (out.some((x) => sameLane(x.lane, lane))) continue;
+        let why: string | null = null;
+        if (this.readyProviders && !this.readyProviders.has(lane.provider)) why = `${lane.provider} is not ready`;
+        else if (this.laneKind(lane, host) === 'unverified') why = 'its account is unknown';
+        else why = laneFits(this.db, lane, needs).why;
+        out.push({ lane, preset: p.id, stepDown, usable: why === null, why });
+      }
+    };
+    visit(preset, false);
+    const down = preset.step_down ? getPreset(this.db, preset.step_down) : undefined;
+    if (down) visit(down, true);
+    return out;
+  }
+
+  /**
+   * The resolver for a thread with a preset. It runs on the first lane of the preset that can
+   * take its tier now, in the preset's order, and stays there while it can; it goes back to the
+   * first lane once that has had room for return_ticks checks and min_dwell_ms. It steps down to
+   * another preset only when this one says it may and none of its own lanes has room. A thread
+   * on a lane its preset doesn't list is moved onto the preset. When no lane of the preset can be
+   * used at all (none in the catalogs, none ready), it runs where it is.
+   */
+  private async routePreset(
+    input: DispatchInput,
+    priority: Priority,
+    preset: Preset,
+    checks: { policy: ModelPolicy; load: ModelLoad; adm: Admission }[],
+    overCap: boolean,
+    waiter: WaiterRow,
+    now: number,
+    s: GovernorSettings,
+  ): Promise<Decision | null> {
+    const host = input.hostId ?? null;
+    const current: Lane = { provider: input.providerId, model: input.model };
+    const cands = this.presetCandidates(preset, host).filter((c) => c.usable);
+    if (!cands.length) return null;
+    const own = cands.filter((c) => !c.stepDown);
+    const first = (own[0] ?? cands[0])!.lane;
+    const has = (l: Lane) => this.laneCapacity(l, input.threadId, priority, now, s, host).ok;
+    const here = cands.find((c) => covers(c.lane, current));
+    const capacityHold = checks.some((c) => {
+      if (c.load.degraded) return false;
+      const k = holdKindFor(c.adm, priority);
+      return k !== null && CAPACITY_HOLDS.includes(k);
+    });
+    let target: Lane | null = null;
+    let why = '';
+    if (!here) {
+      target = (own.find((c) => has(c.lane)) ?? own[0] ?? cands.find((c) => has(c.lane)) ?? cands[0])!.lane;
+      why = `its preset is ${preset.name}`;
+    } else if (capacityHold || overCap) {
+      const next = own.find((c) => !covers(c.lane, current) && has(c.lane)) ?? cands.find((c) => c.stepDown && !covers(c.lane, current) && has(c.lane));
+      if (next) {
+        target = next.lane;
+        why = next.stepDown ? `no ${preset.name} model has room, and ${preset.name} may step down to ${next.preset}` : overCap ? 'its daily share of this account is used' : 'this model has no budget to spare';
+      }
+    } else if (!covers(first, current)) {
+      // Placed here by the governor: back to the first model after the return checks. Not placed
+      // by it (a new thread, or one just given the preset): the first model with room now.
+      const row = this.laneRow(input.threadId);
+      if (row ? row.return_ok_ticks >= s.return_ticks && now - row.since >= s.min_dwell_ms && has(first) : !here.stepDown && own.indexOf(here) > 0) {
+        const better = row ? own[0] : own.slice(0, own.indexOf(here)).find((c) => has(c.lane));
+        if (better) {
+          target = better.lane;
+          why = row ? `the first ${preset.name} model has room again` : `it is an earlier ${preset.name} model with room`;
+        }
+      }
+    }
+    if (!target || covers(target, current)) return null;
+    try {
+      await this.port.updateThread(input.threadId, target.provider, target.model, preset.effort);
+    } catch (err) {
+      this.event('reroute_failed', { thread_id: input.threadId, priority, detail: `to ${laneName(target)}: ${msg(err)}` });
+      return null;
+    }
+    // Its next start comes on the new lane: until then it must not hold up work on the old one.
+    this.db.prepare(`UPDATE thread_class SET provider = ?, model = ? WHERE thread_id = ?`).run(target.provider, target.model, input.threadId);
+    if (sameLane(target, first)) {
+      this.db.prepare(`DELETE FROM thread_lanes WHERE thread_id = ?`).run(input.threadId);
+    } else {
+      this.db
+        .prepare(
+          `INSERT INTO thread_lanes (thread_id, home_provider, home_model, current_provider, current_model, since, return_ok_ticks, last_tick_at)
+           VALUES (?, ?, ?, ?, ?, ?, 0, 0)
+           ON CONFLICT(thread_id) DO UPDATE SET home_provider = excluded.home_provider, home_model = excluded.home_model,
+             current_provider = excluded.current_provider, current_model = excluded.current_model, since = excluded.since, return_ok_ticks = 0, last_tick_at = 0`,
+        )
+        .run(input.threadId, first.provider, first.model, target.provider, target.model, now);
+    }
+    this.event('rerouted', { thread_id: input.threadId, priority, detail: `${laneName(current)} → ${laneName(target)}: ${why}` });
+    return this.hold(waiter, `moved to ${laneName(target)} because ${why}`, now + 1000, now);
   }
 
   /**
@@ -612,6 +766,16 @@ export class GovernorCore {
       return [];
     }
     this.readyProviders = new Set(ready);
+    if (this.port.models) {
+      for (const provider of ready) {
+        try {
+          const models = await this.port.models(provider);
+          if (models.length) recordCatalog(this.db, provider, models, now);
+        } catch (err) {
+          this.log('warn', `reading ${provider}'s models failed: ${msg(err)}`);
+        }
+      }
+    }
     if (!s.auto_policies) return [];
     const seen = (this.db.prepare(`SELECT DISTINCT provider FROM thread_class WHERE provider IS NOT NULL`).all() as { provider: string }[]).map((r) => r.provider);
     const all = listPolicies(this.db);
@@ -818,7 +982,7 @@ export class GovernorCore {
     }
 
     // A reservation outlives its lease only if the lease was dropped some other way: clear it.
-    this.db.prepare(`DELETE FROM reservations WHERE thread_id NOT IN (SELECT thread_id FROM leases)`).run();
+    this.db.prepare(`DELETE FROM reservations WHERE (expires_at IS NULL AND thread_id NOT IN (SELECT thread_id FROM leases)) OR expires_at < ?`).run(now);
 
     // Resumes that could not be sent yet.
     for (const r of this.db.prepare(`SELECT thread_id FROM resume_pending WHERE thread_id NOT IN (SELECT thread_id FROM leases)`).all() as { thread_id: string }[]) {
@@ -1133,6 +1297,47 @@ export class GovernorCore {
   }
 
   // ---------------------------------------------------------------- reads
+
+  // ---------------------------------------------------------------- reservations from outside
+
+  /**
+   * Reserve forecast budget on an account for work that never passes Cloudroom's checkpoint (a
+   * Hermes child call). It is judged like a start at this tier on every enabled policy that reads
+   * the account (budget, pace line, day cap; slots aside), in the same queue as thread starts, so
+   * the two can't both take the last room. It lapses after twice its expected length unless
+   * released first.
+   */
+  async reserve(req: { pool: string; minutes: number; holder: string; priority?: Priority }): Promise<{ ok: true; id: string; expiresAt: number } | { ok: false; reason: string; retryAt: number | null }> {
+    const run = this.decisions.then(() => this.reserveNow(req));
+    this.decisions = run.catch(() => undefined);
+    return run;
+  }
+
+  private reserveNow(req: { pool: string; minutes: number; holder: string; priority?: Priority }): { ok: true; id: string; expiresAt: number } | { ok: false; reason: string; retryAt: number | null } {
+    const now = this.clock.now();
+    const s = this.settings();
+    const priority: Priority = req.priority ?? 2;
+    const policies = listPolicies(this.db, { enabledOnly: true }).filter((p) => this.accountOf(p, null) === req.pool);
+    if (!policies.length) return { ok: false, reason: `no enabled policy reads the ${req.pool} account`, retryAt: null };
+    const turnMs = Math.max(1, req.minutes) * 60_000;
+    for (const p of policies) {
+      const load = this.load(p, now, s, null);
+      const adm = admit(p, { ...load, active: 0, activeP0: 0, msSinceLastLaunch: Number.MAX_SAFE_INTEGER, intervalFactor: 1 }, now);
+      if (!allows(adm, priority)) return { ok: false, reason: `${p.display_name}: ${adm.holdReason ?? 'held'}`, retryAt: adm.retryInMs !== null ? now + adm.retryInMs : null };
+    }
+    const id = `ext:${req.holder.replace(/[^A-Za-z0-9._-]/g, '-').slice(0, 40)}:${now.toString(36)}${Math.floor(Math.random() * 1e6).toString(36)}`;
+    const expiresAt = now + 2 * turnMs;
+    this.db.prepare(`INSERT INTO reservations (thread_id, pool, made_at, turn_ms, holder, expires_at) VALUES (?, ?, ?, ?, ?, ?)`).run(id, req.pool, now, turnMs, req.holder, expiresAt);
+    this.event('reserved', { thread_id: id, priority, detail: `${req.minutes} min on ${req.pool} for ${req.holder}` });
+    return { ok: true, id, expiresAt };
+  }
+
+  /** Release a reservation made with `reserve`. Returns whether there was one. */
+  releaseReservation(id: string): boolean {
+    const n = this.db.prepare(`DELETE FROM reservations WHERE thread_id = ? AND expires_at IS NOT NULL`).run(id).changes;
+    if (n) this.event('reserve_released', { thread_id: id });
+    return n > 0;
+  }
 
   /** A policy's expected turn length: learned, else the setting. */
   private turnMs(policy: ModelPolicy, s: GovernorSettings): number {

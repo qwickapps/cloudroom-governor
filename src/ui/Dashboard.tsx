@@ -309,6 +309,7 @@ function Threads({ title, rows, now, empty }: { title: string; rows: ThreadRow[]
                     {r.title ?? r.thread_id}
                   </button>
                   {r.status === 'preempting' && <span className="ml-2 rounded bg-muted px-1 text-xs text-muted-foreground">stopping</span>}
+                  {r.preset && <span className="ml-2 rounded bg-muted px-1 text-xs text-muted-foreground">{r.preset}</span>}
                 </td>
                 <td className="py-1.5 pr-3 text-muted-foreground">{r.policy_id}</td>
                 <td className="py-1.5 pr-3 tabular-nums">{ago(now - r.since)}</td>

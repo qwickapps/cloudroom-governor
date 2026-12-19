@@ -35,7 +35,9 @@ that at a hard stop running P2 and P3 threads are stopped and asked to carry on 
 | **Settings** | Edit, add and delete policies; global options (preemption, resume message, which plugins count as P0/P3, tick interval, retention…). |
 | **Pools** | Every lane on one account shares its budget: Claude Code and a Hermes lane that declares the Claude account (`quota_provider`) see each other's starts. Each start reserves its forecast turn on its account until the turn ends, and a restart keeps the reservations. `upstream: local` marks a model on your own machine. An ACP lane whose account is unknown runs only where it was picked and is never a fallback. |
 | **Explain and simulate** | `explain <thread>` says why a thread runs or waits and where it could move; `simulate --change <json>` shows what a change would start, hold or stop, without applying it. |
-| **CLI** | `room-cli usage-governor status|pools|explain|simulate|policy|settings|priority|spawn|cleanup`. |
+| **Presets** | Super Smart, Smart, Average and Lightweight (examples to edit): an ordered list of models with an effort and needs. A thread with a preset runs on the first of its models with room, never steps down unless the preset says so, and a model someone picked always wins. Priority is separate. |
+| **Hermes** | The governor picks the model of Hermes threads with a preset; Hermes child calls take budget with `reserve` and `release` (docs/HERMES.md). |
+| **CLI** | `room-cli usage-governor status|pools|explain|simulate|preset|thread-preset|models|model tag|reserve|release|policy|settings|priority|spawn|cleanup`. |
 
 How a thread's tier is chosen, first match wins:
 

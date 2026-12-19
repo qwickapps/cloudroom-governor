@@ -57,6 +57,15 @@ port (`test/helpers.ts`):
   settings and event log as they were; an invalid change is refused; and the upgrade from 0.3
   marks only the seeded local Qwen policy local.
 
+- `presets.test.ts` (0.5.0): seeded presets and validation; catalogs, needs and tags; the
+  resolver moving a thread onto its preset at its effort, onto an earlier model with room, past a
+  model on the same short account in the preset's order, never stepping down unless allowed,
+  keeping a pick, going back to the first model after the return checks, resolving a person's
+  message, running where it is when no preset model can be used, and the default preset;
+  priority and preset changed independently with the reason kept; `explain` listing a preset's
+  models; and reservations from outside a thread (granted, refused with the reason, released,
+  lapsing, and never taking the last room together with a thread start).
+
 ## Replay (`test/replay`)
 
 `sim.ts` plays a week of fleet work through the real `GovernorCore` in 5-minute steps. Its

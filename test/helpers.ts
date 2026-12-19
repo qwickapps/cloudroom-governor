@@ -1,5 +1,6 @@
 import Database from 'better-sqlite3';
 import { GovernorCore, type CloudroomPort, type DispatchInput, type TokenCounters } from '../src/core/governor.js';
+import type { CatalogModel } from '../src/core/presets.js';
 import type { QuotaReading } from '../src/core/quota.js';
 import { runMigrations, seedPolicies, type DB } from '../src/core/schema.js';
 import type { ModelPolicy } from '../src/core/types.js';
@@ -55,10 +56,18 @@ export class FakeCloudroom implements CloudroomPort {
     return this.ready;
   }
   moved: { threadId: string; providerId: string; model: string | null }[] = [];
+  /** Reasoning effort asked for with each move (same order as moved). */
+  efforts: (string | null)[] = [];
   failUpdate = false;
-  async updateThread(threadId: string, providerId: string, model: string | null): Promise<void> {
+  async updateThread(threadId: string, providerId: string, model: string | null, effort?: string | null): Promise<void> {
     if (this.failUpdate) throw new Error('thread is busy');
     this.moved.push({ threadId, providerId, model });
+    this.efforts.push(effort ?? null);
+  }
+  /** Model catalogs per provider. */
+  catalog = new Map<string, CatalogModel[]>();
+  async models(providerId: string): Promise<CatalogModel[]> {
+    return this.catalog.get(providerId) ?? [];
   }
   async recheck(): Promise<void> {
     this.rechecks++;

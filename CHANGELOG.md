@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.5.0 (unreleased)
+
+Presets and priority: the governor picks a thread's model from what it needs, separately from
+who goes first.
+
+- Presets: Super Smart, Smart, Average and Lightweight to start with (examples to edit), each an
+  ordered list of models, a reasoning effort and needs (vision, long_context, or your own tags).
+  `default_preset` gives new threads one; it is off until you set it.
+- Model catalogs: each ready provider's model list is read with its context window and vision,
+  and you can tag models yourself (`model tag`). A model with an unknown capability is never
+  chosen for a preset that needs it, and one missing from its provider's list is never chosen.
+- The resolver: a model someone picked is used as is. Otherwise a thread with a preset runs on
+  the first model of the preset with room, in the preset's order, moving at a turn boundary at
+  the preset's effort; it stays while that model has room and goes back to the first after the
+  return checks. It steps down to another preset only when its own says so. With no usable model
+  in the preset it runs where it is. Giving a thread a preset hands the choice to the governor.
+- Priority stays separate: changing one never changes the other. A priority set by hand keeps
+  its reason (`priority --reason`, the rpc), shown by `explain`.
+- Hermes: the governor picks the model of Hermes threads that have a preset (option A), and
+  `reserve` / `release` let Hermes child calls take account budget in the same queue as thread
+  starts (option C). See docs/HERMES.md.
+- A thread moved to another lane stops counting as waiting on the old one.
+- CLI: `preset list|set|delete`, `thread-preset`, `models`, `model tag`, `reserve`, `release`,
+  `spawn --preset`; rpcs for presets and a thread's preset. The dashboard shows each thread's preset.
+
 ## 0.4.0 (unreleased)
 
 Pools and reservations: one budget per upstream account, whatever lane its work comes through.

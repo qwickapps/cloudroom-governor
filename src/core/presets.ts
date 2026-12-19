@@ -1,0 +1,181 @@
+import { parseLanes, type Lane } from './policies.js';
+import type { DB } from './schema.js';
+
+/**
+ * A preset says how capable a thread's model must be: an ordered list of lanes (`provider` or
+ * `provider:model`), the reasoning effort to run them at, and what each model must be able to
+ * do. It is separate from priority: priority says who goes first, the preset which models a
+ * thread may use.
+ */
+export interface Preset {
+  id: string;
+  name: string;
+  description: string;
+  /** Comma-separated lanes, best first. */
+  lanes: string;
+  /** Reasoning effort set when the governor moves a thread onto one of the lanes; null leaves it. */
+  effort: Effort | null;
+  /** Comma-separated needs: vision, long_context, or any tag you set on models. */
+  needs: string;
+  /** A preset this one may step down to when none of its own lanes has room; null: never. */
+  step_down: string | null;
+  position: number;
+  updated_at: number;
+}
+
+export const EFFORTS = ['none', 'low', 'medium', 'high', 'xhigh', 'max'] as const;
+export type Effort = (typeof EFFORTS)[number];
+
+/** Context windows at least this large count as long_context. */
+export const LONG_CONTEXT = 200_000;
+
+export class PresetError extends Error {}
+
+export type PresetInput = Partial<Omit<Preset, 'updated_at'>> & { id: string };
+
+export function listPresets(db: DB): Preset[] {
+  return db.prepare(`SELECT * FROM presets ORDER BY position, id`).all() as Preset[];
+}
+
+export function getPreset(db: DB, id: string): Preset | undefined {
+  return db.prepare(`SELECT * FROM presets WHERE id = ?`).get(id) as Preset | undefined;
+}
+
+export function presetLanes(p: Preset): Lane[] {
+  return parseLanes(p.lanes);
+}
+
+export function presetNeeds(p: Preset): string[] {
+  return p.needs
+    .split(',')
+    .map((x) => x.trim())
+    .filter(Boolean);
+}
+
+export function validatePreset(db: DB, p: Omit<Preset, 'updated_at'>): string[] {
+  const errs: string[] = [];
+  if (!p.id || !/^[a-z0-9][a-z0-9._-]*$/.test(p.id)) errs.push('id must be lowercase letters, digits, . _ or -');
+  if (!p.name?.trim()) errs.push('name must not be empty');
+  const lanes = parseLanes(p.lanes ?? '');
+  if (!lanes.length) errs.push('lanes must list at least one provider or provider:model');
+  if (lanes.some((l) => !/^[a-z0-9][a-z0-9._-]*$/i.test(l.provider))) errs.push('lanes must be comma-separated provider or provider:model entries');
+  if (p.effort !== null && !(EFFORTS as readonly string[]).includes(p.effort)) errs.push(`effort must be one of ${EFFORTS.join(', ')}, or empty`);
+  if (typeof p.needs !== 'string' || /[^a-z0-9_,\s-]/i.test(p.needs)) errs.push('needs must be comma-separated words such as vision, long_context');
+  if (p.step_down !== null) {
+    if (p.step_down === p.id) errs.push('a preset cannot step down to itself');
+    else if (!getPreset(db, p.step_down)) errs.push(`step_down names no preset: ${p.step_down}`);
+  }
+  if (!Number.isInteger(p.position)) errs.push('position must be a whole number');
+  return errs;
+}
+
+export function upsertPreset(db: DB, input: PresetInput, now: number): Preset {
+  const existing = getPreset(db, input.id);
+  const merged = {
+    name: input.id,
+    description: '',
+    lanes: '',
+    effort: null,
+    needs: '',
+    step_down: null,
+    position: (db.prepare(`SELECT COALESCE(MAX(position), -1) + 1 AS n FROM presets`).get() as { n: number }).n,
+    ...(existing ?? {}),
+    ...Object.fromEntries(Object.entries(input).filter(([, v]) => v !== undefined)),
+  } as Omit<Preset, 'updated_at'>;
+  if ((merged.effort as unknown) === '') merged.effort = null;
+  if ((merged.step_down as unknown) === '') merged.step_down = null;
+  const errs = validatePreset(db, merged);
+  if (errs.length) throw new PresetError(errs.join('; '));
+  db.prepare(
+    `INSERT INTO presets (id, name, description, lanes, effort, needs, step_down, position, updated_at)
+     VALUES (@id, @name, @description, @lanes, @effort, @needs, @step_down, @position, @updated_at)
+     ON CONFLICT(id) DO UPDATE SET name = excluded.name, description = excluded.description, lanes = excluded.lanes,
+       effort = excluded.effort, needs = excluded.needs, step_down = excluded.step_down, position = excluded.position,
+       updated_at = excluded.updated_at`,
+  ).run({ ...merged, updated_at: now });
+  return getPreset(db, input.id)!;
+}
+
+export function deletePreset(db: DB, id: string): void {
+  const used = (db.prepare(`SELECT COUNT(*) AS n FROM thread_class WHERE preset = ?`).get(id) as { n: number }).n;
+  if (used > 0) throw new PresetError(`${id} is the preset of ${used} threads; give them another first`);
+  const stepping = db.prepare(`SELECT id FROM presets WHERE step_down = ?`).get(id) as { id: string } | undefined;
+  if (stepping) throw new PresetError(`${stepping.id} steps down to ${id}; change that first`);
+  if (db.prepare(`DELETE FROM presets WHERE id = ?`).run(id).changes === 0) throw new PresetError(`no preset named ${id}`);
+}
+
+// ---------------------------------------------------------------- model capabilities
+
+/** One model as a provider's catalog lists it (`bb.sdk.providers.models`). */
+export interface CatalogModel {
+  model: string;
+  vision?: boolean | null;
+  contextWindow?: number | null;
+  localOnly?: boolean | null;
+  efforts?: string[];
+}
+
+export interface ModelCaps {
+  provider: string;
+  model: string;
+  in_catalog: number;
+  vision: number | null;
+  context_window: number | null;
+  local_only: number | null;
+  efforts: string | null;
+  tags: string;
+  observed_at: number | null;
+}
+
+/** Store a provider's catalog. Models it no longer lists stay, marked not in the catalog; tags you set stay. */
+export function recordCatalog(db: DB, provider: string, models: CatalogModel[], now: number): void {
+  db.transaction(() => {
+    db.prepare(`UPDATE model_caps SET in_catalog = 0 WHERE provider = ?`).run(provider);
+    const put = db.prepare(
+      `INSERT INTO model_caps (provider, model, in_catalog, vision, context_window, local_only, efforts, observed_at)
+       VALUES (?, ?, 1, ?, ?, ?, ?, ?)
+       ON CONFLICT(provider, model) DO UPDATE SET in_catalog = 1, vision = excluded.vision, context_window = excluded.context_window,
+         local_only = excluded.local_only, efforts = excluded.efforts, observed_at = excluded.observed_at`,
+    );
+    const b = (v: boolean | null | undefined) => (v === true ? 1 : v === false ? 0 : null);
+    for (const m of models) put.run(provider, m.model, b(m.vision), m.contextWindow ?? null, b(m.localOnly), m.efforts?.length ? m.efforts.join(',') : null, now);
+  })();
+}
+
+/** Set your own tags on a model (vision, long_context, or any word a preset can need). */
+export function tagModel(db: DB, provider: string, model: string, tags: string[]): void {
+  db.prepare(
+    `INSERT INTO model_caps (provider, model, tags) VALUES (?, ?, ?)
+     ON CONFLICT(provider, model) DO UPDATE SET tags = excluded.tags`,
+  ).run(provider, model, tags.map((t) => t.trim()).filter(Boolean).join(','));
+}
+
+export function modelCaps(db: DB, provider: string, model: string): ModelCaps | undefined {
+  return db.prepare(`SELECT * FROM model_caps WHERE provider = ? AND model = ?`).get(provider, model) as ModelCaps | undefined;
+}
+
+/** Whether a provider's catalog has been read at all. */
+export function catalogKnown(db: DB, provider: string): boolean {
+  return !!db.prepare(`SELECT 1 FROM model_caps WHERE provider = ? AND in_catalog = 1`).get(provider);
+}
+
+/**
+ * Whether a lane can serve a preset, as far as what is known of its model: it must be in its
+ * provider's catalog when that has been read, and have every need (from the catalog or your
+ * tags). A need that nothing says the model has counts as missing.
+ */
+export function laneFits(db: DB, lane: Lane, needs: string[]): { ok: boolean; why: string | null } {
+  if (lane.model === null) {
+    return needs.length ? { ok: false, why: `names no model, so ${needs.join(' and ')} can't be checked` } : { ok: true, why: null };
+  }
+  const caps = modelCaps(db, lane.provider, lane.model);
+  if (catalogKnown(db, lane.provider) && !caps?.in_catalog) return { ok: false, why: `${lane.model} is not in ${lane.provider}'s model list` };
+  const tags = (caps?.tags ?? '').split(',').map((t) => t.trim());
+  const missing = needs.filter((n) => {
+    if (tags.includes(n)) return false;
+    if (n === 'vision') return caps?.vision !== 1;
+    if (n === 'long_context') return !(caps?.context_window && caps.context_window >= LONG_CONTEXT);
+    return true;
+  });
+  return missing.length ? { ok: false, why: `${lane.model} is not known to have ${missing.join(' and ')}` } : { ok: true, why: null };
+}
