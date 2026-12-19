@@ -1,0 +1,306 @@
+import type Database from 'better-sqlite3';
+
+export type DB = Database.Database;
+
+/**
+ * Append-only migrations, run with the plugin host's `bb.storage.migrate`
+ * (or `runMigrations` in tests). Never edit or reorder a shipped statement.
+ */
+export const MIGRATIONS: string[] = [
+  `CREATE TABLE IF NOT EXISTS policies (
+    id TEXT PRIMARY KEY,
+    display_name TEXT NOT NULL,
+    provider TEXT NOT NULL,
+    model_pattern TEXT NOT NULL DEFAULT '*',
+    max_concurrent INTEGER NOT NULL CHECK (max_concurrent >= 1),
+    reserved_slots INTEGER NOT NULL DEFAULT 1 CHECK (reserved_slots >= 0),
+    window_seconds INTEGER NOT NULL DEFAULT 18000 CHECK (window_seconds >= 1),
+    window_token_budget INTEGER NOT NULL CHECK (window_token_budget >= 1),
+    reserved_budget_pct REAL NOT NULL DEFAULT 0.20 CHECK (reserved_budget_pct >= 0 AND reserved_budget_pct < 1),
+    min_launch_interval_ms INTEGER NOT NULL DEFAULT 3000 CHECK (min_launch_interval_ms >= 0),
+    p2_pause_pct REAL NOT NULL DEFAULT 0.70,
+    p3_pause_pct REAL NOT NULL DEFAULT 0.55,
+    hard_stop_pct REAL NOT NULL DEFAULT 0.98,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    updated_at INTEGER NOT NULL DEFAULT 0,
+    CHECK (reserved_slots <= max_concurrent)
+  )`,
+  `CREATE TABLE IF NOT EXISTS model_state (
+    policy_id TEXT PRIMARY KEY,
+    last_launch_at INTEGER NOT NULL DEFAULT 0,
+    provider_hold_until INTEGER NOT NULL DEFAULT 0,
+    provider_hold_reason TEXT
+  )`,
+  `CREATE TABLE IF NOT EXISTS thread_class (
+    thread_id TEXT PRIMARY KEY,
+    policy_id TEXT,
+    priority INTEGER NOT NULL,
+    role TEXT NOT NULL,
+    source TEXT NOT NULL,
+    title TEXT,
+    project_id TEXT,
+    provider TEXT,
+    model TEXT,
+    first_seen_at INTEGER NOT NULL
+  )`,
+  `CREATE TABLE IF NOT EXISTS leases (
+    thread_id TEXT PRIMARY KEY,
+    policy_id TEXT NOT NULL,
+    priority INTEGER NOT NULL,
+    role TEXT NOT NULL,
+    acquired_at INTEGER NOT NULL,
+    status TEXT NOT NULL DEFAULT 'running',
+    preempt_requested_at INTEGER,
+    preempted_for TEXT,
+    missing_since INTEGER
+  )`,
+  `CREATE TABLE IF NOT EXISTS waiters (
+    thread_id TEXT PRIMARY KEY,
+    policy_id TEXT NOT NULL,
+    priority INTEGER NOT NULL,
+    role TEXT NOT NULL,
+    first_seen_at INTEGER NOT NULL,
+    last_asked_at INTEGER NOT NULL,
+    reason TEXT NOT NULL
+  )`,
+  `CREATE TABLE IF NOT EXISTS resume_pending (
+    thread_id TEXT PRIMARY KEY,
+    requested_at INTEGER NOT NULL
+  )`,
+  `CREATE TABLE IF NOT EXISTS thread_tokens (
+    thread_id TEXT PRIMARY KEY,
+    policy_id TEXT NOT NULL,
+    role TEXT NOT NULL,
+    tokens_seen INTEGER NOT NULL DEFAULT 0,
+    updated_at INTEGER NOT NULL
+  )`,
+  `CREATE TABLE IF NOT EXISTS usage_ledger (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    policy_id TEXT NOT NULL,
+    thread_id TEXT NOT NULL,
+    role TEXT NOT NULL,
+    tokens_used INTEGER NOT NULL,
+    recorded_at INTEGER NOT NULL
+  )`,
+  `CREATE TABLE IF NOT EXISTS governor_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    at INTEGER NOT NULL,
+    kind TEXT NOT NULL,
+    policy_id TEXT,
+    thread_id TEXT,
+    priority INTEGER,
+    detail TEXT
+  )`,
+  `CREATE TABLE IF NOT EXISTS governor_settings (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_leases_policy ON leases(policy_id, status)`,
+  `CREATE INDEX IF NOT EXISTS idx_waiters_policy ON waiters(policy_id, priority, first_seen_at)`,
+  `CREATE INDEX IF NOT EXISTS idx_ledger_window ON usage_ledger(policy_id, recorded_at)`,
+  `CREATE INDEX IF NOT EXISTS idx_events_at ON governor_events(at)`,
+  `CREATE INDEX IF NOT EXISTS idx_events_kind_at ON governor_events(kind, at)`,
+  // 0.2.1 — review fixes.
+  // A thread can count against several policies at once (e.g. a provider cap and a model cap).
+  `CREATE TABLE IF NOT EXISTS lease_policies (
+    thread_id TEXT NOT NULL,
+    policy_id TEXT NOT NULL,
+    PRIMARY KEY (thread_id, policy_id)
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_lease_policies_policy ON lease_policies(policy_id)`,
+  `INSERT OR IGNORE INTO lease_policies (thread_id, policy_id) SELECT thread_id, policy_id FROM leases`,
+  // Budget from the provider account's own usage windows (5h, weekly, ...), when the provider reports them.
+  `ALTER TABLE policies ADD COLUMN quota_provider TEXT`,
+  `CREATE TABLE IF NOT EXISTS quota_samples (
+    provider TEXT NOT NULL,
+    label TEXT NOT NULL,
+    at INTEGER NOT NULL,
+    used_pct REAL NOT NULL,
+    resets_at INTEGER,
+    PRIMARY KEY (provider, label, at)
+  )`,
+  `CREATE TABLE IF NOT EXISTS quota_state (
+    provider TEXT PRIMARY KEY,
+    status TEXT NOT NULL,
+    observed_at INTEGER NOT NULL,
+    error TEXT
+  )`,
+  // Token counters: -1 means "no baseline yet"; the first read sets it and records nothing.
+  // Earlier versions charged a thread's whole lifetime usage on first sight, so drop that ledger.
+  `DELETE FROM usage_ledger`,
+  `UPDATE thread_tokens SET tokens_seen = -1`,
+  `UPDATE policies SET quota_provider = provider WHERE id IN ('claude-code', 'codex') AND provider IN ('claude-code', 'codex')`,
+  // Per account-usage window: the last accepted reading, an unconfirmed drop, and the pace latches.
+  `CREATE TABLE IF NOT EXISTS quota_window_state (
+    provider TEXT NOT NULL,
+    label TEXT NOT NULL,
+    accepted_pct REAL,
+    accepted_resets_at INTEGER,
+    pending_pct REAL,
+    pending_count INTEGER NOT NULL DEFAULT 0,
+    projected_pct REAL,
+    rate_per_min REAL,
+    latch_p3 INTEGER NOT NULL DEFAULT 0,
+    latch_p3_count INTEGER NOT NULL DEFAULT 0,
+    latch_p2 INTEGER NOT NULL DEFAULT 0,
+    latch_p2_count INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (provider, label)
+  )`,
+  // Budget level per policy with hysteresis: up at once, down only after several readings below.
+  `ALTER TABLE quota_window_state ADD COLUMN model TEXT`,
+  `CREATE TABLE IF NOT EXISTS budget_levels (
+    policy_id TEXT PRIMARY KEY,
+    level INTEGER NOT NULL DEFAULT 0,
+    below INTEGER NOT NULL DEFAULT 0
+  )`,
+  // Daily burn of each account's longest window, and its share per thread (split equally among the
+  // threads running on that account when the usage rose), for the daily caps.
+  `CREATE TABLE IF NOT EXISTS quota_day_burn (
+    provider TEXT NOT NULL,
+    day TEXT NOT NULL,
+    pct REAL NOT NULL DEFAULT 0,
+    PRIMARY KEY (provider, day)
+  )`,
+  `CREATE TABLE IF NOT EXISTS thread_day_burn (
+    thread_id TEXT NOT NULL,
+    provider TEXT NOT NULL,
+    day TEXT NOT NULL,
+    pct REAL NOT NULL DEFAULT 0,
+    PRIMARY KEY (thread_id, provider, day)
+  )`,
+  // Lanes: a thread moved off its home model to an alternative, and when it may go back.
+  `CREATE TABLE IF NOT EXISTS thread_lanes (
+    thread_id TEXT PRIMARY KEY,
+    home_provider TEXT NOT NULL,
+    home_model TEXT,
+    current_provider TEXT NOT NULL,
+    current_model TEXT,
+    since INTEGER NOT NULL,
+    return_ok_ticks INTEGER NOT NULL DEFAULT 0,
+    last_tick_at INTEGER NOT NULL DEFAULT 0,
+    switching INTEGER NOT NULL DEFAULT 0
+  )`,
+  `ALTER TABLE policies ADD COLUMN fallbacks TEXT NOT NULL DEFAULT ''`,
+  `UPDATE policies SET fallbacks = 'codex' WHERE id = 'claude-code' AND fallbacks = ''`,
+  `UPDATE policies SET fallbacks = 'claude-code' WHERE id = 'codex' AND fallbacks = ''`,
+  // Providers the governor has added a policy for by itself (or found one already covered), so a
+  // policy the operator deletes is not added again.
+  `CREATE TABLE IF NOT EXISTS auto_policy_seen (
+    provider TEXT PRIMARY KEY,
+    policy_id TEXT,
+    created_at INTEGER NOT NULL
+  )`,
+  // Forecast inputs: how much of a window one running thread uses per minute (learned from
+  // readings), and how long a turn on a policy lasts (learned from leases).
+  `CREATE TABLE IF NOT EXISTS window_rates (
+    provider TEXT NOT NULL,
+    label TEXT NOT NULL,
+    per_thread_per_min REAL NOT NULL,
+    PRIMARY KEY (provider, label)
+  )`,
+  `ALTER TABLE model_state ADD COLUMN avg_turn_ms REAL`,
+  // A thread whose provider or model was picked (at spawn, in a message, or by switching it by
+  // hand) is never moved to another lane, for its whole life.
+  `ALTER TABLE thread_class ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0`,
+  // The machine a thread runs on, for the account its usage is read from.
+  `ALTER TABLE thread_class ADD COLUMN host_id TEXT`,
+  // Which account each provider is signed in to on each host ('' = the server's own reading).
+  `CREATE TABLE IF NOT EXISTS host_accounts (
+    provider TEXT NOT NULL,
+    host TEXT NOT NULL,
+    account TEXT NOT NULL,
+    email TEXT,
+    at INTEGER NOT NULL,
+    PRIMARY KEY (provider, host)
+  )`,
+];
+
+/** Default policies, from the spec's Section 4, mapped to Cloudroom provider ids. Seeded once. */
+export const SEED_POLICIES = [
+  {
+    id: 'local-qwen',
+    display_name: 'Local Qwen',
+    provider: '*',
+    model_pattern: '*qwen*',
+    max_concurrent: 4,
+    reserved_slots: 1,
+    window_seconds: 3600,
+    window_token_budget: 2_000_000,
+    reserved_budget_pct: 0.25,
+    min_launch_interval_ms: 2000,
+    quota_provider: null,
+    fallbacks: '',
+  },
+  {
+    id: 'claude-code',
+    display_name: 'Claude Code',
+    provider: 'claude-code',
+    model_pattern: '*',
+    max_concurrent: 6,
+    reserved_slots: 1,
+    window_seconds: 18000,
+    window_token_budget: 1_500_000,
+    reserved_budget_pct: 0.2,
+    min_launch_interval_ms: 5000,
+    quota_provider: 'claude-code',
+    fallbacks: 'codex',
+  },
+  {
+    id: 'codex',
+    display_name: 'OpenAI Codex',
+    provider: 'codex',
+    model_pattern: '*',
+    max_concurrent: 8,
+    reserved_slots: 2,
+    window_seconds: 18000,
+    window_token_budget: 2_500_000,
+    reserved_budget_pct: 0.2,
+    min_launch_interval_ms: 4000,
+    quota_provider: 'codex',
+    fallbacks: 'claude-code',
+  },
+  {
+    id: 'hermes',
+    display_name: 'Hermes free/cheap pool',
+    provider: 'acp-hermes-agent',
+    model_pattern: '*',
+    max_concurrent: 12,
+    reserved_slots: 2,
+    window_seconds: 3600,
+    window_token_budget: 5_000_000,
+    reserved_budget_pct: 0.15,
+    min_launch_interval_ms: 1500,
+    quota_provider: null,
+    fallbacks: '',
+  },
+] as const;
+
+/** Apply migrations the way the plugin host's `bb.storage.migrate` does (used outside the host). */
+export function runMigrations(db: DB): void {
+  db.exec('CREATE TABLE IF NOT EXISTS _governor_migrations (id INTEGER PRIMARY KEY)');
+  const done = new Set((db.prepare('SELECT id FROM _governor_migrations').all() as { id: number }[]).map((r) => r.id));
+  db.transaction(() => {
+    MIGRATIONS.forEach((sql, i) => {
+      if (done.has(i)) return;
+      db.exec(sql);
+      db.prepare('INSERT INTO _governor_migrations (id) VALUES (?)').run(i);
+    });
+  })();
+}
+
+export function seedPolicies(db: DB, now: number): void {
+  const seeded = db.prepare(`SELECT value FROM governor_settings WHERE key = 'seeded'`).get();
+  if (seeded) return;
+  const insert = db.prepare(`
+    INSERT OR IGNORE INTO policies
+      (id, display_name, provider, model_pattern, max_concurrent, reserved_slots, window_seconds,
+       window_token_budget, reserved_budget_pct, min_launch_interval_ms, quota_provider, fallbacks, updated_at)
+    VALUES (@id, @display_name, @provider, @model_pattern, @max_concurrent, @reserved_slots, @window_seconds,
+            @window_token_budget, @reserved_budget_pct, @min_launch_interval_ms, @quota_provider, @fallbacks, @now)
+  `);
+  db.transaction(() => {
+    for (const p of SEED_POLICIES) insert.run({ ...p, now });
+    // Seed once, so a policy the user deletes stays deleted.
+    db.prepare(`INSERT OR REPLACE INTO governor_settings (key, value) VALUES ('seeded', 'true')`).run();
+  })();
+}

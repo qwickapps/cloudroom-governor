@@ -1,0 +1,265 @@
+# How it works
+
+```
+            message to a thread
+                    │
+     Cloudroom ── message.dispatch checkpoint ──► server.ts hook ──► GovernorCore.decide
+                    │                                                    │
+        proceed ◄───┴─── wait { reason, sendAt } ◄──────────────────────┘
+                    │
+     thread.idle / failed / archived / deleted, turn.failed, message.cancelled
+                    │
+                    ▼
+            GovernorCore: release slot, resume a preempted thread, rate-limit hold
+                    │
+                    └──► bb.experimental_hooks.recheck('message.dispatch')  (held messages are asked again)
+
+     background service "control-loop" (every tick_interval_ms): GovernorCore.tick
+       - lists ready providers (bb.sdk.system.providerStates) and adds a policy for each one
+         nothing covers (auto_policies), every quota_poll_ms
+       - reads every account's usage windows (bb.sdk.system.usageLimits(), and once per machine a
+         thread runs on) every
+         quota_poll_ms; learns each window's use per running thread; splits the rise of each
+         account's weekly window among the threads that used it (daily caps)
+       - counts, for each thread moved to another lane, checks in a row its home lane is eligible
+       - frees slots of threads that ended without an event (after missing_grace_ms)
+       - reads token usage (thread/tokenUsage/updated events) into the rolling ledger
+       - frees a preempted thread's slot only once it has stopped; asks again after preempt_timeout_ms
+       - retries resume messages that failed to send
+       - at a policy's hard stop, stops its running P2/P3 threads (they resume later)
+       - drops held entries Cloudroom stopped asking about; rechecks while anything waits
+
+     Pages (app.tsx): navPanel "governor" (Dashboard | Settings) + a settings section
+       └── useRpc → rpc contract in server.ts → snapshot / policies / settings / setPriority
+       └── useRealtime("changed") → refresh
+```
+
+## Code
+
+| File | What |
+|---|---|
+| `server.ts` | Plugin entry: storage, migrations and seeds, the checkpoint hook, lifecycle events, control loop, rpc contract, `room-cli usage-governor` commands. `sdkPort` adapts `bb.sdk` to the core. |
+| `app.tsx` | Page registration. |
+| `src/core/admission.ts` | The admission rule (pure): holds and their kinds. |
+| `src/core/pace.ts` | The stepped pace line and the start-rate factor (from route_lead). |
+| `src/core/classify.ts` | Picks a thread's tier. |
+| `src/core/governor.ts` | `GovernorCore`: decide, preempt, release, resume, rate-limit holds, tick. Talks to Cloudroom only through `CloudroomPort`. |
+| `src/core/policies.ts`, `settings.ts` | Validation and storage. |
+| `src/core/quota.ts` | Account usage windows: reading checks, storage, staleness, projection, pace line per window, daily burn. |
+| `src/core/stats.ts` | The dashboard snapshot, including providers no policy covers. |
+| `src/core/schema.ts` | Append-only migrations and seed policies. |
+| `src/ui/*` | Dashboard and settings pages. |
+
+## Decisions in `decide`
+
+1. A message joining a running turn proceeds.
+2. Match policies: every enabled policy whose provider and model match. The thread counts against
+   all of them; the most specific is the one it is shown under. No policy: proceed.
+3. Tier: from `thread_class` if seen before, else `classify`. A composer message counts as at least P1.
+4. The thread already holds a running slot: proceed.
+5. Agent work (not a message a person sent): if the thread used its daily share of an account
+   (`thread_day_cap_pct`), note it. If the provider and model weren't picked for this message,
+   ask the lane router (below) whether to move the thread; if it moves, wait a second and its
+   retry arrives on the new lane. A capped thread that can't move waits until the day ends.
+6. Run the admission rule for each matched policy. If every one lets this tier start, and no
+   better held thread (lower tier number, or same tier held longer) that counts against the same
+   policy (as its main or any other matching policy) could start right now under every policy it
+   counts against, take a
+   slot in each, record the thread's token counter as its baseline, and proceed.
+7. A P0 short only of slots (no rate-limit hold): in each full policy, if a stop is already in
+   flight for it, wait; otherwise stop the newest running P2/P3 thread there and wait. The stopped
+   thread keeps its slot (status `preempting`) until it has actually stopped, so the count never
+   goes over `max_concurrent`; if it hasn't stopped after `preempt_timeout_ms` it is asked again.
+8. Otherwise wait, with the first blocking policy's reason and, when every block is a timer
+   (pacing, rate-limit hold, the pace line's next step, the end of the day, the reset of a used-up
+   window), a `sendAt`: Cloudroom asks again then, so held work starts again by itself.
+
+## The admission rule
+
+In order: a provider rate-limit hold stops everything; a window at `p0_stop_pct` (99%) stops
+everything until it resets; at the hard stop (98% of any window) only P0 starts; then P0 needs a
+free slot. For other tiers: the operator hold (`hold_new_work`), shared slots, the fixed
+thresholds (on token budgets and windows with no pace line), the account's daily cap (P2/P3),
+the pace line (P2/P3 need `min_slack_pct` of slack; P1 may use the line and the reserve), the
+projection hold, and the launch interval times the start-rate factor. Each hold has a kind, so
+the lane router can tell a lane with no budget (rate limit, used up, hard stop, budget, pace,
+daily cap) from a queue (slots, launch interval), which is never a reason to move.
+
+## Pace line and forecast
+
+From the fleet's `route_lead.py`. Each account window with a known length (from its label: 5h,
+7d, weekly…) has a stepped line: steps are days for windows of two days or more, hours
+otherwise; step N allows N/steps x (100 - `pace_reserve_pct`). Slack is the allowance less what
+is used, less a forecast of what work already running will still use: the window's learned use
+per running thread per minute x the policy's learned turn length x (running threads / 2 + 1 for
+the start being decided). The learned rate comes from the rise between two readings over the
+threads that ran meanwhile; the turn length from the leases the governor has released
+(`turn_estimate_ms` until it has seen some). The tightest window decides. When P2/P3 have less
+than `min_slack_pct`, they wait until the step whose allowance is above the current use opens
+(`sendAt`). The start interval is stretched linearly from 1x at 3x the min slack to 4x at the
+min slack. With the pace line on, the fixed thresholds (55/70/80%) no longer apply to windows
+that have a line: on day 6 of a week the line allows 77%, and a fixed 70% would starve it.
+
+## Daily caps
+
+Each reading's rise in an account's weekly window (its longest window of two days or more;
+accounts without one have no daily cap) counts toward today (a day step of the
+weekly window, so a day ends when the line steps up). Past `account_day_cap_pct` (14 points),
+P2/P3 wait for tomorrow. The rise is also split among the threads that used the account since
+the last reading, in proportion to the tokens each was charged (equally when none were); an
+agent thread past `thread_day_cap_pct` (6 points) moves to another lane or waits for tomorrow.
+
+## Lanes
+
+A policy's `fallbacks` lists other lanes (`provider` or `provider:model`). A lane is eligible
+when every policy that would govern it admits the thread's tier on budget alone (slots and the
+launch interval ignored), the provider is ready, and the thread is under its daily share of
+that account. P0 is judged as P1, so it only moves to a lane with budget beyond its reserve.
+The router moves a thread when its lane holds it for lack of budget, when it is past its daily
+share, or when it is P0 on a lane down to its reserve. It picks the eligible lane with the most
+slack per day to the reset of its tightest window, then lanes with no account limit, in the
+order listed. A thread away from home goes back once home has been eligible for `return_ticks`
+checks at least `return_tick_gap_ms` apart and it has been away `min_dwell_ms`. Moves use
+`threads.update` with `idleSessionOnly`, at a turn boundary, so a running turn is never cut.
+Never moved: a thread whose provider or model was picked, for its whole life (a message with
+`executionSources` explicit, including the first one at spawn, pins the thread), a thread
+switched by hand (one the governor moved that arrives on a lane it didn't pick, including
+another model of the same provider: that choice replaces the stored lane state and pins it), or
+a message a person sent (`initiator` user, or the composer). A hold from a budget that fell back
+to tokens because account usage can't be read is not a reason to move.
+
+## The Director
+
+The Director is P0 and governed like any thread: it counts against its policies, takes a slot,
+and is charged for its tokens. It moves to another lane rather than spend its lane's reserve,
+uses the reserve only when no lane can take it, and waits, like everything else, when a window
+is used up (`p0_stop_pct`) or the provider is rate limited.
+
+## Policies added by themselves
+
+Every `quota_poll_ms`, providers the host reports ready, and providers a thread ran on, that no
+policy covers for every model get `auto-<provider>`: `auto_max_concurrent` slots, one kept for
+P0, a 20M-token 5-hour budget until the provider reports account usage. Each provider gets one
+once: a policy you delete is not added again. Turn `auto_policies` off to stop this.
+
+Decisions run one at a time: checking every matching policy and taking its slots is one step,
+even when a decision waits on Cloudroom in between (a lane switch, a stop for preemption), so
+starts arriving together can never both pass a cap.
+
+A held message is not lost: Cloudroom keeps it queued and asks again on `recheck` or at `sendAt`.
+
+## Budget
+
+- **Account usage**: every account's usage windows from `bb.sdk.system.usageLimits()`, read
+  every `quota_poll_ms`. A policy uses `quota_provider` when set, else its provider's account
+  when the policy names one exact provider and that provider reports usage. The highest window
+  sets the hard stop, so the stricter of 5h and weekly wins. Usage from outside governed threads
+  counts, because it is the account's own figure. A window whose percent is not a finite number
+  in 0..100, or whose reset is not in the next 8 days, is dropped; a reading with no usable
+  window counts as unavailable.
+- **Model-only windows**: a window that limits one model (Claude's "7d fable", for example)
+  counts only for a policy whose model pattern is aimed at that model, so a full Fable window
+  holds a `*fable*` policy and not every Claude Code thread. It still shows on the dashboard.
+- **In-flight reservation**: each thread a policy started since the last account reading adds
+  `inflight_reserve` (2 points) to its utilization, because the reading can't show that work
+  yet. This keeps a burst of starts between two readings from overshooting a threshold.
+- **Readings**: a reading that falls by more than `drop_confirm_points` within the same window is
+  held back until three readings in a row agree (within a point); a new window (later reset time)
+  is accepted at once. Only accepted readings feed the budget and the pace.
+- **Pace** (from the fleet's `paid_usage.py` gate): per window, an EWMA (`pace_alpha`) of the
+  per-minute rate over consecutive samples within the lookback (`pace_lookback_ms`, or 12x that
+  for windows resetting more than a day out), after thinning samples closer than lookback/6 so a
+  one-point step can't read as a huge rate. Projected use at the reset = used + rate x time left.
+  A latch holds P3 at a projection of `pace_p3_at_pct` (100%), and P2 too at `pace_p2_at_pct`
+  (125%), once the window is at least `pace_floor` used. A hold lifts only after
+  `pace_release_reads` (3) readings in a row below 90% of its threshold, and at once when a new
+  window starts (a later reset time). Pace is advisory pressure:
+  it only ever holds P3 and P2 and never loosens a limit.
+- **Hysteresis**: each account-usage policy keeps a budget level (P3 held, P2 held, P0 only, hard
+  stop). It rises at once and falls only after `level_resume_reads` (2) readings in a row more than
+  `level_resume_gap` (5 points) below the level's threshold, so usage hovering at a threshold
+  doesn't flap.
+- **Stale or unreadable**: a failed read keeps the last good reading until it is `quota_stale_ms`
+  old. After that, or before any good reading, the budget is degraded: new work follows the
+  policy's token budget (its thresholds and hard stop hold new starts), nothing running is
+  stopped, nothing moves lanes for it, and the dashboard, `status`, the held card and an event
+  say so. A real reading at the hard stop still stops P2/P3. When readings return, the account
+  budget takes over again by itself.
+- **Machines and accounts**: usage is read for the server's own machine and for each machine a
+  thread runs on (`usageLimits({ hostId })`, the thread's host from the checkpoint). An account
+  is a provider and the account it is signed in to, by its email: the same email on two machines
+  is one account; different emails, or machines whose email isn't reported, are kept apart. A
+  thread is held by its own machine's account; a machine not read yet follows the token budget
+  until the next read (it is read on the next tick).
+- **The same account through another provider**: the governor can't see which account an
+  agent runtime such as Hermes uses for a Claude model. Say so with a policy for that runtime and
+  model naming the account, e.g. `acp-hermes-agent` / `*claude*` with `quota_provider`
+  `claude-code`; its threads are then held and released by the same reading as Claude Code's.
+  Without one, Hermes runs on its own budget and is never held or charged by another account.
+- **Token budget**: growth of the thread's cumulative counter since its baseline, charged to
+  every policy it counts against. Cached input counts at `cache_read_weight`. A counter that
+  restarts lower counts from zero again.
+- **Thresholds**: P3 at `p3_pause_pct`, P2 at `p2_pause_pct`, all non-P0 at
+  `1 - reserved_budget_pct`, on token budgets and on windows with no pace line (all windows when
+  `pace_line_enabled` is off). At `hard_stop_pct` of any window only P0 starts and running P2/P3
+  threads are stopped (with `stop_at_hard_stop`).
+
+## Scope: a start gate
+
+The governor decides when a turn may start, and on which lane. It does not cut short a running
+turn, apart from stopping P2/P3 threads at a hard stop or for a P0. The checkpoint itself can
+only let a message proceed, wait or be rejected; the governor moves a thread to another lane
+with `threads.update` while the thread is idle and its message waits, and the message's retry
+then runs there.
+
+## Who can change what
+
+Policies, settings, P0 and other threads' tiers can be changed from the Usage governor page, or
+with `room-cli usage-governor` from a terminal. From inside a thread these commands are refused,
+and a thread may only lower its own tier. Cloudroom tells the plugin which thread a command runs
+in; on a single-user install the app, a terminal and an agent share the same sign-in, so an agent
+that runs room-cli without its thread id would not be caught. It is a guard against agents doing
+it by accident or on a prompt, not a security boundary.
+
+## Data (plugin SQLite via `bb.storage`)
+
+`policies`, `model_state` (last launch, provider hold), `thread_class` (tier per thread; a
+hand-set tier is never pruned), `leases` (slots held) and `lease_policies` (every policy a lease
+counts against), `waiters` (held messages), `resume_pending`, `thread_tokens` (counter baseline
+per thread), `usage_ledger` (token deltas per policy), `quota_samples` and `quota_state` (account
+usage readings), `quota_window_state` (per window: accepted reading, projection, latches),
+`budget_levels`, `window_rates` (learned use per running thread), `quota_day_burn` and
+`thread_day_burn` (daily caps), `thread_lanes` (threads moved off their home lane),
+`auto_policy_seen`, `governor_events`, `governor_settings`. Events and the ledger are pruned after
+`retention_days`.
+
+## What's assumed about Cloudroom
+
+Checked against the open-source Cloudroom repository and its plugin SDK 0.6.59 (types and the
+fake host in `@cloudroom-dev/plugin-sdk/testing`), not against a running install:
+
+- The `message.dispatch` hook is called for every message that would start a turn, with
+  `attempt: 'start-turn'`, and for messages joining a running turn with `'join-turn'`.
+- A `wait` decision keeps the message queued, shows `reason` on its card, and Cloudroom asks
+  again on `recheck('message.dispatch')` or at `sendAt`.
+- `thread.idle` fires when a turn ends, including after `threads.stop`.
+- A thread's plugin metadata set at `threads.spawn` is readable when its first message is
+  dispatched. If it isn't, the thread falls back to the default tier rules.
+- `thread/tokenUsage/updated` events carry cumulative `tokenUsage.total.totalTokens`, and the
+  cached part of it as `cachedInputTokens` and/or `cacheReadInputTokens` (the larger is used, so
+  the same tokens are never subtracted twice).
+- `bb.sdk.system.usageLimits()` returns every provider's account windows with `usedPercent`
+  and `resetsAt` (and `model` for a model-only window) for the server's own machine, and
+  `usageLimits({ hostId })` the same for another machine, each with `accountEmail` when known.
+- The checkpoint's `host` is the machine the thread will run on.
+- `bb.sdk.system.providerStates()` lists the host's providers with `status: 'ready'`.
+- `bb.sdk.threads.update({ threadId, providerId, model, idleSessionOnly: true })` switches an idle
+  thread's provider and model, and a held message's retry is dispatched with the thread's new
+  provider (`requestedExecution` is resolved from the thread at drain).
+- `executionSources.providerId` / `.model` is `explicit` when the sender picked them, and
+  `initiator` is `user` for a message a person sent.
+- `turn.failed` carries `errorInfo.category === 'rate-limit'` and `rateLimits.windows[]` with
+  `status` and `resetsAtMs`.
+- Director threads have `originPluginId: 'director'` and Automations threads `'automations'`.
+
+The live check (`scripts/validate-live.mjs`) exercises all of these on a real install.

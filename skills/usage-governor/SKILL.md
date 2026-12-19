@@ -1,0 +1,51 @@
+---
+name: usage-governor
+description: How the usage governor holds, paces and moves threads, and the `room-cli usage-governor` commands to check capacity, change a thread's tier, or start a thread at a chosen tier. Use when a message is held by the usage governor, when your thread was moved to another model, before starting many subagents, or when asked about model capacity, account usage or token budgets.
+---
+
+# Usage governor
+
+Every message that starts a turn passes through the usage governor. It decides per model
+whether the thread may start now. You do not need to ask it for permission; just start threads
+as usual. A held message shows "Usage governor: <reason>" on its queued card and starts on its
+own when a slot frees or the account's pace line opens.
+
+Each provider account is paced through its week (and each 5-hour window through its hours): day
+N may use about N/7 of the week. When an account is at its line, your thread may be moved to
+another model that has room (for example Claude Code to Codex) before its next turn, and moved
+back later. Carry on as before; the thread's history comes with it. A model you or the user
+picked for a message is never changed.
+
+## Tiers
+
+- **P0**: Director and emergency work. Can use the slots kept for P0 and can stop a P2 or P3
+  thread to get a slot.
+- **P1**: threads a person started or typed into. Never stopped by the governor.
+- **P2**: subagents (threads with a parent).
+- **P3**: loops and automations. Paused first when a budget fills.
+
+A thread's tier is set the first time the governor sees it. A message typed in the composer
+counts as at least P1.
+
+## Commands
+
+```bash
+room-cli usage-governor status            # slots, held threads, budget per model
+room-cli usage-governor status --json
+room-cli usage-governor priority self 3   # mark this thread as background loop work
+room-cli usage-governor spawn --provider opencode --model <model> --priority 2 \
+  --parent-self --title "Worker 1" --prompt "…"
+```
+
+`priority` takes effect from the thread's next start. From inside a thread you can only lower
+your own tier (a higher number). P0, other threads' tiers, policies and settings are for the user,
+from the Usage governor page or a terminal; those commands are refused from a thread.
+
+## Good practice
+
+- Check `status` before fanning out many subagents on one model. If the shared slots are full,
+  start fewer and reuse threads.
+- Mark long-running or repetitive work as P3 so it yields to everything else.
+- If your thread was stopped and asked to carry on, continue from where you were; nothing was
+  lost.
+- Do not change policies or settings unless the user asked you to.

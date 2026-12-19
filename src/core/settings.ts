@@ -1,0 +1,264 @@
+import type { DB } from './schema.js';
+
+/** Global knobs, editable from the settings page and `room-cli usage-governor settings set`. */
+export interface GovernorSettings {
+  /** How often the background loop reconciles leases, reads token usage and re-asks held threads. */
+  tick_interval_ms: number;
+  /** How long a leased thread may be missing before its slot is freed. */
+  missing_grace_ms: number;
+  /** Let a waiting P0 stop a lower-tier thread on a full model. */
+  preemption_enabled: boolean;
+  /** Lowest tier P0 may stop: 2 = P2 and P3, 3 = P3 only. */
+  preemptible_min_priority: number;
+  /**
+   * How long to wait for a preempted thread to stop before asking it to stop again. Its slot stays
+   * counted until it has actually stopped, so a stop that fails never lets an extra thread run.
+   */
+  preempt_timeout_ms: number;
+  /** Send a preempted thread a message to carry on; it then waits for a slot like any P2/P3 work. */
+  resume_after_preemption: boolean;
+  /** The message sent to a preempted thread. */
+  resume_message: string;
+  /** Threads started by these plugins are P0 (role director). */
+  p0_origin_plugins: string[];
+  /** Threads started by these plugins are P3 (role loop). */
+  p3_origin_plugins: string[];
+  /** Tier for a thread with a parent thread (a subagent). */
+  subagent_priority: number;
+  /** Tier for everything else, such as a thread a person starts. */
+  default_priority: number;
+  /** A message a person sends from the app is at least this tier, whatever the thread's tier. */
+  composer_priority: number;
+  /** Honour priority 0 set in a thread's metadata (any agent can write metadata). */
+  trust_metadata_p0: boolean;
+  /** Hold a model this long after a rate-limit failure when the provider gives no reset time. */
+  rate_limit_hold_ms: number;
+  /** Ignore a held thread that core hasn't asked about for this long (it was sent, cancelled or moved). */
+  waiter_stale_ms: number;
+  /** Days of history (ledger beyond the longest window, events) to keep. */
+  retention_days: number;
+  /** How often to read account usage windows for policies with a quota provider. */
+  quota_poll_ms: number;
+  /** Account usage older than this counts as unavailable; the policy then falls back to its token budget. */
+  quota_stale_ms: number;
+  /** How far back to look when working out the usage pace for the forecast. */
+  pace_lookback_ms: number;
+  /** Weight of cached (cache-read) input tokens in the token budget: 0 excludes them, 1 counts them fully. */
+  cache_read_weight: number;
+  /** At a policy's hard stop, stop its running P2/P3 threads (they are asked to carry on later). */
+  stop_at_hard_stop: boolean;
+  /** EWMA weight of the newest step in the usage-rate estimate (0..1). */
+  pace_alpha: number;
+  /** Projected use at reset (in %) at which P3 is held. */
+  pace_p3_at_pct: number;
+  /** Projected use at reset (in %) at which P2 is held too. */
+  pace_p2_at_pct: number;
+  /** A pace hold lifts after this many readings in a row below 90% of its threshold. */
+  pace_release_reads: number;
+  /** Ignore the pace until the window is at least this used (0..1), so early noise can't hold work. */
+  pace_floor: number;
+  /** A budget level drops only after this many readings in a row below its threshold minus level_resume_gap. */
+  level_resume_reads: number;
+  /** How far (0..1) usage must fall below a level's threshold to count towards dropping it. */
+  level_resume_gap: number;
+  /** A reading that drops by more than this many points within the same window needs 3 matching readings to be believed. */
+  drop_confirm_points: number;
+  /**
+   * Account usage (0..1) reserved for each thread started since the last reading, which the
+   * reading can't show yet. Stops a burst of starts between two readings overshooting a threshold.
+   */
+  inflight_reserve: number;
+  /** A turn's length until the governor has seen some on a policy (for the forecast of running work). */
+  turn_estimate_ms: number;
+  /** Hold P2/P3 to each account window's stepped pace line, and slow starts as slack shrinks. */
+  pace_line_enabled: boolean;
+  /** Points of each window kept back from the pace line until the window's end (route_lead RESERVE). */
+  pace_reserve_pct: number;
+  /** P2/P3 work needs at least this many points of slack below the pace line (route_lead MIN_SLACK). */
+  min_slack_pct: number;
+  /** Most of an account's longest window P2/P3 work may use per day, in points (route_lead HARNESS_DAY_CAP). */
+  account_day_cap_pct: number;
+  /** Most of an account's longest window one P2/P3 thread may use per day, in points (route_lead LEAD_DAY_CAP). */
+  thread_day_cap_pct: number;
+  /** Move held work to a policy's fallback lanes when one can take it now. */
+  reroute_enabled: boolean;
+  /** A rerouted thread goes home after this many checks in a row with its home lane eligible... */
+  return_ticks: number;
+  /** ...counted at most once per this many ms... */
+  return_tick_gap_ms: number;
+  /** ...and not before it has spent this long on the alternative. */
+  min_dwell_ms: number;
+  /** Operator switch: hold every new non-P0 start (the fleet's dispatch hold). */
+  hold_new_work: boolean;
+  /** Add a policy by itself for each ready provider that no policy covers. */
+  auto_policies: boolean;
+  /** Slots of an automatically added policy. */
+  auto_max_concurrent: number;
+  /**
+   * Account usage (0..1) at which even P0 (the Director) is held: the provider would refuse it
+   * anyway. Between a policy's hard stop and this, P0 draws on the reserve, but only when no
+   * fallback lane can take it.
+   */
+  p0_stop_pct: number;
+}
+
+export const DEFAULT_SETTINGS: GovernorSettings = {
+  tick_interval_ms: 5000,
+  missing_grace_ms: 30_000,
+  preemption_enabled: true,
+  preemptible_min_priority: 2,
+  preempt_timeout_ms: 30_000,
+  resume_after_preemption: true,
+  resume_message:
+    'You were paused so higher-priority work could run. Carry on with your task from where you stopped; check your last steps before redoing anything.',
+  p0_origin_plugins: ['director'],
+  p3_origin_plugins: ['automations'],
+  subagent_priority: 2,
+  default_priority: 1,
+  composer_priority: 1,
+  trust_metadata_p0: false,
+  rate_limit_hold_ms: 1_800_000,
+  waiter_stale_ms: 10 * 60_000,
+  retention_days: 14,
+  quota_poll_ms: 60_000,
+  quota_stale_ms: 15 * 60_000,
+  pace_lookback_ms: 30 * 60_000,
+  cache_read_weight: 0.1,
+  stop_at_hard_stop: true,
+  pace_alpha: 0.5,
+  pace_p3_at_pct: 100,
+  pace_p2_at_pct: 125,
+  pace_release_reads: 3,
+  pace_floor: 0.1,
+  level_resume_reads: 2,
+  level_resume_gap: 0.05,
+  drop_confirm_points: 5,
+  inflight_reserve: 0.02,
+  turn_estimate_ms: 600_000,
+  pace_line_enabled: true,
+  pace_reserve_pct: 10,
+  min_slack_pct: 3,
+  account_day_cap_pct: 14,
+  thread_day_cap_pct: 6,
+  reroute_enabled: true,
+  return_ticks: 2,
+  return_tick_gap_ms: 240_000,
+  min_dwell_ms: 1_800_000,
+  hold_new_work: false,
+  auto_policies: true,
+  auto_max_concurrent: 4,
+  p0_stop_pct: 0.99,
+};
+
+type Validator = (v: unknown) => string | null;
+
+const isInt = (min: number, max = Number.MAX_SAFE_INTEGER): Validator => (v) =>
+  typeof v === 'number' && Number.isInteger(v) && v >= min && v <= max ? null : `must be a whole number from ${min} to ${max}`;
+const isFrac: Validator = (v) => (typeof v === 'number' && v >= 0 && v <= 1 ? null : 'must be a number from 0 to 1');
+const isBool: Validator = (v) => (typeof v === 'boolean' ? null : 'must be true or false');
+const isText = (max: number): Validator => (v) => (typeof v === 'string' && v.trim() !== '' && v.length <= max ? null : `must be text of 1 to ${max} characters`);
+const isIdList: Validator = (v) =>
+  Array.isArray(v) && v.every((x) => typeof x === 'string' && /^[a-z0-9][a-z0-9-]*$/.test(x)) ? null : 'must be a list of plugin ids';
+
+const VALIDATORS: Record<keyof GovernorSettings, Validator> = {
+  tick_interval_ms: isInt(1000, 600_000),
+  missing_grace_ms: isInt(0),
+  preemption_enabled: isBool,
+  preemptible_min_priority: isInt(1, 3),
+  preempt_timeout_ms: isInt(1000),
+  resume_after_preemption: isBool,
+  resume_message: isText(2000),
+  p0_origin_plugins: isIdList,
+  p3_origin_plugins: isIdList,
+  subagent_priority: isInt(1, 3),
+  default_priority: isInt(1, 3),
+  composer_priority: isInt(0, 3),
+  trust_metadata_p0: isBool,
+  rate_limit_hold_ms: isInt(0),
+  waiter_stale_ms: isInt(10_000),
+  retention_days: isInt(1, 3650),
+  quota_poll_ms: isInt(10_000, 3_600_000),
+  quota_stale_ms: isInt(60_000),
+  pace_lookback_ms: isInt(5 * 60_000, 24 * 3_600_000),
+  cache_read_weight: isFrac,
+  stop_at_hard_stop: isBool,
+  pace_alpha: isFrac,
+  pace_p3_at_pct: isInt(50, 1000),
+  pace_p2_at_pct: isInt(50, 1000),
+  pace_release_reads: isInt(1, 20),
+  pace_floor: isFrac,
+  level_resume_reads: isInt(1, 20),
+  level_resume_gap: isFrac,
+  drop_confirm_points: isInt(1, 100),
+  inflight_reserve: isFrac,
+  turn_estimate_ms: isInt(10_000),
+  pace_line_enabled: isBool,
+  pace_reserve_pct: isInt(0, 50),
+  min_slack_pct: isInt(0, 50),
+  account_day_cap_pct: isInt(1, 100),
+  thread_day_cap_pct: isInt(1, 100),
+  reroute_enabled: isBool,
+  return_ticks: isInt(1, 20),
+  return_tick_gap_ms: isInt(0),
+  min_dwell_ms: isInt(0),
+  hold_new_work: isBool,
+  auto_policies: isBool,
+  auto_max_concurrent: isInt(1, 100),
+  p0_stop_pct: isFrac,
+};
+
+export const SETTING_KEYS = Object.keys(VALIDATORS) as (keyof GovernorSettings)[];
+
+export class SettingsError extends Error {}
+
+export function getSettings(db: DB): GovernorSettings {
+  const rows = db.prepare('SELECT key, value FROM governor_settings').all() as { key: string; value: string }[];
+  const out: GovernorSettings = { ...DEFAULT_SETTINGS };
+  for (const { key, value } of rows) {
+    if (!(key in VALIDATORS)) continue;
+    try {
+      const parsed = JSON.parse(value) as unknown;
+      if (VALIDATORS[key as keyof GovernorSettings](parsed) === null) (out as unknown as Record<string, unknown>)[key] = parsed;
+    } catch {
+      // corrupt value: keep the default
+    }
+  }
+  return out;
+}
+
+/** Validate and store a partial update. Throws SettingsError listing every bad field. */
+export function updateSettings(db: DB, patch: Record<string, unknown>): GovernorSettings {
+  const errors: string[] = [];
+  for (const [k, v] of Object.entries(patch)) {
+    const validate = VALIDATORS[k as keyof GovernorSettings];
+    if (!validate) errors.push(`${k}: unknown setting`);
+    else {
+      const e = validate(v);
+      if (e) errors.push(`${k} ${e}`);
+    }
+  }
+  if (errors.length) throw new SettingsError(errors.join('; '));
+  const put = db.prepare('INSERT OR REPLACE INTO governor_settings (key, value) VALUES (?, ?)');
+  db.transaction(() => {
+    for (const [k, v] of Object.entries(patch)) put.run(k, JSON.stringify(v));
+  })();
+  return getSettings(db);
+}
+
+/** Parse a CLI string into the type the setting expects. */
+export function parseSettingValue(key: string, raw: string): unknown {
+  const def = (DEFAULT_SETTINGS as unknown as Record<string, unknown>)[key];
+  if (def === undefined) throw new SettingsError(`${key}: unknown setting`);
+  if (typeof def === 'number') return Number(raw);
+  if (typeof def === 'boolean') {
+    if (/^(true|1|yes|on)$/i.test(raw)) return true;
+    if (/^(false|0|no|off)$/i.test(raw)) return false;
+    return raw;
+  }
+  if (Array.isArray(def)) {
+    const t = raw.trim();
+    if (t.startsWith('[')) return JSON.parse(t) as unknown;
+    return t === '' ? [] : t.split(',').map((s) => s.trim());
+  }
+  return raw;
+}

@@ -1,0 +1,84 @@
+# Changelog
+
+## 0.3.0 (unreleased)
+
+Adaptive pacing from the fleet's lane router, inside the governor's queue.
+
+- Every provider account's usage windows are read in one call; a policy for one provider uses
+  its account by itself when it reports usage. Readings out of range, or resetting more than 8
+  days out, are refused.
+- Pace line per window (day N of a week allows N/7, hour N of a 5-hour window N/5, less a
+  10-point reserve). P2/P3 need 3 points of slack after a forecast of what running work will
+  still use; held work gets `sendAt` at the step that opens and starts again by itself. P1 may
+  use the line and the reserve. Starts slow down up to 4x as slack shrinks. The fixed 55/70/80%
+  thresholds now apply only to token budgets and windows of unknown length.
+- Daily caps: 14 points of an account's week per day for P2/P3, 6 per agent thread.
+- Lanes: a policy's `fallbacks` (seeded Claude Code ↔ Codex). Held agent work moves to the
+  eligible lane with the most slack per day, with `threads.update` at a turn boundary, and goes
+  home after 2 checks and 30 minutes. Picked models and messages a person sent are never moved.
+- The Director is governed: it moves rather than spend a lane's reserve, and waits when a window
+  is used up (`p0_stop_pct`).
+- Policies added by themselves for ready providers nothing covers (`auto-<provider>`).
+- Operator switches: `hold_new_work`, `pace_line_enabled`, `reroute_enabled`, `auto_policies`.
+- Rate-limit hold without a reset time: 30 minutes (was 1).
+- Dashboard and `status` show the pace line, today's use, moved threads and automatic policies.
+- Replay tests: a week of fleet work with no governor, 0.2's limits, and adaptive pacing.
+
+Fixes from the review of 719a111:
+
+- A picked provider or model (a spawn-time pick included) pins the thread for its whole life.
+- A thread switched by hand after a move keeps that choice; the old home is forgotten.
+- A held thread holds up only threads that count against the same policy, and only when it
+  could start itself; order among threads that can start is unchanged, also under secondary
+  policies.
+- A missing or stale usage reading never stops running work or moves it; new work follows the
+  token budget, and the state shows on cards, the dashboard and in events.
+- Usage is read per machine; accounts are told apart by their email. Daily caps count only the
+  weekly window.
+- Decisions run one at a time, so starts arriving together can't both pass a cap.
+
+## 0.2.1 (unreleased)
+
+Fixes from the review of PR #1.
+
+- Token budgets charge only usage after a thread is first admitted (a baseline is taken at
+  admission); earlier, lifetime usage was charged at once. The ledger written by 0.2.0 is cleared
+  on upgrade. Cached input counts at `cache_read_weight` (default 0.1). A counter that restarts
+  counts from zero again; after a model switch usage goes to the new policy.
+- Budgets come from the provider account's 5h and weekly usage (`quota_provider`, read with
+  `bb.sdk.system.usageLimits`), so usage outside governed threads counts. The stricter window
+  wins. A pace forecast holds P3, then P2, when a window would be used up before it resets.
+  Unreadable or stale account usage falls back to the token budget, shown on the dashboard.
+- A preempted thread keeps its slot until it has actually stopped; the stop is asked again,
+  never timed out into an extra running thread. A resume that fails to send is retried.
+- At the hard stop only P0 starts, and running P2/P3 threads are stopped and resume later.
+- A thread counts against every matching policy; providers no policy covers are listed.
+- Rate-limit holds use the blocked window's reset (the latest, if several).
+- Hand-set tiers no longer expire.
+- Pace forecast and recovery adopted from the fleet's usage gate: thinned EWMA projection to the
+  reset, a projection latch (hold at 100%, release after 3 readings under 90%), budget-level
+  hysteresis, and big drops within a window believed only after 3 matching readings. A new
+  window clears the pace hold.
+- Model-only usage windows (e.g. "7d fable") count only for policies aimed at that model.
+- Threads started since the last account reading reserve 2 points each (`inflight_reserve`).
+- P0, policy and setting changes are refused from inside a thread.
+
+## 0.2.0 (unreleased)
+
+Rebuilt as a native Cloudroom plugin (`room-plugin-usage-governor`), installed from the Plugins page.
+
+- Governs every thread start through Cloudroom's `message.dispatch` checkpoint: per-model
+  concurrency caps with slots kept for P0, launch pacing, rolling-window budget tiers, P0
+  preemption of P2/P3 with automatic resume, and provider rate-limit holds.
+- Tiers from where a thread came from (Director P0, Automations P3, subagents P2, others P1),
+  thread metadata, or set by hand.
+- Usage governor page inside Cloudroom: dashboard (slots, budgets, burn rate, running and held
+  threads, events) and settings (policies and global options).
+- `room-cli usage-governor status|policy|settings|priority|spawn|cleanup`.
+- Agent skill and plugin overview.
+- Core, plugin (SDK fake host) and page tests, including the spec 7.6 scenario; a live check
+  script for a real install.
+
+## 0.1.0
+
+Standalone daemon, CLI and local web UI driving `room-cli`. Replaced by 0.2.0.

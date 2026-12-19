@@ -1,0 +1,54 @@
+{
+  "name": "room-plugin-usage-governor",
+  "version": "0.3.0",
+  "private": true,
+  "type": "module",
+  "description": "Per-model concurrency caps, launch pacing, rolling token budgets and P0 preemption for Cloudroom threads.",
+  "license": "UNLICENSED",
+  "engines": {
+    "room": ">=0.0",
+    "roomPluginSdk": ">=0.6.0 <1"
+  },
+  "room": {
+    "name": "Usage governor",
+    "description": "Caps threads per model, paces launches, keeps a reserve for Director and emergency work, and shows usage on a dashboard.",
+    "branding": {
+      "icon": "ChartColumn"
+    },
+    "server": "./server.ts",
+    "app": "./app.tsx",
+    "skills": [
+      "skills"
+    ]
+  },
+  "keywords": [
+    "room-plugin"
+  ],
+  "scripts": {
+    "test": "vitest run",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "lint": "eslint ."
+  },
+  "dependencies": {
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@cloudroom-dev/plugin-sdk": "^0.6.59",
+    "@eslint/js": "^9.39.5",
+    "@testing-library/react": "^16.3.3",
+    "@types/better-sqlite3": "^7.6.13",
+    "@types/node": "^22.20.8",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "better-sqlite3": "^12.11.1",
+    "cron-parser": "^5.10.7",
+    "eslint": "^9.39.5",
+    "hono": "^4.13.27",
+    "jsdom": "^26.1.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "typescript": "^5.9.3",
+    "typescript-eslint": "^8.76.0",
+    "vitest": "^5.1.2"
+  }
+}

@@ -1,3 +1,100 @@
-# cloudroom-governor
+# Cloudroom usage governor
 
-Usage governor for Cloudroom agent threads: per-model concurrency caps, launch pacing, priority quota reservation and P0 preemption.
+A Cloudroom plugin that keeps each model's thread count, launch rate and usage under control,
+paces every provider account so it lasts until it resets, moves held agent work to other models
+that have room, and always leaves room for P0 work. It installs from Cloudroom's Plugins page and adds
+a **Usage governor** page with a dashboard and settings.
+
+Every message that starts a turn passes through Cloudroom's dispatch checkpoint, and the
+governor answers it: start now, or wait (with the reason on the message's queued card). No
+agent has to cooperate. A provider no policy covers gets one of its own, added by itself, so
+every agent, the Director included, is governed.
+
+It is a start gate, not a spending cap: a turn that is already running is not cut short, except
+that at a hard stop running P2 and P3 threads are stopped and asked to carry on later.
+
+## What it does
+
+| | |
+|---|---|
+| **Concurrency** | `max_concurrent` threads per model policy, of which `reserved_slots` are kept for P0. |
+| **Tiers** | P0 Director/emergency, P1 interactive, P2 subagents, P3 loops and automations. |
+| **Account usage** | Every provider account's usage windows (5h, weekly, model-only…), read in one call. A policy for one provider uses that account by itself when it reports usage (or the one named in `quota_provider`). Readings out of range or with a reset more than 8 days out are refused, never guessed. Without a reading, a rolling token budget. |
+| **Pace line** | From the fleet's route_lead: day N of a weekly window may use N/7 of it, hour N of a 5-hour window N/5, less a 10-point reserve. P2/P3 need 3 points of slack below the line, after a forecast of what running turns will still use; when they have none they wait, and start again by themselves when the next step opens. P1 may use the line and the reserve; P0 up to the hard stop. |
+| **Start rate** | `min_launch_interval_ms` between non-P0 starts, stretched up to 4x as slack shrinks. |
+| **Daily caps** | P2/P3 stop for the day once an account used 14 points of its weekly window today, and an agent thread once it used 6. |
+| **Machines** | Usage is read for each machine threads run on; the same account (by email) on two machines is one account, others are kept apart. A missing or stale reading never stops running work. |
+| **Projection** | If a window would be used up before it resets at the current pace, P3 is held; at 125%, P2 too. |
+| **Lanes** | Held agent work moves to a policy's `fallbacks` (e.g. Claude Code → Codex) when that lane is eligible, through `threads.update` at a turn boundary, and goes home once home has been eligible for 2 checks and 30 minutes have passed. A thread whose model someone picked (at spawn or by switching it), or a message a person sent, is never moved. |
+| **Director** | Governed like everything else: rather than spend a lane's reserve it moves to a lane with room; it uses the reserve only when no lane can take it, and waits when the account is used up. |
+| **Hard limits** | P3 pauses at 55%, P2 at 70%, all non-P0 at `1 - reserved_budget_pct` on windows with no pace line and on token budgets; at the hard stop (98% of any window) only P0 starts and running P2/P3 threads are stopped and resume later. |
+| **Preemption** | A P0 that finds every slot taken stops the newest P2/P3 thread and takes its slot once it has actually stopped; the stopped thread is then asked to carry on and waits for a slot. P1 is never stopped. |
+| **Coverage** | A thread counts against every policy that matches it (e.g. the Hermes provider cap and the Qwen model cap). Each ready provider, and each provider a thread ran on, that no policy covers gets an `auto-<provider>` policy (4 slots). |
+| **Rate limits** | A turn that fails on a provider rate limit holds the whole policy until the provider's reset time. |
+| **Dashboard** | Slots by tier, held threads by tier, budget bar, account windows with forecast, pace line and today's use, threads moved to another model, running/held tables (change a tier inline), recent events. |
+| **Settings** | Edit, add and delete policies; global options (preemption, resume message, which plugins count as P0/P3, tick interval, retention…). |
+| **CLI** | `room-cli usage-governor status|policy|settings|priority|spawn|cleanup`. |
+
+How a thread's tier is chosen, first match wins:
+
+1. `priority` in the thread's usage-governor plugin metadata (P0 only with `trust_metadata_p0`).
+2. Started by a plugin in `p0_origin_plugins` (default `director`): P0.
+3. Started by a plugin in `p3_origin_plugins` (default `automations`): P3.
+4. Has a parent thread: `subagent_priority` (default P2).
+5. Anything else: `default_priority` (default P1).
+
+A message typed in the composer always counts as at least P1. You can change any thread's tier on
+the dashboard or with `room-cli usage-governor priority`.
+
+Seeded policies (from the spec, edit them to match your setup):
+
+| id | provider / model | slots (P0) | budget | pacing |
+|---|---|---|---|---|
+| `local-qwen` | any / `*qwen*` | 4 (1) | 2M tokens per 1 h | 2 s |
+| `claude-code` | `claude-code` / any, falls back to `codex` | 6 (1) | account usage (fallback 1.5M per 5 h) | 5 s |
+| `codex` | `codex` / any, falls back to `claude-code` | 8 (2) | account usage (fallback 2.5M per 5 h) | 4 s |
+| `hermes` | `acp-hermes-agent` / any | 12 (2) | 5M tokens per 1 h | 1.5 s |
+
+Policy, setting and P0 changes are refused from inside a thread, so agents can't raise their own
+tier or loosen limits by accident; you make them from the Usage governor page or a terminal.
+
+## Does it work?
+
+`test/replay` runs a week of fleet work (six agent leads on Claude Code, two loops on Codex, the
+Director, a person) through the real governor against accounts with 5-hour and weekly windows,
+where demand is about four times what Claude Code can carry:
+
+| | work done | lost | refused | Claude week | Codex week | Director's longest wait |
+|---|---|---|---|---|---|---|
+| no governor | 3986 | 181 | 13615 | full on day 4 | full on day 6.5 | 3 days |
+| slots and hard stop (0.2) | 2686 | 0 | 0 | 83% | 52% | 5 min |
+| adaptive pacing | 3646 | 0 | 0 | 89% at reset | 87% at reset | 5 min |
+| pacing + a local lane | 9082 | 0 | 0 | 89% | 87% | 5 min |
+
+Work is 5-minute steps of finished turns. With pacing no window ever reaches its limit, and the
+leads (P2) get twice the work they get with no governor, where the loops flood Codex and Claude
+is shut for three days. See [docs/TESTING.md](docs/TESTING.md).
+
+## Install
+
+See [docs/INSTALL.md](docs/INSTALL.md). In short: Cloudroom → Plugins → Add plugin →
+`https://github.com/qwickapps/cloudroom-governor`, then approve.
+
+## Docs
+
+- [docs/INSTALL.md](docs/INSTALL.md): install, first setup, live check, uninstall
+- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): how it works, data, and what's assumed about Cloudroom
+- [docs/TESTING.md](docs/TESTING.md): unit, plugin, page and live tests
+- [docs/DEVIATIONS.md](docs/DEVIATIONS.md): where this differs from the spec, and why
+- [docs/SPEC.md](docs/SPEC.md): the original spec
+
+## Develop
+
+Node 22.12 or later.
+
+```bash
+npm ci
+npm run typecheck
+npm run lint
+npm test
+```

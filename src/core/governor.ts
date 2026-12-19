@@ -1,0 +1,1246 @@
+import { admit, allows, CAPACITY_HOLDS, holdKindFor, type Admission, type ModelLoad } from './admission.js';
+import { classify, type ClassifyInput } from './classify.js';
+import { launchIntervalFactor } from './pace.js';
+import { globMatch, listPolicies, matchPolicies, parseLanes, upsertPolicy, type Lane } from './policies.js';
+import {
+  accountDayBurn,
+  levelFloor,
+  quotaView,
+  recordQuota,
+  stepBudgetLevel,
+  threadDayBurn,
+  type QuotaReading,
+  type QuotaView,
+} from './quota.js';
+import type { DB } from './schema.js';
+import { getSettings, type GovernorSettings } from './settings.js';
+import type { EventKind, LeaseRow, ModelPolicy, Priority, Role, ThreadClassRow, WaiterRow } from './types.js';
+
+export interface Clock {
+  now(): number;
+}
+export const systemClock: Clock = { now: () => Date.now() };
+
+/** What the governor needs from Cloudroom. The plugin server implements it with `bb.sdk`. */
+export interface CloudroomPort {
+  /** Stop a thread's running turn (it keeps its history and can resume). */
+  stopThread(threadId: string): Promise<void>;
+  /** Send a thread a message; it goes through the dispatch checkpoint like any other. */
+  sendMessage(threadId: string, text: string): Promise<void>;
+  /** The thread's status (`active`, `idle`, `error`, ...), or null when it no longer exists. */
+  threadStatus(threadId: string): Promise<string | null>;
+  /**
+   * The thread's cumulative token counters from its latest usage report (total, and the cached
+   * input part of it), or null when the provider hasn't reported any.
+   */
+  tokenCounters(threadId: string): Promise<TokenCounters | null>;
+  /**
+   * Every provider account's usage windows (5h, weekly, model-only ...), keyed by provider id.
+   * A provider that reports no usage is absent or unavailable.
+   */
+  usageLimits(hostId?: string | null): Promise<Record<string, QuotaReading>>;
+  /** Providers configured on the host and ready to run. */
+  providers(): Promise<string[]>;
+  /**
+   * Switch an idle thread to another provider and model (Cloudroom's `threads.update` with
+   * idleSessionOnly), so its next turn runs there. Throws when the thread is busy.
+   */
+  updateThread(threadId: string, providerId: string, model: string | null): Promise<void>;
+  /** Ask Cloudroom to re-ask the dispatch checkpoint about every held message. */
+  recheck(): Promise<void>;
+}
+
+export interface TokenCounters {
+  total: number;
+  /** Cached (cache-read) input tokens included in `total`. */
+  cached: number;
+}
+
+/** One window of a rate-limited turn's report. */
+export interface RateLimitWindow {
+  status: string | null;
+  resetsAtMs: number | null;
+}
+
+/** Where a policy's budget comes from right now, and how full it is. */
+export interface BudgetState {
+  source: 'account' | 'tokens';
+  /** Why the token budget is used although the policy names a quota provider. */
+  fallbackReason: string | null;
+  utilization: number;
+  /** Part of `utilization` reserved for threads started since the last account reading. */
+  inflight?: number;
+  /** The fullest window (in-flight reserve included), for the hard stop; `utilization` when not from the account. */
+  peak?: number;
+  quota: QuotaView | null;
+  paceMaxPriority: Priority;
+  paceReason: string | null;
+  /** The account the budget is read from (the policy's own, or its provider when that reports usage). */
+  quotaProvider?: string | null;
+  /** A window at p0_stop_pct: nothing starts until it resets. */
+  exhausted?: { reason: string; until: number | null } | null;
+}
+
+export interface DispatchInput extends ClassifyInput {
+  threadId: string;
+  attempt: 'start-turn' | 'join-turn';
+  providerId: string;
+  model: string | null;
+  fromComposer: boolean;
+  title: string | null;
+  projectId: string | null;
+  /** The provider or model was chosen explicitly for this message: never move it to another lane. */
+  pinned?: boolean;
+  /** Who sent the messages: a person (`user`), an agent, the system, or a mix. */
+  initiator?: 'user' | 'agent' | 'system' | 'mixed' | null;
+  /** The machine the thread runs on (Cloudroom's host id), for the account its usage is read from. */
+  hostId?: string | null;
+}
+
+export type Decision = { action: 'proceed' } | { action: 'wait'; reason: string; sendAt?: number | null };
+
+/** Prefix on every reason the queued-message card shows. */
+export const REASON_PREFIX = 'Usage governor';
+
+const TERMINAL = new Set(['idle', 'error']);
+
+export class GovernorCore {
+  private lastPrune = 0;
+
+  constructor(
+    readonly db: DB,
+    readonly port: CloudroomPort,
+    readonly clock: Clock = systemClock,
+    private readonly log: (level: 'info' | 'warn', msg: string) => void = () => undefined,
+  ) {}
+
+  settings(): GovernorSettings {
+    return getSettings(this.db);
+  }
+
+  // ---------------------------------------------------------------- dispatch checkpoint
+
+  /**
+   * Answer Cloudroom's `message.dispatch` checkpoint for one attempt.
+   * Messages joining a running turn always proceed. Threads no policy governs proceed.
+   */
+  async decide(input: DispatchInput): Promise<Decision> {
+    if (input.attempt === 'join-turn') return { action: 'proceed' };
+    // One decision at a time: the check of every matching policy and the taking of its slots are
+    // one step, so starts arriving together (with awaits in between, such as a lane switch) can
+    // never both pass a cap.
+    const run = this.decisions.then(() => this.decideNow(input));
+    this.decisions = run.catch(() => undefined);
+    return run;
+  }
+
+  private decisions: Promise<unknown> = Promise.resolve();
+
+  private async decideNow(input: DispatchInput): Promise<Decision> {
+    const now = this.clock.now();
+    const settings = this.settings();
+    const policies = matchPolicies(listPolicies(this.db, { enabledOnly: true }), input.providerId, input.model);
+    const primary = policies[0];
+    const cls = this.classifyThread(input, primary?.id ?? null, settings, now);
+    if (!primary) {
+      this.removeWaiter(input.threadId);
+      return { action: 'proceed' };
+    }
+
+    let priority = cls.priority;
+    if (input.fromComposer && settings.composer_priority < priority) priority = settings.composer_priority as Priority;
+
+    const existing = this.lease(input.threadId);
+    if (existing?.status === 'running') {
+      // The thread already holds a slot (its last turn hasn't been seen to end yet).
+      this.db.prepare(`UPDATE leases SET missing_since = NULL WHERE thread_id = ?`).run(input.threadId);
+      return { action: 'proceed' };
+    }
+
+    const host = input.hostId ?? null;
+    if (host && !this.knownHosts.has(host)) this.pollSoon = true; // read this machine's accounts on the next tick
+    const checks = policies.map((policy) => {
+      const load = this.load(policy, now, settings, host);
+      return { policy, load, adm: admit(policy, load, now) };
+    });
+    const waiter = this.touchWaiter(input.threadId, primary.id, priority, cls.role, now);
+    const blocking = checks.filter((c) => !allows(c.adm, priority));
+
+    // Agent work (not a message a person sent) is held to its share of each account per day,
+    // and may move to an alternative lane when its own can't take it. A thread whose provider
+    // or model was picked is never moved.
+    const pinned = this.notePin(input, now);
+    const agentWork = !input.fromComposer && input.initiator !== 'user';
+    const overCap = agentWork ? this.threadOverDayCap(input.threadId, policies, now, settings, host) : null;
+    if (settings.reroute_enabled && agentWork && !pinned) {
+      const moved = await this.route(input, priority, checks, overCap !== null, waiter, now, settings);
+      if (moved) return moved;
+    }
+    if (overCap && priority > 0) {
+      // It waits on its own cap, not in the queue: it must not hold up threads behind it.
+      const d = this.hold(waiter, overCap.reason, overCap.until, now);
+      this.removeWaiter(input.threadId);
+      return d;
+    }
+
+    if (blocking.length === 0) {
+      for (const c of checks) {
+        const better = this.betterWaiter(c.policy, waiter, settings, now);
+        if (better) {
+          return this.hold(waiter, `waiting behind ${better.priority < priority ? `P${better.priority}` : 'earlier'} work on ${c.policy.display_name}`, null, now);
+        }
+      }
+      this.acquire(input.threadId, policies, priority, cls.role, now);
+      await this.setBaseline(input.threadId);
+      return { action: 'proceed' };
+    }
+
+    // A P0 that is only short of a slot (not rate limited) may stop lower-tier work to get one.
+    if (priority === 0 && settings.preemption_enabled && blocking.every((c) => c.load.providerHoldMs === 0 && c.load.active >= c.policy.max_concurrent)) {
+      const stopping: string[] = [];
+      let stuck = false;
+      for (const c of blocking) {
+        const inFlight = this.db
+          .prepare(
+            `SELECT l.thread_id, l.priority FROM leases l JOIN lease_policies lp ON lp.thread_id = l.thread_id
+             WHERE lp.policy_id = ? AND l.status = 'preempting' AND l.preempted_for = ?`,
+          )
+          .get(c.policy.id, input.threadId) as { thread_id: string; priority: number } | undefined;
+        if (inFlight) {
+          stopping.push(`P${inFlight.priority} thread on ${c.policy.display_name}`);
+          continue;
+        }
+        const victim = await this.preempt(c.policy, input.threadId, settings, now);
+        if (victim) stopping.push(`P${victim.priority} thread on ${c.policy.display_name}`);
+        else stuck = true;
+      }
+      if (!stuck && stopping.length) {
+        return this.hold(waiter, `stopping a ${stopping.join(' and a ')} to free a slot`, now + settings.preempt_timeout_ms, now);
+      }
+    }
+
+    const first = blocking[0]!;
+    const reason = first.adm.holdReason ?? (priority === 0 ? `${first.policy.display_name} is full` : 'held');
+    const timers = blocking.map((c) => c.adm.retryInMs);
+    const sendAt = timers.every((t): t is number => t !== null) ? now + Math.max(...timers) : null;
+    return this.hold(waiter, `${first.policy.display_name}: ${reason}`, sendAt, now);
+  }
+
+  private classifyThread(input: DispatchInput, policyId: string | null, settings: GovernorSettings, now: number) {
+    const row = this.db.prepare(`SELECT * FROM thread_class WHERE thread_id = ?`).get(input.threadId) as ThreadClassRow | undefined;
+    if (row) {
+      if (row.policy_id !== policyId || row.model !== input.model || row.provider !== input.providerId || (input.hostId != null && row.host_id !== input.hostId)) {
+        this.db.prepare(`UPDATE thread_class SET policy_id = ?, provider = ?, model = ?, title = COALESCE(?, title), host_id = COALESCE(?, host_id) WHERE thread_id = ?`)
+          .run(policyId, input.providerId, input.model, input.title, input.hostId ?? null, input.threadId);
+      }
+      return { priority: row.priority, role: row.role };
+    }
+    const c = classify(input, settings);
+    this.db
+      .prepare(
+        `INSERT INTO thread_class (thread_id, policy_id, priority, role, source, title, project_id, provider, model, first_seen_at, host_id)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(input.threadId, policyId, c.priority, c.role, c.source, input.title, input.projectId, input.providerId, input.model, now, input.hostId ?? null);
+
+    return c;
+  }
+
+  /** A thread's recorded tier, or null when the governor hasn't seen it. */
+  threadPriority(threadId: string): Priority | null {
+    const r = this.db.prepare(`SELECT priority FROM thread_class WHERE thread_id = ?`).get(threadId) as { priority: Priority } | undefined;
+    return r?.priority ?? null;
+  }
+
+  /** Change a thread's tier (from the CLI, the dashboard, or metadata). Takes effect on its next start. */
+  setThreadPriority(threadId: string, priority: Priority, role?: Role): void {
+    const r: Role = role ?? (priority === 0 ? 'emergency' : priority === 3 ? 'loop' : 'worker');
+    const now = this.clock.now();
+    this.db
+      .prepare(
+        `INSERT INTO thread_class (thread_id, policy_id, priority, role, source, first_seen_at) VALUES (?, NULL, ?, ?, 'set by hand', ?)
+         ON CONFLICT(thread_id) DO UPDATE SET priority = excluded.priority, role = excluded.role, source = 'set by hand'`,
+      )
+      .run(threadId, priority, r, now);
+    this.db.prepare(`UPDATE waiters SET priority = ?, role = ? WHERE thread_id = ?`).run(priority, r, threadId);
+    this.event('priority_set', { thread_id: threadId, priority });
+  }
+
+  private touchWaiter(threadId: string, policyId: string, priority: Priority, role: Role, now: number): WaiterRow {
+    this.db
+      .prepare(
+        `INSERT INTO waiters (thread_id, policy_id, priority, role, first_seen_at, last_asked_at, reason) VALUES (?, ?, ?, ?, ?, ?, '')
+         ON CONFLICT(thread_id) DO UPDATE SET policy_id = excluded.policy_id, priority = excluded.priority, role = excluded.role, last_asked_at = excluded.last_asked_at`,
+      )
+      .run(threadId, policyId, priority, role, now, now);
+    return this.db.prepare(`SELECT * FROM waiters WHERE thread_id = ?`).get(threadId) as WaiterRow;
+  }
+
+  private hold(waiter: WaiterRow, reason: string, sendAt: number | null, now: number): Decision {
+    if (waiter.reason !== reason) {
+      this.db.prepare(`UPDATE waiters SET reason = ? WHERE thread_id = ?`).run(reason, waiter.thread_id);
+      this.event('held', { policy_id: waiter.policy_id, thread_id: waiter.thread_id, priority: waiter.priority, detail: reason });
+    }
+    void now;
+    return { action: 'wait', reason: `${REASON_PREFIX}: ${reason}`, ...(sendAt !== null ? { sendAt } : {}) };
+  }
+
+  /**
+   * A held thread that should go first on this policy: more important, or same tier and held
+   * longer, that counts against this policy (as its main or any other matching policy) and could
+   * start right now under every policy it counts against. A held thread that is blocked
+   * elsewhere (a Hermes thread waiting on the Qwen cap) never holds up work it doesn't compete
+   * with for that block.
+   */
+  private betterWaiter(policy: ModelPolicy, me: WaiterRow, settings: GovernorSettings, now: number): WaiterRow | undefined {
+    const candidates = this.db
+      .prepare(
+        `SELECT w.*, c.provider AS c_provider, c.model AS c_model, c.host_id AS c_host FROM waiters w JOIN thread_class c ON c.thread_id = w.thread_id
+         WHERE w.thread_id != ? AND w.last_asked_at >= ?
+           AND (w.priority < ? OR (w.priority = ? AND w.first_seen_at < ?))
+           AND w.thread_id NOT IN (SELECT thread_id FROM leases)
+         ORDER BY w.priority, w.first_seen_at`,
+      )
+      .all(me.thread_id, now - settings.waiter_stale_ms, me.priority, me.priority, me.first_seen_at) as (WaiterRow & { c_provider: string | null; c_model: string | null; c_host: string | null })[];
+    if (!candidates.length) return undefined;
+    const enabled = listPolicies(this.db, { enabledOnly: true });
+    for (const w of candidates) {
+      if (!w.c_provider) continue;
+      const theirs = matchPolicies(enabled, w.c_provider, w.c_model);
+      if (!theirs.some((p) => p.id === policy.id)) continue;
+      if (theirs.every((p) => allows(admit(p, this.load(p, now, settings, w.c_host), now), w.priority))) return w;
+    }
+    return undefined;
+  }
+
+  private removeWaiter(threadId: string): void {
+    this.db.prepare(`DELETE FROM waiters WHERE thread_id = ?`).run(threadId);
+  }
+
+  private acquire(threadId: string, policies: ModelPolicy[], priority: Priority, role: Role, now: number): void {
+    const primary = policies[0]!;
+    this.db.transaction(() => {
+      this.db
+        .prepare(
+          `INSERT INTO leases (thread_id, policy_id, priority, role, acquired_at, status) VALUES (?, ?, ?, ?, ?, 'running')
+           ON CONFLICT(thread_id) DO UPDATE SET policy_id = excluded.policy_id, priority = excluded.priority, role = excluded.role,
+             acquired_at = excluded.acquired_at, status = 'running', preempt_requested_at = NULL, preempted_for = NULL, missing_since = NULL`,
+        )
+        .run(threadId, primary.id, priority, role, now);
+      this.db.prepare(`DELETE FROM lease_policies WHERE thread_id = ?`).run(threadId);
+      const lp = this.db.prepare(`INSERT INTO lease_policies (thread_id, policy_id) VALUES (?, ?)`);
+      const launch = this.db.prepare(
+        `INSERT INTO model_state (policy_id, last_launch_at) VALUES (?, ?) ON CONFLICT(policy_id) DO UPDATE SET last_launch_at = excluded.last_launch_at`,
+      );
+      for (const p of policies) {
+        lp.run(threadId, p.id);
+        launch.run(p.id, now);
+      }
+      // -1: no baseline yet. The counter is cumulative over the thread's life, so only growth from
+      // here is charged. A thread that moved to another model is charged to its new policies.
+      this.db
+        .prepare(
+          `INSERT INTO thread_tokens (thread_id, policy_id, role, tokens_seen, updated_at) VALUES (?, ?, ?, -1, ?)
+           ON CONFLICT(thread_id) DO UPDATE SET policy_id = excluded.policy_id, role = excluded.role`,
+        )
+        .run(threadId, primary.id, role, now);
+      this.removeWaiter(threadId);
+    })();
+    this.event('admitted', { policy_id: primary.id, thread_id: threadId, priority, detail: policies.length > 1 ? `counts against ${policies.map((p) => p.id).join(', ')}` : null });
+  }
+
+  /** Record the thread's current counter as its starting point, so earlier usage is never charged. */
+  private async setBaseline(threadId: string): Promise<void> {
+    const row = this.db.prepare(`SELECT tokens_seen FROM thread_tokens WHERE thread_id = ?`).get(threadId) as { tokens_seen: number } | undefined;
+    if (!row || row.tokens_seen >= 0) return;
+    await this.readTokens(threadId);
+  }
+
+  /** Stop the newest thread of the least important preemptible tier, so a P0 can start. */
+  private async preempt(policy: ModelPolicy, forThreadId: string, settings: GovernorSettings, now: number): Promise<LeaseRow | null> {
+    const victim = this.db
+      .prepare(
+        `SELECT l.* FROM leases l JOIN lease_policies lp ON lp.thread_id = l.thread_id
+         WHERE lp.policy_id = ? AND l.status = 'running' AND l.priority >= ?
+         ORDER BY l.priority DESC, l.acquired_at DESC LIMIT 1`,
+      )
+      .get(policy.id, settings.preemptible_min_priority) as LeaseRow | undefined;
+    if (!victim) return null;
+    await this.stopForPreemption(victim, forThreadId, settings, now, policy.id);
+    return victim;
+  }
+
+  /**
+   * Mark a running thread as being stopped and ask Cloudroom to stop it. Its slot stays counted
+   * until it has actually stopped. It is asked to carry on afterwards.
+   */
+  private async stopForPreemption(victim: LeaseRow, forWhat: string, settings: GovernorSettings, now: number, policyId: string): Promise<void> {
+    this.db
+      .prepare(`UPDATE leases SET status = 'preempting', preempt_requested_at = ?, preempted_for = ? WHERE thread_id = ?`)
+      .run(now, forWhat, victim.thread_id);
+    if (settings.resume_after_preemption) {
+      this.db.prepare(`INSERT OR REPLACE INTO resume_pending (thread_id, requested_at) VALUES (?, ?)`).run(victim.thread_id, now);
+    }
+    try {
+      await this.port.stopThread(victim.thread_id);
+      this.event('preempted', { policy_id: policyId, thread_id: victim.thread_id, priority: victim.priority, detail: `for ${forWhat}` });
+    } catch (err) {
+      this.log('warn', `stopping ${victim.thread_id} failed: ${msg(err)}`);
+      this.event('stop_failed', { policy_id: policyId, thread_id: victim.thread_id, priority: victim.priority, detail: `for ${forWhat}: ${msg(err)}; will ask again` });
+    }
+  }
+
+  // ---------------------------------------------------------------- lanes
+
+  /**
+   * Decide whether a thread's next turn should run on another lane, and switch it there. Adapted
+   * from the fleet's route_lead: a lane is eligible when its policies would admit work of this
+   * tier on budget alone (slots and the launch interval are a queue, not a reason to move); the
+   * thread stays on its lane while that is eligible (sticky); an ineligible lane moves at once
+   * to the eligible lane with the most slack per day to its reset, then to a lane with no
+   * account limit, in the order the home policy lists its fallbacks; a thread away from home goes
+   * back once home has been eligible for return_ticks checks and it has spent min_dwell_ms away.
+   * P0 moves too: rather than draw on a lane's reserve, it takes a lane with budget to spare.
+   * Returns the hold to answer with after a switch, or null to decide on the current lane.
+   */
+  private async route(
+    input: DispatchInput,
+    priority: Priority,
+    checks: { policy: ModelPolicy; load: ModelLoad; adm: Admission }[],
+    overCap: boolean,
+    waiter: WaiterRow,
+    now: number,
+    s: GovernorSettings,
+  ): Promise<Decision | null> {
+    const current: Lane = { provider: input.providerId, model: input.model };
+    const row = this.laneRow(input.threadId);
+    const home: Lane = row ? { provider: row.home_provider, model: row.home_model } : current;
+    // A hold from a budget that fell back to tokens (account usage unreadable) is not a reason to
+    // move: work waits by the token budget until the account can be read again.
+    const capacityHold = checks.some((c) => {
+      if (c.load.degraded) return false;
+      const k = holdKindFor(c.adm, priority);
+      return k !== null && CAPACITY_HOLDS.includes(k);
+    });
+    const p0OnReserve = priority === 0 && checks.some((c) => Math.max(c.load.peak ?? 0, c.load.utilization) >= c.policy.hard_stop_pct);
+    let target: Lane | null = null;
+    let why = '';
+    if (capacityHold || p0OnReserve || overCap) {
+      target = this.bestLane(input.threadId, priority, home, current, now, s, input.hostId ?? null);
+      why = overCap ? 'its daily share of this account is used' : p0OnReserve && !capacityHold ? 'this lane is down to its P0 reserve' : 'this lane has no budget to spare';
+    } else if (row && !covers(home, current) && row.return_ok_ticks >= s.return_ticks && now - row.since >= s.min_dwell_ms && this.laneCapacity(home, input.threadId, priority, now, s, input.hostId ?? null).ok) {
+      target = home;
+      why = 'its home lane has budget again';
+    }
+    if (!target || covers(target, current)) return null;
+    try {
+      await this.port.updateThread(input.threadId, target.provider, target.model);
+    } catch (err) {
+      this.event('reroute_failed', { thread_id: input.threadId, priority, detail: `to ${laneName(target)}: ${msg(err)}` });
+      return null;
+    }
+    const back = sameLane(target, home);
+    if (back) {
+      this.db.prepare(`DELETE FROM thread_lanes WHERE thread_id = ?`).run(input.threadId);
+      this.event('returned', { thread_id: input.threadId, priority, detail: `back to ${laneName(home)}: ${why}` });
+    } else {
+      this.db
+        .prepare(
+          `INSERT INTO thread_lanes (thread_id, home_provider, home_model, current_provider, current_model, since, return_ok_ticks, last_tick_at)
+           VALUES (?, ?, ?, ?, ?, ?, 0, 0)
+           ON CONFLICT(thread_id) DO UPDATE SET current_provider = excluded.current_provider, current_model = excluded.current_model,
+             since = excluded.since, return_ok_ticks = 0, last_tick_at = 0`,
+        )
+        .run(input.threadId, home.provider, home.model, target.provider, target.model, now);
+      this.event('rerouted', { thread_id: input.threadId, priority, detail: `${laneName(current)} → ${laneName(target)}: ${why}` });
+    }
+    return this.hold(waiter, back ? `going back to ${laneName(home)}` : `moved to ${laneName(target)} because ${why}`, now + 1000, now);
+  }
+
+  /**
+   * Whether a thread's provider and model are its own choice, never to be moved. A message whose
+   * provider or model was picked pins the thread for good (a spawn-time pick included). A
+   * thread the governor moved that now arrives on a lane the governor didn't pick was switched
+   * by hand: that choice replaces the stored lane state (the old home is forgotten) and pins it.
+   */
+  private notePin(input: DispatchInput, now: number): boolean {
+    const current: Lane = { provider: input.providerId, model: input.model };
+    const row = this.laneRow(input.threadId);
+    if (row) {
+      const placed: Lane = { provider: row.current_provider, model: row.current_model };
+      if (!covers(placed, current)) {
+        this.db.prepare(`DELETE FROM thread_lanes WHERE thread_id = ?`).run(input.threadId);
+        this.db.prepare(`UPDATE thread_class SET pinned = 1 WHERE thread_id = ?`).run(input.threadId);
+        this.event('lane_manual', {
+          thread_id: input.threadId,
+          detail: `switched to ${laneName(current)} by hand (the governor had it on ${laneName(placed)}); kept there, ${laneName({ provider: row.home_provider, model: row.home_model })} is no longer its home`,
+        });
+        return true;
+      }
+      // A lane that named no model: remember the model the thread actually got, so a later
+      // switch to another model of that provider is seen as a switch by hand.
+      if (row.current_model === null && input.model) {
+        this.db.prepare(`UPDATE thread_lanes SET current_model = ? WHERE thread_id = ?`).run(input.model, input.threadId);
+      }
+    }
+    if (input.pinned) {
+      this.db.prepare(`UPDATE thread_class SET pinned = 1 WHERE thread_id = ?`).run(input.threadId);
+      if (row) this.db.prepare(`DELETE FROM thread_lanes WHERE thread_id = ?`).run(input.threadId);
+      return true;
+    }
+    void now;
+    const c = this.db.prepare(`SELECT pinned FROM thread_class WHERE thread_id = ?`).get(input.threadId) as { pinned: number } | undefined;
+    return c?.pinned === 1;
+  }
+
+  /** The lanes a thread may use: its home, then the home policy's fallbacks, best eligible first. */
+  private bestLane(threadId: string, priority: Priority, home: Lane, current: Lane, now: number, s: GovernorSettings, host: string | null): Lane | null {
+    const homePolicy = matchPolicies(listPolicies(this.db, { enabledOnly: true }), home.provider, home.model)[0];
+    const lanes: Lane[] = [home, ...parseLanes(homePolicy?.fallbacks ?? '')].filter(
+      (l, i, all) => !covers(l, current) && all.findIndex((x) => sameLane(x, l)) === i,
+    );
+    const scored = lanes
+      .map((lane, order) => ({ lane, order, ...this.laneCapacity(lane, threadId, priority, now, s, host) }))
+      .filter((x) => x.ok);
+    scored.sort((a, b) => (a.score === null) !== (b.score === null) ? (a.score === null ? 1 : -1) : a.score !== null && b.score !== null && a.score !== b.score ? b.score - a.score : a.order - b.order);
+    return scored[0]?.lane ?? null;
+  }
+
+  /**
+   * Whether a lane could take this thread's work on budget alone, and its score: slack per day
+   * to the reset of its tightest account window (null for a lane with no account limit).
+   * P0 is judged as P1, so it only moves to a lane that has budget beyond its reserve.
+   */
+  laneCapacity(lane: Lane, threadId: string, priority: Priority, now = this.clock.now(), s = this.settings(), host: string | null = null): { ok: boolean; score: number | null } {
+    if (this.readyProviders && !this.readyProviders.has(lane.provider)) return { ok: false, score: null };
+    const policies = matchPolicies(listPolicies(this.db, { enabledOnly: true }), lane.provider, lane.model);
+    const tier: Priority = priority === 0 ? 1 : priority;
+    let score: number | null = null;
+    for (const policy of policies) {
+      const load = this.load(policy, now, s, host);
+      const adm = admit(policy, { ...load, active: 0, activeP0: 0, msSinceLastLaunch: Number.MAX_SAFE_INTEGER, intervalFactor: 1 }, now);
+      if (!allows(adm, tier)) return { ok: false, score: null };
+      const q = this.accountOf(policy, host);
+      if (q && threadDayBurn(this.db, threadId, q, now).pct >= s.thread_day_cap_pct) return { ok: false, score: null };
+      const t = this.budget(policy, now, s, host).quota?.tightest;
+      if (t) score = Math.min(score ?? Infinity, t.slack / t.ttrDays);
+    }
+    return { ok: true, score };
+  }
+
+  /** A thread past its daily share of an account it would run on (thread_day_cap_pct). */
+  private threadOverDayCap(threadId: string, policies: ModelPolicy[], now: number, s: GovernorSettings, host: string | null): { reason: string; until: number } | null {
+    for (const q of new Set(policies.map((p) => this.accountOf(p, host)).filter((x): x is string => !!x))) {
+      const b = threadDayBurn(this.db, threadId, q, now);
+      if (b.pct >= s.thread_day_cap_pct) {
+        return { reason: `this thread used ${round1(b.pct)} points of the ${q} account today (its daily share is ${s.thread_day_cap_pct})`, until: b.day.endsAt };
+      }
+    }
+    return null;
+  }
+
+  private laneRow(threadId: string): LaneRow | undefined {
+    return this.db.prepare(`SELECT * FROM thread_lanes WHERE thread_id = ?`).get(threadId) as LaneRow | undefined;
+  }
+
+  /** Count checks in a row on which each moved thread's home lane is eligible again. */
+  private laneTicks(now: number, s: GovernorSettings): void {
+    for (const row of this.db.prepare(`SELECT * FROM thread_lanes`).all() as LaneRow[]) {
+      const home: Lane = { provider: row.home_provider, model: row.home_model };
+      const c = this.db.prepare(`SELECT priority, host_id FROM thread_class WHERE thread_id = ?`).get(row.thread_id) as { priority: Priority; host_id: string | null } | undefined;
+      const priority = c?.priority ?? 2;
+      if (this.laneCapacity(home, row.thread_id, priority, now, s, c?.host_id ?? null).ok) {
+        if (now - row.last_tick_at >= s.return_tick_gap_ms) {
+          this.db.prepare(`UPDATE thread_lanes SET return_ok_ticks = return_ok_ticks + 1, last_tick_at = ? WHERE thread_id = ?`).run(now, row.thread_id);
+        }
+      } else if (row.return_ok_ticks !== 0) {
+        this.db.prepare(`UPDATE thread_lanes SET return_ok_ticks = 0, last_tick_at = ? WHERE thread_id = ?`).run(now, row.thread_id);
+      }
+    }
+  }
+
+  /**
+   * The account a policy's budget comes from: its own quota_provider, else its provider when that
+   * is one exact provider whose account reports usage. Null: the token budget.
+   */
+  quotaProviderFor(policy: ModelPolicy): string | null {
+    if (policy.quota_provider) return policy.quota_provider;
+    if (policy.provider.includes('*')) return null;
+    const r = this.db.prepare(`SELECT observed_at FROM quota_state WHERE provider = ?`).get(policy.provider) as { observed_at: number } | undefined;
+    if (r && r.observed_at > 0) return policy.provider;
+    return this.db.prepare(`SELECT 1 FROM host_accounts WHERE provider = ?`).get(policy.provider) ? policy.provider : null;
+  }
+
+  // ---------------------------------------------------------------- providers
+
+  /** Providers the host reported ready at the last check; null until the first check. */
+  private readyProviders: Set<string> | null = null;
+
+  /**
+   * Read which providers the host has ready, and give each one that no policy covers (and each
+   * provider a thread has run on) a policy of its own, so nothing runs ungoverned. A provider is
+   * given one only once: a policy the operator deletes is not added again.
+   */
+  async syncProviders(now = this.clock.now(), s = this.settings()): Promise<string[]> {
+    let ready: string[];
+    try {
+      ready = await this.port.providers();
+    } catch (err) {
+      this.log('warn', `listing providers failed: ${msg(err)}`);
+      return [];
+    }
+    this.readyProviders = new Set(ready);
+    if (!s.auto_policies) return [];
+    const seen = (this.db.prepare(`SELECT DISTINCT provider FROM thread_class WHERE provider IS NOT NULL`).all() as { provider: string }[]).map((r) => r.provider);
+    const all = listPolicies(this.db);
+    const added: string[] = [];
+    for (const provider of new Set([...ready, ...seen])) {
+      if (all.some((p) => p.model_pattern === '*' && globMatch(p.provider, provider))) continue;
+      if (this.db.prepare(`SELECT 1 FROM auto_policy_seen WHERE provider = ?`).get(provider)) continue;
+      const id = `auto-${provider.toLowerCase().replace(/[^a-z0-9._-]+/g, '-').replace(/^[^a-z0-9]+/, '')}`;
+      try {
+        upsertPolicy(
+          this.db,
+          {
+            id,
+            display_name: `${provider} (added automatically)`,
+            provider,
+            model_pattern: '*',
+            max_concurrent: s.auto_max_concurrent,
+            reserved_slots: Math.min(1, s.auto_max_concurrent - 1),
+            window_seconds: 18000,
+            window_token_budget: 20_000_000,
+            reserved_budget_pct: 0.1,
+            min_launch_interval_ms: 2000,
+            p3_pause_pct: 0.7,
+            p2_pause_pct: 0.85,
+            hard_stop_pct: 0.97,
+            quota_provider: null,
+            fallbacks: '',
+            enabled: 1,
+          },
+          now,
+        );
+      } catch (err) {
+        this.log('warn', `adding a policy for ${provider} failed: ${msg(err)}`);
+        continue;
+      }
+      this.db.prepare(`INSERT OR REPLACE INTO auto_policy_seen (provider, policy_id, created_at) VALUES (?, ?, ?)`).run(provider, id, now);
+      this.event('auto_policy', { policy_id: id, detail: `${provider} had no policy; added one with ${s.auto_max_concurrent} slots` });
+      added.push(id);
+    }
+    return added;
+  }
+
+  // ---------------------------------------------------------------- lifecycle events
+
+  /** A thread's turn ended (idle/failed), or it was archived or deleted. Frees its slot. */
+  async threadEnded(threadId: string, why: string, opts: { gone?: boolean } = {}): Promise<void> {
+    const lease = this.lease(threadId);
+    if (lease) {
+      await this.readTokens(threadId);
+      this.release(lease, why);
+    }
+    if (opts.gone) {
+      this.db.transaction(() => {
+        this.removeWaiter(threadId);
+        this.db.prepare(`DELETE FROM resume_pending WHERE thread_id = ?`).run(threadId);
+        this.db.prepare(`DELETE FROM thread_class WHERE thread_id = ?`).run(threadId);
+      })();
+    } else {
+      await this.maybeResume(threadId);
+    }
+    if (lease) await this.recheck();
+  }
+
+  /**
+   * A stopped thread is asked to carry on; its message then waits for a slot like any other.
+   * The pending row is removed only once the message is sent, so a failed send is retried by the
+   * control loop and the thread is never left stopped.
+   */
+  private async maybeResume(threadId: string): Promise<void> {
+    const pending = this.db.prepare(`SELECT thread_id FROM resume_pending WHERE thread_id = ?`).get(threadId);
+    if (!pending) return;
+    try {
+      await this.port.sendMessage(threadId, this.settings().resume_message);
+    } catch (err) {
+      this.log('warn', `resuming ${threadId} failed: ${msg(err)}`);
+      this.event('resume_failed', { thread_id: threadId, detail: `${msg(err)}; will try again` });
+      return;
+    }
+    this.db.prepare(`DELETE FROM resume_pending WHERE thread_id = ?`).run(threadId);
+    this.event('resumed', { thread_id: threadId, detail: 'asked to carry on; waits for a slot' });
+  }
+
+  /** A message the governor held was cancelled by the user before it ran. */
+  messageCancelled(threadId: string): void {
+    this.removeWaiter(threadId);
+  }
+
+  /**
+   * A turn failed on a provider rate limit: hold the thread's policies until the provider says the
+   * limit lifts. Only windows reported as blocked count, and with several blocked the latest reset
+   * wins. Without a blocked window with a reset time, hold for rate_limit_hold_ms.
+   */
+  rateLimited(threadId: string, windows: RateLimitWindow[]): void {
+    const policyIds = this.threadPolicies(threadId);
+    if (!policyIds.length) return;
+    const now = this.clock.now();
+    const blocked = windows.filter((w) => w.status === 'blocked' && typeof w.resetsAtMs === 'number' && w.resetsAtMs > now).map((w) => w.resetsAtMs as number);
+    const until = blocked.length ? Math.max(...blocked) : now + this.settings().rate_limit_hold_ms;
+    const put = this.db.prepare(
+      `INSERT INTO model_state (policy_id, provider_hold_until, provider_hold_reason) VALUES (?, ?, 'rate limited')
+       ON CONFLICT(policy_id) DO UPDATE SET provider_hold_until = MAX(provider_hold_until, excluded.provider_hold_until), provider_hold_reason = 'rate limited'`,
+    );
+    for (const id of policyIds) {
+      put.run(id, until);
+      this.event('rate_limited', { policy_id: id, thread_id: threadId, detail: `held until ${new Date(until).toISOString()}` });
+    }
+  }
+
+  /** Policies a thread counts against: its current lease's, else the one it was last classified under. */
+  private threadPolicies(threadId: string): string[] {
+    const lp = (this.db.prepare(`SELECT policy_id FROM lease_policies WHERE thread_id = ?`).all(threadId) as { policy_id: string }[]).map((r) => r.policy_id);
+    if (lp.length) return lp;
+    const c = this.db.prepare(`SELECT policy_id FROM thread_class WHERE thread_id = ?`).get(threadId) as { policy_id: string | null } | undefined;
+    return c?.policy_id ? [c.policy_id] : [];
+  }
+
+  private release(lease: LeaseRow, why: string): void {
+    const ran = this.clock.now() - lease.acquired_at;
+    this.db.transaction(() => {
+      // Learn how long a turn lasts here, for the forecast of what running work will still use.
+      if (lease.status === 'running' && ran > 0) {
+        for (const pid of this.threadPolicies(lease.thread_id)) {
+          this.db
+            .prepare(
+              `INSERT INTO model_state (policy_id, avg_turn_ms) VALUES (?, ?)
+               ON CONFLICT(policy_id) DO UPDATE SET avg_turn_ms = CASE WHEN avg_turn_ms IS NULL THEN excluded.avg_turn_ms ELSE 0.8 * avg_turn_ms + 0.2 * excluded.avg_turn_ms END`,
+            )
+            .run(pid, ran);
+        }
+      }
+      this.db.prepare(`DELETE FROM leases WHERE thread_id = ?`).run(lease.thread_id);
+      this.db.prepare(`DELETE FROM lease_policies WHERE thread_id = ?`).run(lease.thread_id);
+    })();
+    this.event('released', { policy_id: lease.policy_id, thread_id: lease.thread_id, priority: lease.priority, detail: why });
+  }
+
+  // ---------------------------------------------------------------- background loop
+
+  /**
+   * One pass of the background loop: read account usage, free slots of threads that ended without
+   * an event, record token use, follow up on stops and resumes, enforce hard stops, drop stale
+   * holds, and re-ask Cloudroom about held messages.
+   */
+  async tick(): Promise<{ released: number; tokens: number; waiting: number }> {
+    const now = this.clock.now();
+    const s = this.settings();
+    if (now - this.lastProviderSync >= s.quota_poll_ms) {
+      this.lastProviderSync = now;
+      await this.syncProviders(now, s);
+    }
+    await this.pollQuotas(now, s);
+    this.laneTicks(now, s);
+    let released = 0;
+    let tokens = 0;
+    for (const lease of this.db.prepare(`SELECT * FROM leases`).all() as LeaseRow[]) {
+      let status: string | null;
+      try {
+        status = await this.port.threadStatus(lease.thread_id);
+      } catch (err) {
+        this.log('warn', `reading ${lease.thread_id} failed: ${msg(err)}`);
+        continue;
+      }
+      if (lease.status === 'preempting') {
+        // Free the slot only once the thread has really stopped; never on a timer alone.
+        if (status === null || TERMINAL.has(status)) {
+          await this.readTokens(lease.thread_id);
+          this.release(lease, status === null ? 'stopped thread no longer exists' : `stopped (${status})`);
+          if (status !== null) await this.maybeResume(lease.thread_id);
+          released++;
+        } else {
+          tokens += await this.readTokens(lease.thread_id);
+          if (lease.preempt_requested_at !== null && now - lease.preempt_requested_at >= s.preempt_timeout_ms) {
+            this.db.prepare(`UPDATE leases SET preempt_requested_at = ? WHERE thread_id = ?`).run(now, lease.thread_id);
+            try {
+              await this.port.stopThread(lease.thread_id);
+              this.event('stop_failed', { policy_id: lease.policy_id, thread_id: lease.thread_id, priority: lease.priority, detail: `still ${status} after ${Math.round(s.preempt_timeout_ms / 1000)} s; asked again` });
+            } catch (err) {
+              this.event('stop_failed', { policy_id: lease.policy_id, thread_id: lease.thread_id, priority: lease.priority, detail: `still ${status}; stop failed again: ${msg(err)}` });
+            }
+          }
+        }
+        continue;
+      }
+      if (status === null) {
+        if (lease.missing_since === null) {
+          this.db.prepare(`UPDATE leases SET missing_since = ? WHERE thread_id = ?`).run(now, lease.thread_id);
+          if (s.missing_grace_ms === 0) {
+            this.release(lease, 'thread no longer exists');
+            released++;
+          }
+        } else if (now - lease.missing_since >= s.missing_grace_ms) {
+          this.release(lease, 'thread no longer exists');
+          released++;
+        }
+        continue;
+      }
+      tokens += await this.readTokens(lease.thread_id);
+      // A just-admitted thread can still read idle for a moment, so only trust idle on an older lease.
+      if (TERMINAL.has(status) && now - lease.acquired_at >= s.missing_grace_ms) {
+        this.release(lease, `thread ${status}`);
+        released++;
+      }
+    }
+
+    // Resumes that could not be sent yet.
+    for (const r of this.db.prepare(`SELECT thread_id FROM resume_pending WHERE thread_id NOT IN (SELECT thread_id FROM leases)`).all() as { thread_id: string }[]) {
+      let status: string | null = null;
+      try {
+        status = await this.port.threadStatus(r.thread_id);
+      } catch {
+        continue;
+      }
+      if (status === null) this.db.prepare(`DELETE FROM resume_pending WHERE thread_id = ?`).run(r.thread_id);
+      else if (TERMINAL.has(status)) await this.maybeResume(r.thread_id);
+    }
+
+    if (s.stop_at_hard_stop) await this.enforceHardStops(now, s);
+
+    this.db.prepare(`DELETE FROM waiters WHERE last_asked_at < ?`).run(now - s.waiter_stale_ms);
+    const waiting = (this.db.prepare(`SELECT COUNT(*) AS n FROM waiters`).get() as { n: number }).n;
+    if (waiting > 0 || released > 0) await this.recheck();
+    if (now - this.lastPrune > 3_600_000) {
+      this.prune(now, s);
+      this.lastPrune = now;
+    }
+    return { released, tokens, waiting };
+  }
+
+  /**
+   * At a policy's hard stop, stop its running P2/P3 threads; they carry on once the budget
+   * allows. Each thread is judged by the account of the machine it runs on. A budget that has
+   * fallen back to tokens because account usage can't be read (missing or stale) never stops
+   * running work: only a real reading at the hard stop, or a policy that has only a token
+   * budget, does.
+   */
+  private async enforceHardStops(now: number, s: GovernorSettings): Promise<void> {
+    for (const policy of listPolicies(this.db, { enabledOnly: true })) {
+      const victims = this.db
+        .prepare(
+          `SELECT l.*, c.host_id AS host_id FROM leases l JOIN lease_policies lp ON lp.thread_id = l.thread_id
+           LEFT JOIN thread_class c ON c.thread_id = l.thread_id
+           WHERE lp.policy_id = ? AND l.status = 'running' AND l.priority >= 2`,
+        )
+        .all(policy.id) as (LeaseRow & { host_id: string | null })[];
+      const byHost = new Map<string | null, BudgetState>();
+      for (const v of victims) {
+        const host = v.host_id ?? null;
+        if (!byHost.has(host)) byHost.set(host, this.budget(policy, now, s, host));
+        const b = byHost.get(host)!;
+        if (b.fallbackReason) continue; // degraded: account usage unreadable
+        const used = Math.max(b.peak ?? 0, b.utilization);
+        if (used < policy.hard_stop_pct) continue;
+        this.event('hard_stop', { policy_id: policy.id, thread_id: v.thread_id, priority: v.priority, detail: `${Math.round(used * 1000) / 10}% of the ${b.source === 'account' ? `${b.quotaProvider} account usage` : 'token budget'} used` });
+        await this.stopForPreemption(v, 'the hard stop', s, now, policy.id);
+      }
+    }
+  }
+
+  private lastQuotaPoll = 0;
+  private lastProviderSync = -Infinity;
+
+  /**
+   * Read every provider account's usage windows in one call, record each reading (refusing bad
+   * windows), split the rise of each account's longest window among the threads that used it,
+   * and step each policy's budget level.
+   */
+  async pollQuotas(now = this.clock.now(), s = this.settings(), force = false): Promise<void> {
+    if (!force && !this.pollSoon && now - this.lastQuotaPoll < s.quota_poll_ms) return;
+    this.pollSoon = false;
+    const since = this.lastQuotaPoll;
+    this.lastQuotaPoll = now;
+    const policies = listPolicies(this.db, { enabledOnly: true });
+    const bound = new Set(policies.map((p) => p.quota_provider).filter((p): p is string => !!p));
+    // The server's own reading, then one per machine a thread runs on. An account is a provider
+    // and the account it is signed in to (by its email): the same account on two machines is one
+    // account, and machines signed in to different accounts are kept apart.
+    const hosts: (string | null)[] = [null, ...(this.db.prepare(`SELECT DISTINCT host_id FROM thread_class WHERE host_id IS NOT NULL ORDER BY host_id`).all() as { host_id: string }[]).map((r) => r.host_id)];
+    const accounts = new Map<string, { provider: string; reading: QuotaReading }>();
+    const defaultEmail = new Map<string, string>();
+    for (const host of hosts) {
+      if (host) this.knownHosts.add(host);
+      let all: Record<string, QuotaReading>;
+      try {
+        all = await this.port.usageLimits(host);
+      } catch (err) {
+        all = {};
+        this.log('warn', `reading account usage${host ? ` on ${host}` : ''} failed: ${msg(err)}`);
+      }
+      const hostKey = host ?? '';
+      const seen = new Set<string>();
+      for (const [provider, reading] of Object.entries(all)) {
+        const email = reading.status === 'ok' ? (reading.account ?? null) : null;
+        let account: string;
+        if (host === null) {
+          account = provider;
+          if (email) defaultEmail.set(provider, email);
+        } else {
+          const prior = this.db.prepare(`SELECT account FROM host_accounts WHERE provider = ? AND host = ?`).get(provider, hostKey) as { account: string } | undefined;
+          account = email ? (email === defaultEmail.get(provider) ? provider : `${provider}:${email}`) : (prior?.account ?? `${provider}@${host}`);
+        }
+        if (reading.status === 'ok') {
+          this.db
+            .prepare(
+              `INSERT INTO host_accounts (provider, host, account, email, at) VALUES (?, ?, ?, ?, ?)
+               ON CONFLICT(provider, host) DO UPDATE SET account = excluded.account, email = excluded.email, at = excluded.at`,
+            )
+            .run(provider, hostKey, account, email, now);
+        } else if (host !== null) {
+          const prior = this.db.prepare(`SELECT account FROM host_accounts WHERE provider = ? AND host = ?`).get(provider, hostKey) as { account: string } | undefined;
+          if (!prior) continue;
+          account = prior.account;
+        }
+        seen.add(provider);
+        const have = accounts.get(account);
+        if (!have || (have.reading.status !== 'ok' && reading.status === 'ok')) accounts.set(account, { provider, reading });
+      }
+      // An account this machine reported before but not now: unavailable (degraded), never guessed.
+      const expected =
+        host === null
+          ? [...bound].map((p) => ({ provider: p, account: p }))
+          : (this.db.prepare(`SELECT provider, account FROM host_accounts WHERE host = ?`).all(hostKey) as { provider: string; account: string }[]);
+      for (const e of expected) {
+        if (seen.has(e.provider) || accounts.has(e.account)) continue;
+        accounts.set(e.account, { provider: e.provider, reading: { status: 'unavailable', error: 'the provider reported no usage' } });
+      }
+    }
+    for (const [account, { provider, reading }] of accounts) {
+      // A provider that never reported usage and no policy names is simply not an account.
+      const known = this.db.prepare(`SELECT status FROM quota_state WHERE provider = ?`).get(account) as { status: string } | undefined;
+      if (reading.status !== 'ok' && !bound.has(provider) && !known) continue;
+      const before = this.windowSnapshot(account);
+      const { burn } = recordQuota(this.db, account, reading, now, s);
+      if (reading.status === 'ok') this.learnRates(account, before, since, now);
+      if (reading.status !== 'ok' && known && known.status !== 'unavailable') {
+        this.event('quota_unavailable', { detail: `${account}: ${reading.error}; new work follows the token budget and nothing running is stopped until it reads again` });
+      }
+      if (burn > 0) this.attributeBurn(account, burn, since, now);
+    }
+    // Budget levels move once per reading (with hysteresis), not on every decision. They follow
+    // the server's own account for the policy.
+    for (const policy of policies) {
+      const q = this.accountOf(policy, null);
+      if (!q || accounts.get(q)?.reading.status !== 'ok') continue;
+      const view = quotaView(this.db, q, now, s, policy);
+      const use = s.pace_line_enabled ? view.unpacedUtilization : view.utilization;
+      if (view.state === 'ok' && use !== null) stepBudgetLevel(this.db, policy, use, s);
+    }
+  }
+
+  /** Machines whose accounts have been read; a thread on a new one triggers a read on the next tick. */
+  private knownHosts = new Set<string>();
+  private pollSoon = false;
+
+  /**
+   * The account a policy's budget is read from for a thread on this machine (null host: the
+   * server's own reading). Null: the policy has no account (token budget). A machine whose
+   * accounts haven't been read yet gets an account with no reading, so its threads follow the
+   * token budget until the next read rather than someone else's account.
+   */
+  accountOf(policy: ModelPolicy, host: string | null): string | null {
+    const q = this.quotaProviderFor(policy);
+    if (!q) return null;
+    if (host === null) return q;
+    const m = this.db.prepare(`SELECT account FROM host_accounts WHERE provider = ? AND host = ?`).get(q, host) as { account: string } | undefined;
+    return m?.account ?? `${q}@${host}`;
+  }
+
+  /** Threads that ran on an account: running now, and charged tokens since a time, with their weights. */
+  private accountThreads(account: string, since: number): { running: Set<string>; usage: Map<string, number> } {
+    const pol = new Map(listPolicies(this.db).map((p) => [p.id, p]));
+    const running = new Set<string>();
+    for (const r of this.db
+      .prepare(`SELECT lp.thread_id, lp.policy_id, c.host_id FROM lease_policies lp LEFT JOIN thread_class c ON c.thread_id = lp.thread_id`)
+      .all() as { thread_id: string; policy_id: string; host_id: string | null }[]) {
+      const p = pol.get(r.policy_id);
+      if (p && this.accountOf(p, r.host_id ?? null) === account) running.add(r.thread_id);
+    }
+    const usage = new Map<string, number>();
+    for (const r of this.db
+      .prepare(
+        `SELECT u.thread_id, u.policy_id, c.host_id, SUM(u.tokens_used) AS w FROM usage_ledger u LEFT JOIN thread_class c ON c.thread_id = u.thread_id
+         WHERE u.recorded_at > ? GROUP BY u.thread_id, u.policy_id`,
+      )
+      .all(since) as { thread_id: string; policy_id: string; host_id: string | null; w: number }[]) {
+      const p = pol.get(r.policy_id);
+      if (p && this.accountOf(p, r.host_id ?? null) === account) usage.set(r.thread_id, Math.max(usage.get(r.thread_id) ?? 0, r.w));
+    }
+    return { running, usage };
+  }
+
+  private runningOn = new Map<string, number>();
+
+  private windowSnapshot(provider: string): Map<string, { pct: number; reset: number | null }> {
+    const rows = this.db.prepare(`SELECT label, accepted_pct, accepted_resets_at FROM quota_window_state WHERE provider = ?`).all(provider) as {
+      label: string;
+      accepted_pct: number | null;
+      accepted_resets_at: number | null;
+    }[];
+    return new Map(rows.filter((r) => r.accepted_pct !== null).map((r) => [r.label, { pct: r.accepted_pct!, reset: r.accepted_resets_at }]));
+  }
+
+  /**
+   * Learn how much of each window one running thread uses per minute: the rise between two
+   * readings over the threads that ran on the account meanwhile (the mean of the counts at both
+   * readings). Usage from outside the governor raises it too, which only makes the forecast careful.
+   */
+  private learnRates(provider: string, before: Map<string, { pct: number; reset: number | null }>, since: number, now: number): void {
+    const n = this.accountThreads(provider, now).running.size;
+    const prevN = this.runningOn.get(provider);
+    this.runningOn.set(provider, n);
+    if (prevN === undefined || since <= 0 || now <= since) return;
+    const threads = (prevN + n) / 2;
+    if (threads <= 0) return;
+    const minutes = (now - since) / 60_000;
+    for (const [label, after] of this.windowSnapshot(provider)) {
+      const b = before.get(label);
+      if (!b || b.reset !== after.reset) continue;
+      const sample = Math.max(0, after.pct - b.pct) / threads / minutes;
+      this.db
+        .prepare(
+          `INSERT INTO window_rates (provider, label, per_thread_per_min) VALUES (?, ?, ?)
+           ON CONFLICT(provider, label) DO UPDATE SET per_thread_per_min = 0.7 * per_thread_per_min + 0.3 * excluded.per_thread_per_min`,
+        )
+        .run(provider, label, sample);
+    }
+  }
+
+  /**
+   * Split a rise in an account's usage among the threads that ran on it since the last reading,
+   * in proportion to the tokens each was charged (equally when none were), for the per-thread
+   * daily cap.
+   */
+  private attributeBurn(provider: string, pct: number, since: number, now: number): void {
+    const { running, usage } = this.accountThreads(provider, since);
+    let shares = [...usage].map(([thread_id, w]) => ({ thread_id, w }));
+    if (!shares.length) shares = [...running].map((thread_id) => ({ thread_id, w: 1 }));
+    const total = shares.reduce((t, r) => t + r.w, 0);
+    if (!(total > 0)) return;
+    const day = accountDayBurn(this.db, provider, now).day;
+    const put = this.db.prepare(
+      `INSERT INTO thread_day_burn (thread_id, provider, day, pct) VALUES (?, ?, ?, ?)
+       ON CONFLICT(thread_id, provider, day) DO UPDATE SET pct = pct + excluded.pct`,
+    );
+    for (const r of shares) put.run(r.thread_id, provider, day.key, (pct * r.w) / total);
+  }
+
+  /**
+   * Read a thread's cumulative counters and record what's new against every policy it counts
+   * against. Cached input is weighted by cache_read_weight. The first read only sets the
+   * baseline. A counter that restarts lower (a new provider session) counts from zero again.
+   * Returns the delta.
+   */
+  async readTokens(threadId: string): Promise<number> {
+    const row = this.db.prepare(`SELECT * FROM thread_tokens WHERE thread_id = ?`).get(threadId) as
+      | { thread_id: string; policy_id: string; role: string; tokens_seen: number }
+      | undefined;
+    if (!row) return 0;
+    let counters: TokenCounters | null;
+    try {
+      counters = await this.port.tokenCounters(threadId);
+    } catch (err) {
+      this.log('warn', `reading tokens for ${threadId} failed: ${msg(err)}`);
+      return 0;
+    }
+    if (counters === null) {
+      if (row.tokens_seen < 0) this.db.prepare(`UPDATE thread_tokens SET tokens_seen = 0, updated_at = ? WHERE thread_id = ?`).run(this.clock.now(), threadId);
+      return 0;
+    }
+    const w = this.settings().cache_read_weight;
+    const counted = Math.max(0, Math.round(counters.total - (1 - w) * Math.min(counters.cached, counters.total)));
+    const now = this.clock.now();
+    const delta = row.tokens_seen < 0 ? 0 : counted >= row.tokens_seen ? counted - row.tokens_seen : counted;
+    const policies = this.threadPolicies(threadId);
+    this.db.transaction(() => {
+      if (delta > 0) for (const p of policies.length ? policies : [row.policy_id]) this.recordUsage(p, threadId, row.role, delta, now);
+      if (counted !== row.tokens_seen) this.db.prepare(`UPDATE thread_tokens SET tokens_seen = ?, updated_at = ? WHERE thread_id = ?`).run(counted, now, threadId);
+    })();
+    return delta;
+  }
+
+  recordUsage(policyId: string, threadId: string, role: string, tokens: number, at = this.clock.now()): void {
+    if (!(tokens > 0)) return;
+    this.db.prepare(`INSERT INTO usage_ledger (policy_id, thread_id, role, tokens_used, recorded_at) VALUES (?, ?, ?, ?, ?)`).run(policyId, threadId, role, Math.round(tokens), at);
+  }
+
+  async recheck(): Promise<void> {
+    try {
+      await this.port.recheck();
+    } catch (err) {
+      this.log('warn', `recheck failed: ${msg(err)}`);
+    }
+  }
+
+  // ---------------------------------------------------------------- reads
+
+  /** Learned points of a window one running thread uses per minute; null until learned. */
+  windowRate(provider: string, label: string): number | null {
+    const r = this.db.prepare(`SELECT per_thread_per_min FROM window_rates WHERE provider = ? AND label = ?`).get(provider, label) as { per_thread_per_min: number } | undefined;
+    return r ? r.per_thread_per_min : null;
+  }
+
+  lease(threadId: string): LeaseRow | undefined {
+    return this.db.prepare(`SELECT * FROM leases WHERE thread_id = ?`).get(threadId) as LeaseRow | undefined;
+  }
+
+  windowTokens(policy: ModelPolicy, now = this.clock.now()): number {
+    return (
+      this.db
+        .prepare(`SELECT COALESCE(SUM(tokens_used), 0) AS total FROM usage_ledger WHERE policy_id = ? AND recorded_at >= ?`)
+        .get(policy.id, now - policy.window_seconds * 1000) as { total: number }
+    ).total;
+  }
+
+  /** How full a policy's budget is: from the account's usage windows when available, else its token budget. */
+  budget(policy: ModelPolicy, now = this.clock.now(), s = this.settings(), host: string | null = null): BudgetState {
+    const tokens = this.windowTokens(policy, now) / policy.window_token_budget;
+    const qp = this.accountOf(policy, host);
+    if (!qp) return { source: 'tokens', fallbackReason: null, utilization: tokens, quota: null, paceMaxPriority: 3, paceReason: null, quotaProvider: null };
+    const q = quotaView(this.db, qp, now, s, policy);
+    if (q.state === 'ok' && q.utilization !== null) {
+      // A level reached stays until usage has been clearly below it for several readings.
+      // Threads started since the reading reserve inflight_reserve each, as the reading can't show them yet.
+      const startedSince = (
+        this.db
+          .prepare(`SELECT COUNT(*) AS n FROM leases l JOIN lease_policies lp ON lp.thread_id = l.thread_id WHERE lp.policy_id = ? AND l.acquired_at > ?`)
+          .get(policy.id, q.observedAt ?? now) as { n: number }
+      ).n;
+      const inflight = startedSince * s.inflight_reserve;
+      // With the pace line on, windows that have one are held to it (P2/P3 by its slack, P1 by
+      // the line plus the reserve); the fixed tier thresholds apply to the other windows. Without
+      // this a weekly window at 70% on day 6 would hold P2 although the line allows 77%.
+      const thresholdUse = s.pace_line_enabled ? (q.unpacedUtilization ?? 0) : q.utilization;
+      const utilization = Math.max(thresholdUse + inflight, levelFloor(this.db, policy));
+      const peak = Math.max(q.utilization + inflight, utilization);
+      const full = q.windows.filter((w) => w.applies && w.used >= s.p0_stop_pct).sort((x, y) => (y.resetsAt ?? Infinity) - (x.resetsAt ?? Infinity))[0];
+      const exhausted = full
+        ? { reason: `the ${qp} ${full.label} window is used up (${Math.round(full.used * 100)}%)${full.resetsAt !== null ? `; it resets at ${new Date(full.resetsAt).toISOString().slice(0, 16).replace('T', ' ')} UTC` : ''}`, until: full.resetsAt }
+        : null;
+      return { source: 'account', fallbackReason: null, utilization, peak, inflight, quota: q, paceMaxPriority: q.paceMaxPriority, paceReason: q.paceReason, quotaProvider: qp, exhausted };
+    }
+    const why = q.state === 'stale' ? `account usage last read ${Math.round((now - (q.observedAt ?? now)) / 60_000)} min ago` : `account usage unavailable (${q.error ?? 'unknown'})`;
+    return { source: 'tokens', fallbackReason: `${why}; new work follows the token budget and nothing running is stopped`, utilization: tokens, quota: q, paceMaxPriority: 3, paceReason: null, quotaProvider: qp };
+  }
+
+  load(policy: ModelPolicy, now = this.clock.now(), s = this.settings(), host: string | null = null): ModelLoad {
+    const c = this.db
+      .prepare(
+        `SELECT COUNT(*) AS active, COALESCE(SUM(CASE WHEN l.priority = 0 THEN 1 ELSE 0 END), 0) AS p0
+         FROM leases l JOIN lease_policies lp ON lp.thread_id = l.thread_id WHERE lp.policy_id = ?`,
+      )
+      .get(policy.id) as { active: number; p0: number };
+    const st = this.db.prepare(`SELECT last_launch_at, provider_hold_until, avg_turn_ms FROM model_state WHERE policy_id = ?`).get(policy.id) as
+      | { last_launch_at: number; provider_hold_until: number; avg_turn_ms: number | null }
+      | undefined;
+    const b = this.budget(policy, now, s, host);
+    // The pace line of each account window, less what work already running will still use
+    // (running threads x a thread's rate x half a turn) and what one more start would use (a
+    // turn), so a burst of starts can't run past the line. The tightest window decides.
+    let t: (NonNullable<QuotaView['tightest']> & { committed: number }) | null = null;
+    if (b.source === 'account' && s.pace_line_enabled && b.quota) {
+      const turnMs = st?.avg_turn_ms ?? s.turn_estimate_ms;
+      for (const w of b.quota.windows) {
+        if (!w.applies || !w.pace) continue;
+        const rate = this.windowRate(b.quotaProvider!, w.label);
+        const committed = rate !== null ? rate * (turnMs / 60_000) * (c.active / 2 + 1) : (b.inflight ?? 0) * 100;
+        if (!t || w.pace.slack - committed < t.slack - t.committed) t = { ...w.pace, label: w.label, committed };
+      }
+    }
+    const slack = t ? t.slack - t.committed : null;
+    let dayCap: ModelLoad['dayCap'] = null;
+    if (b.source === 'account' && b.quotaProvider) {
+      const d = accountDayBurn(this.db, b.quotaProvider, now);
+      if (d.pct >= s.account_day_cap_pct) {
+        dayCap = { reason: `${round1(d.pct)} points of the ${b.quotaProvider} account used today (daily cap ${s.account_day_cap_pct}); P2 and P3 wait for tomorrow`, until: d.day.endsAt };
+      }
+    }
+    return {
+      active: c.active,
+      activeP0: c.p0,
+      utilization: b.utilization,
+      msSinceLastLaunch: now - (st?.last_launch_at ?? 0),
+      providerHoldMs: Math.max(0, (st?.provider_hold_until ?? 0) - now),
+      paceMaxPriority: b.paceMaxPriority,
+      paceReason: b.paceReason,
+      peak: b.peak ?? b.utilization,
+      slack,
+      p1Slack: slack !== null ? slack + s.pace_reserve_pct : null,
+      slackLabel: t ? `${b.quotaProvider} ${t.label}` : null,
+      slackUsed: t ? t.allowance - t.slack : null,
+      slackCommitted: t ? t.committed : null,
+      slackAllowance: t ? t.allowance : null,
+      opensAt: t ? t.opensAt : null,
+      minSlack: s.min_slack_pct,
+      intervalFactor: launchIntervalFactor(slack, s.min_slack_pct),
+      exhausted: b.exhausted ?? null,
+      dayCap,
+      holdNew: s.hold_new_work,
+      degraded: b.fallbackReason,
+    };
+  }
+
+  event(kind: EventKind, f: Partial<{ policy_id: string | null; thread_id: string | null; priority: number | null; detail: string | null }>): void {
+    this.db
+      .prepare(`INSERT INTO governor_events (at, kind, policy_id, thread_id, priority, detail) VALUES (?, ?, ?, ?, ?, ?)`)
+      .run(this.clock.now(), kind, f.policy_id ?? null, f.thread_id ?? null, f.priority ?? null, f.detail ?? null);
+  }
+
+  private prune(now: number, s: GovernorSettings): void {
+    const cutoff = now - s.retention_days * 86_400_000;
+    const maxWindow = (this.db.prepare(`SELECT COALESCE(MAX(window_seconds), 0) AS w FROM policies`).get() as { w: number }).w * 1000;
+    this.db.prepare(`DELETE FROM usage_ledger WHERE recorded_at < ?`).run(Math.min(cutoff, now - maxWindow));
+    this.db.prepare(`DELETE FROM governor_events WHERE at < ?`).run(cutoff);
+    this.db.prepare(`DELETE FROM thread_tokens WHERE updated_at < ? AND thread_id NOT IN (SELECT thread_id FROM leases)`).run(cutoff);
+    this.db.prepare(`DELETE FROM quota_samples WHERE at < ?`).run(now - 86_400_000);
+    this.db
+      .prepare(
+        `DELETE FROM thread_class WHERE first_seen_at < ? AND source != 'set by hand' AND pinned = 0
+           AND thread_id NOT IN (SELECT thread_id FROM leases UNION SELECT thread_id FROM waiters UNION SELECT thread_id FROM resume_pending)`,
+      )
+      .run(cutoff);
+  }
+}
+
+interface LaneRow {
+  thread_id: string;
+  home_provider: string;
+  home_model: string | null;
+  current_provider: string;
+  current_model: string | null;
+  since: number;
+  return_ok_ticks: number;
+  last_tick_at: number;
+}
+
+function sameLane(a: Lane, b: Lane): boolean {
+  return a.provider === b.provider && (a.model ?? null) === (b.model ?? null);
+}
+
+/** A lane names a provider and, optionally, one model: without one it covers every model of the provider. */
+function covers(lane: Lane, actual: Lane): boolean {
+  return lane.provider === actual.provider && (lane.model === null || lane.model === actual.model);
+}
+
+function laneName(l: Lane): string {
+  return l.model ? `${l.provider} (${l.model})` : l.provider;
+}
+
+function round1(x: number): number {
+  return Math.round(x * 10) / 10;
+}
+
+export function msg(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
