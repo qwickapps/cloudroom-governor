@@ -302,6 +302,20 @@ describe("what failed on Raaj's install of 0.6.5 (Dec 19)", () => {
     await screen.findByTestId('optimus-logs');
   });
 
+  it('groups a busy child under its idle parent and keeps the parent during search', async () => {
+    const listed = [
+      makeThreadResponse({ id: 'other', title: 'Other work', status: 'idle' }),
+      makeThreadResponse({ id: 'parent', title: 'Parent work', status: 'idle' }),
+      { ...makeThreadResponse({ id: 'child', title: 'Child work', status: 'active' }), parentThreadId: 'parent' },
+    ];
+    await open('threads', await backend({ listed }));
+    const list = await screen.findByRole('list', { name: 'Threads, live' });
+    const titles = () => within(list).queryAllByRole('button', { name: /^Open / }).map(b => b.getAttribute('aria-label'));
+    expect(titles()).toEqual(['Open Parent work', 'Open Child work', 'Open Other work']);
+    fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'Child work' } });
+    expect(titles()).toEqual(['Open Parent work', 'Open Child work']);
+  });
+
   it('lists every thread that is not archived, idle ones too, and sets a preset and priority on one Optimus never saw start', async () => {
     const t0 = Date.now();
     const idle = { ...makeThreadResponse({ id: 'idle1', title: 'Write the release notes', status: 'idle', providerId: 'claude-code' }), model: 'claude-sonnet-5-5', updatedAt: t0 - 3_600_000, lastActivityAt: t0 - 3_600_000 };

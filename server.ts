@@ -789,6 +789,7 @@ export function createPlugin(options: PluginOptions = {}) {
             model: t?.model ?? c?.model ?? null,
             updatedAt: t?.lastActivityAt ?? t?.updatedAt ?? h?.since ?? null,
             child: !!t?.parentThreadId,
+            parentThreadId: t?.parentThreadId ?? null,
             priority: c?.priority ?? null,
             preset: c?.preset ?? null,
             governed: h?.governed ?? null,

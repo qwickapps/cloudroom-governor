@@ -47,7 +47,7 @@ export interface ListedRow {
   provider: string | null;
   model: string | null;
   updatedAt: number | null;
-  child: boolean;
+  parentThreadId: string | null;
   priority: number | null;
   preset: string | null;
   governed: 'running' | 'waiting' | 'stopping' | null;
@@ -72,6 +72,35 @@ export function orderThreads(rows: ListedRow[]): ListedRow[] {
   return [...rows].sort((a, b) => rank(a) - rank(b) || (b.updatedAt ?? 0) - (a.updatedAt ?? 0));
 }
 
+/** Insert each matching thread's ancestry in busy-first order, then visit each family together. */
+function families(rows: ListedRow[], query: string) {
+  const byId = new Map(rows.map(row => [row.id, row]));
+  const children = new Map<string | null, ListedRow[]>();
+  const added = new Set<string>();
+  function insert(row: ListedRow) {
+    if (added.has(row.id)) return;
+    added.add(row.id);
+    const parent = row.parentThreadId && byId.get(row.parentThreadId);
+    if (parent) insert(parent);
+    const key = parent ? parent.id : null;
+    const siblings = children.get(key) ?? [];
+    siblings.push(row);
+    children.set(key, siblings);
+  }
+  for (const row of rows) {
+    if (!query || row.title?.toLowerCase().includes(query)) insert(row);
+  }
+  const result: { row: ListedRow; depth: number }[] = [];
+  function visit(parent: string | null, depth: number) {
+    for (const row of children.get(parent) ?? []) {
+      result.push({ row, depth });
+      visit(row.id, depth + 1);
+    }
+  }
+  visit(null, 0);
+  return result;
+}
+
 export function Threads({ go, selected }: { go: Go; selected: string | null }) {
   const rpc = useGov();
   const nav = useBbNavigate();
@@ -80,13 +109,13 @@ export function Threads({ go, selected }: { go: Go; selected: string | null }) {
   const [find, setFind] = useState('');
   const rows = orderThreads(all.data ?? []);
   const q = find.trim().toLowerCase();
-  const shown = q ? rows.filter((t) => (t.title ?? '').toLowerCase().includes(q)) : rows;
-  const live = useThreadLive(shown.slice(0, 40).map((t) => t.id));
+  const shown = families(rows, q);
+  const live = useThreadLive(shown.slice(0, 40).map(({ row }) => row.id));
   if (!all.data) {
     const err = all.error;
     return <main className="op-main">{err ? <ErrorNote error={`Couldn't load: ${err}`} /> : <Loading lines={6} />}</main>;
   }
-  const current = selected ?? shown[0]?.id ?? null;
+  const current = selected ?? shown[0]?.row.id ?? null;
   const pick = current ? rows.find((t) => t.id === current) ?? null : null;
   const now = Date.now();
   const busy = rows.filter((t) => stateWord(t).text !== 'Idle').length;
@@ -109,7 +138,7 @@ export function Threads({ go, selected }: { go: Go; selected: string | null }) {
           </label>
           {shown.length === 0 && <p className="op-empty">{q ? 'No thread matches.' : 'No threads yet. Every thread that is not archived shows here.'}</p>}
           <ul className="op-stack" style={{ gap: 4 }} aria-label="Threads, live">
-            {shown.map((t) => {
+            {shown.map(({ row: t, depth }) => {
               const l = live.data?.[t.id];
               const doing = liveLine(l, now);
               const name = shortTitle(t.title) ?? 'Untitled thread';
@@ -117,11 +146,11 @@ export function Threads({ go, selected }: { go: Go; selected: string | null }) {
               const where = whereWords(t);
               const plain = [presetName(t.preset), t.priority === null ? null : `${PRIORITY_NAMES[t.priority as Priority]} priority`, where].filter(Boolean).join(' · ');
               return (
-                <li key={t.id} className="op-thread-row" aria-current={t.id === current ? 'true' : undefined}>
+                <li key={t.id} className="op-thread-row" style={{ marginInlineStart: Math.min(depth, 3) * 12 }} aria-current={t.id === current ? 'true' : undefined}>
                   <button type="button" className="op-thread-btn" onClick={() => go(`threads/${encodeURIComponent(t.id)}`)}>
                     <span className="op-grow" style={{ minWidth: 0 }}>
                       <span className="op-h3 op-ellipsis" style={{ display: 'block' }} title={t.title ?? undefined}>
-                        {name}
+                        {name}{t.parentThreadId && <span className="op-muted op-small"> · Subagent</span>}
                       </span>
                       {doing && word.text !== 'Idle' && t.governed !== 'waiting' ? (
                         <span className="op-live op-ellipsis">
