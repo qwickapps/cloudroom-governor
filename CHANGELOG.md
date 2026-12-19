@@ -35,6 +35,7 @@ Fixes from the review of 719a111:
   token budget, and the state shows on cards, the dashboard and in events.
 - Usage is read per machine; accounts are told apart by their email. Daily caps count only the
   weekly window.
+- Decisions run one at a time, so starts arriving together can't both pass a cap.
 
 ## 0.2.1 (unreleased)
 
