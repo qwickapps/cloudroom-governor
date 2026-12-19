@@ -1,6 +1,7 @@
 import { admit, allows, CAPACITY_HOLDS, holdKindFor, type Admission, type ModelLoad } from './admission.js';
 import { classify, type ClassifyInput } from './classify.js';
 import { launchIntervalFactor } from './pace.js';
+import { backoffMs, classifyFailure, type FailedTurn } from './recovery.js';
 import { globMatch, listPolicies, matchPolicies, parseLanes, upsertPolicy, type Lane } from './policies.js';
 import {
   accountDayBurn,
@@ -51,6 +52,14 @@ export interface CloudroomPort {
   models?(providerId: string): Promise<CatalogModel[]>;
   /** Ask Cloudroom to re-ask the dispatch checkpoint about every held message. */
   recheck(): Promise<void>;
+  /**
+   * Queue a failed turn to run again at `sendAt` (Cloudroom's `threads.retry`, by the failed
+   * request's id). The retry goes through the dispatch checkpoint like any start. Cloudroom
+   * continues a turn whose input the provider already took instead of re-sending it.
+   */
+  retryTurn(threadId: string, turnRequestId: string, sendAt: number, reason: string): Promise<void>;
+  /** Compact a thread's context (Cloudroom's `threads.compact`). */
+  compactThread(threadId: string): Promise<void>;
 }
 
 export interface TokenCounters {
@@ -128,6 +137,8 @@ export class GovernorCore {
     readonly port: CloudroomPort,
     readonly clock: Clock = systemClock,
     private readonly log: (level: 'info' | 'warn', msg: string) => void = () => undefined,
+    /** Jitter source for retry waits (tests pass a fixed one). */
+    private readonly rand: () => number = Math.random,
   ) {}
 
   settings(): GovernorSettings {
@@ -884,6 +895,104 @@ export class GovernorCore {
     }
   }
 
+  // ---------------------------------------------------------------- recovery
+
+  /**
+   * A turn failed. A rate limit first holds its policies (as before). Then, if recovery is on,
+   * the failure is classified and the turn is queued to run again after a backoff, through the
+   * dispatch checkpoint, so the retry waits for slots and budget like any start and can move to a
+   * fallback lane. Failures that a retry can't fix, a turn past its retry cap, a policy past its
+   * hourly retry limit (a storm), and a person's own thread (P1, unless allowed) are left for a
+   * person, with an event saying why. Each failed request is handled once, even if the event
+   * arrives twice.
+   */
+  async turnFailed(f: FailedTurn, rateLimitWindows: RateLimitWindow[] = []): Promise<void> {
+    if (f.category === 'rate-limit') this.rateLimited(f.threadId, rateLimitWindows);
+    const s = this.settings();
+    if (!s.recovery_enabled) return;
+    const now = this.clock.now();
+    const policyId = this.threadPolicies(f.threadId)[0] ?? null;
+    const v = classifyFailure(f);
+    const claimed = this.db
+      .prepare(
+        `INSERT OR IGNORE INTO recovery_attempts (request_id, thread_id, policy_id, attempt, failure, action, due_at, at, detail)
+         VALUES (?, ?, ?, ?, ?, 'pending', NULL, ?, ?)`,
+      )
+      .run(f.requestId, f.threadId, policyId, f.attemptNumber, v.cls, now, v.why);
+    if (claimed.changes === 0) return; // already handled
+    const done = (action: string, detail: string, dueAt: number | null = null) =>
+      this.db.prepare(`UPDATE recovery_attempts SET action = ?, detail = ?, due_at = ? WHERE request_id = ?`).run(action, detail, dueAt, f.requestId);
+    const priority = this.threadPriority(f.threadId);
+    const escalate = (detail: string) => {
+      done('escalated', detail);
+      this.event('recovery_escalated', { policy_id: policyId, thread_id: f.threadId, priority, detail });
+    };
+
+    if (priority === 1 && !s.recovery_retry_interactive) {
+      done('left', `${v.why}; a person's thread, left for them`);
+      return;
+    }
+    if (!v.retry) return escalate(`not retried: ${v.why}`);
+    const retriesSoFar = Math.max(0, f.attemptNumber - 1);
+    const cap = Math.min(v.maxRetries ?? s.recovery_max_attempts, s.recovery_max_attempts);
+    if (retriesSoFar >= cap) return escalate(`gave up after ${f.attemptNumber} ${f.attemptNumber === 1 ? 'try' : 'tries'}: ${v.why}`);
+    const policyIds = this.threadPolicies(f.threadId);
+    if (policyIds.length) {
+      const marks = policyIds.map(() => '?').join(',');
+      const recent = (
+        this.db
+          .prepare(`SELECT COUNT(*) AS n FROM recovery_attempts WHERE action = 'retry' AND at >= ? AND policy_id IN (${marks})`)
+          .get(now - 3_600_000, ...policyIds) as { n: number }
+      ).n;
+      if (recent >= s.recovery_storm_limit) {
+        return escalate(`not retried: ${recent} retries on ${policyIds.join(', ')} in the last hour (limit ${s.recovery_storm_limit}); ${v.why}`);
+      }
+    }
+
+    let status: string | null;
+    try {
+      status = await this.port.threadStatus(f.threadId);
+    } catch (err) {
+      return escalate(`not retried: couldn't read the thread (${msg(err)}); ${v.why}`);
+    }
+    if (status === null) {
+      done('gone', 'the thread no longer exists');
+      return;
+    }
+    if (status === 'active') {
+      // Something newer is already running on the thread: replaying the old turn would repeat work.
+      done('superseded', `the thread is running again; ${v.why}`);
+      return;
+    }
+
+    let wait = backoffMs(retriesSoFar + 1, s.recovery_backoff_ms, s.recovery_backoff_max_ms, this.rand);
+    if (v.cls === 'rate-limit' && policyIds.length) {
+      const marks = policyIds.map(() => '?').join(',');
+      const until = (
+        this.db.prepare(`SELECT COALESCE(MAX(provider_hold_until), 0) AS u FROM model_state WHERE policy_id IN (${marks})`).get(...policyIds) as { u: number }
+      ).u;
+      // No point retrying before the provider lifts the limit; the checkpoint would only hold it.
+      wait = Math.max(wait, until - now);
+    }
+    if (v.compact) {
+      try {
+        await this.port.compactThread(f.threadId);
+      } catch (err) {
+        return escalate(`not retried: compacting the context failed (${msg(err)}); ${v.why}`);
+      }
+    }
+    const dueAt = now + wait;
+    const nth = retriesSoFar + 1;
+    try {
+      await this.port.retryTurn(f.threadId, f.requestId, dueAt, `${REASON_PREFIX}: retry ${nth} after ${v.why}`);
+    } catch (err) {
+      return escalate(`retry failed to queue (${msg(err)}); ${v.why}`);
+    }
+    const detail = `${v.why}; retry ${nth} of ${cap}${v.compact ? ' after compacting' : ''} in ${Math.round(wait / 1000)} s`;
+    done('retry', detail, dueAt);
+    this.event('retry_scheduled', { policy_id: policyId, thread_id: f.threadId, priority, detail });
+  }
+
   /** Policies a thread counts against: its current lease's, else the one it was last classified under. */
   private threadPolicies(threadId: string): string[] {
     const lp = (this.db.prepare(`SELECT policy_id FROM lease_policies WHERE thread_id = ?`).all(threadId) as { policy_id: string }[]).map((r) => r.policy_id);
@@ -1475,6 +1584,7 @@ export class GovernorCore {
     const maxWindow = (this.db.prepare(`SELECT COALESCE(MAX(window_seconds), 0) AS w FROM policies`).get() as { w: number }).w * 1000;
     this.db.prepare(`DELETE FROM usage_ledger WHERE recorded_at < ?`).run(Math.min(cutoff, now - maxWindow));
     this.db.prepare(`DELETE FROM governor_events WHERE at < ?`).run(cutoff);
+    this.db.prepare(`DELETE FROM recovery_attempts WHERE at < ?`).run(cutoff);
     this.db.prepare(`DELETE FROM thread_tokens WHERE updated_at < ? AND thread_id NOT IN (SELECT thread_id FROM leases)`).run(cutoff);
     this.db.prepare(`DELETE FROM quota_samples WHERE at < ?`).run(now - 86_400_000);
     this.db

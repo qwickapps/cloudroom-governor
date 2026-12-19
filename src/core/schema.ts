@@ -229,6 +229,20 @@ export const MIGRATIONS: string[] = [
   )`,
   // When a held message is expected to be sent again (null: when capacity frees).
   `ALTER TABLE waiters ADD COLUMN send_at INTEGER`,
+  // Recovery: one row per failed turn (by its request id, so a repeated event is handled once),
+  // with what the governor did about it.
+  `CREATE TABLE IF NOT EXISTS recovery_attempts (
+    request_id TEXT PRIMARY KEY,
+    thread_id TEXT NOT NULL,
+    policy_id TEXT,
+    attempt INTEGER NOT NULL,
+    failure TEXT NOT NULL,
+    action TEXT NOT NULL,
+    due_at INTEGER,
+    at INTEGER NOT NULL,
+    detail TEXT
+  )`,
+  `CREATE INDEX IF NOT EXISTS recovery_attempts_by_time ON recovery_attempts (at)`,
   // Presets: how capable a thread's model must be, as an ordered list of lanes. Seeded as examples.
   `CREATE TABLE IF NOT EXISTS presets (
     id TEXT PRIMARY KEY,

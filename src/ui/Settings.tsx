@@ -87,6 +87,12 @@ const SETTING_LABELS: Record<keyof GovernorSettings, [string, string?]> = {
   pace_line_enabled: ['Hold P2/P3 to each window\'s pace line', 'day N of a week allows N/7 of it, less the reserve; starts slow down near the line'],
   p0_stop_pct: ['Account usage at which even P0 waits', '0 to 1; the provider would refuse it past this'],
   default_preset: ['Preset for new threads', 'A preset id (super-smart, smart, average, lightweight), or empty: a new thread keeps the model it was given'],
+  recovery_enabled: ['Try failed turns again by themselves', 'network, provider and app-restart failures; each retry still waits for budget'],
+  recovery_max_attempts: ['Most retries of one turn'],
+  recovery_backoff_ms: ['Wait before the first retry (ms)', 'doubles for each further retry'],
+  recovery_backoff_max_ms: ['Longest wait between retries (ms)'],
+  recovery_storm_limit: ['Most retries per policy in an hour', 'past this, failures are left for you'],
+  recovery_retry_interactive: ['Also retry your own (P1) threads', 'off: you see the failure and decide'],
 };
 
 export function SettingsView() {

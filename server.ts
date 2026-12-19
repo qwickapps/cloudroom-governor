@@ -5,6 +5,7 @@ import {
   defineRpcContract,
   type MessageDispatchHookContext,
   type MessageDispatchHookDecision,
+  type PluginTurnFailedEvent,
   type RoomPluginApi,
 } from '@cloudroom-dev/plugin-sdk';
 import { z } from 'zod';
@@ -12,6 +13,7 @@ import { GovernorCore, msg, systemClock, type Clock, type CloudroomPort, type Di
 import { explain, pools, simulate, type Change } from './src/core/insight.js';
 import { deletePreset, EFFORTS, getPreset, listPresets, PresetError, tagModel, upsertPreset, type CatalogModel } from './src/core/presets.js';
 import { readingFromUsageLimits } from './src/core/quota.js';
+import type { FailedTurn } from './src/core/recovery.js';
 import {
   coercePolicyInput,
   deletePolicy,
@@ -167,6 +169,26 @@ export function sdkPort(bb: RoomPluginApi): CloudroomPort {
     async recheck() {
       await bb.experimental_hooks.recheck('message.dispatch');
     },
+    async retryTurn(threadId, turnRequestId, sendAt, reason) {
+      await bb.sdk.threads.retry({ threadId, turnRequestId, sendAt, reason });
+    },
+    async compactThread(threadId) {
+      await bb.sdk.threads.compact({ threadId });
+    },
+  };
+}
+
+/** Map Cloudroom's `turn.failed` event onto recovery's input. */
+export function failedTurn(event: PluginTurnFailedEvent): FailedTurn {
+  return {
+    threadId: event.threadId,
+    requestId: event.requestId,
+    category: event.errorInfo?.category ?? null,
+    httpStatus: event.errorInfo?.httpStatusCode ?? null,
+    inputAccepted: event.inputAccepted === true,
+    attemptNumber: typeof event.attemptNumber === 'number' && event.attemptNumber >= 1 ? event.attemptNumber : 1,
+    interruptionReason: event.interruptionReason ?? null,
+    turnStartedBeforeBoot: event.turnStartedBeforeBoot === true,
   };
 }
 
@@ -266,10 +288,13 @@ export function createPlugin(options: PluginOptions = {}) {
         changed();
       }
     });
-    bb.events.on('turn.failed', (event) => {
-      if (event.errorInfo?.category !== 'rate-limit') return;
+    bb.events.on('turn.failed', async (event) => {
       const windows = (event.rateLimits?.windows ?? []).map((w) => ({ status: (w.status as string | undefined) ?? null, resetsAtMs: w.resetsAtMs ?? null }));
-      core.rateLimited(event.threadId, windows);
+      try {
+        await core.turnFailed(failedTurn(event), windows);
+      } catch (err) {
+        bb.log.warn(`handling the failed turn on ${event.threadId} failed: ${msg(err)}`);
+      }
       changed();
     });
 

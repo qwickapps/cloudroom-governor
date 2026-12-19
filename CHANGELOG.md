@@ -24,6 +24,21 @@ who goes first.
 - A thread moved to another lane stops counting as waiting on the old one.
 - CLI: `preset list|set|delete`, `thread-preset`, `models`, `model tag`, `reserve`, `release`,
   `spawn --preset`; rpcs for presets and a thread's preset. The dashboard shows each thread's preset.
+## Unreleased
+
+Recovery from failed turns.
+
+- A turn that fails on the network, the provider or an app restart is retried by itself with
+  `threads.retry` after a backoff (30 s, doubling, ±20% jitter, at most 3 retries). The retry
+  goes through the checkpoint, so it waits for budget and can move to a fallback lane.
+- A rate-limited turn is retried once the provider's limit lifts (it used to stay failed).
+- A full context window is compacted, then retried once.
+- Left for a person, with a `recovery_escalated` event: failures a retry can't fix (auth,
+  billing, bad request ...), a turn past its retry cap, a policy past 12 retries in an hour, a
+  turn that began before the machine last booted, and a retry that can't be queued.
+- A person's own (P1) threads are not retried unless `recovery_retry_interactive` is on.
+- Settings: `recovery_enabled`, `recovery_max_attempts`, `recovery_backoff_ms`,
+  `recovery_backoff_max_ms`, `recovery_storm_limit`, `recovery_retry_interactive`.
 
 ## 0.4.0 (unreleased)
 

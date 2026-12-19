@@ -140,6 +140,8 @@ class SimCloud implements CloudroomPort {
     t.model = model ?? this.scenario.providers.find((p) => p.id === providerId)!.defaultModel;
   }
   async recheck(): Promise<void> {}
+  async retryTurn(): Promise<void> {}
+  async compactThread(): Promise<void> {}
 }
 
 const TIER: Record<ThreadSpec['kind'], string> = { director: 'P0', user: 'P1', agent: 'P2', loop: 'P3' };

@@ -124,7 +124,9 @@ export type EventKind =
   | 'preset_set'
   | 'preset_updated'
   | 'reserved'
-  | 'reserve_released';
+  | 'reserve_released'
+  | 'retry_scheduled'
+  | 'recovery_escalated';
 
 export interface GovernorEvent {
   id: number;

@@ -47,6 +47,7 @@
 | `src/core/insight.ts` | Read-only views: the pool registry, `explain` and `simulate`. |
 | `src/core/presets.ts` | Presets, model catalogs and tags, and whether a lane fits a preset's needs. |
 | `src/core/policies.ts`, `settings.ts` | Validation and storage. |
+| `src/core/recovery.ts` | Failed turns: what kind of failure, whether to retry, and the backoff (pure). |
 | `src/core/quota.ts` | Account usage windows: reading checks, storage, staleness, projection, pace line per window, daily burn. |
 | `src/core/stats.ts` | The dashboard snapshot, including providers no policy covers. |
 | `src/core/schema.ts` | Append-only migrations and seed policies. |
@@ -271,6 +272,37 @@ A held message is not lost: Cloudroom keeps it queued and asks again on `recheck
   `pace_line_enabled` is off). At `hard_stop_pct` of any window only P0 starts and running P2/P3
   threads are stopped (with `stop_at_hard_stop`).
 
+## Recovery from failed turns
+
+On `turn.failed`, after a rate limit has held its policies, `GovernorCore.turnFailed` classifies
+the failure (`src/core/recovery.ts`) from Cloudroom's `errorInfo.category`, else its HTTP status,
+and from `interruptionReason` / `turnStartedBeforeBoot`:
+
+| Kind | Categories | What happens |
+|---|---|---|
+| transient | `connection-failed`, `stream-disconnected`, `overloaded`, `internal`, `max-output-tokens`, HTTP 5xx and 408 | retried |
+| restart | the app restarted mid-turn | retried, unless the turn began before the machine last booted (then left for a person) |
+| rate-limit | `rate-limit`, HTTP 429 | retried once the provider's limit lifts |
+| context | `context-window-exceeded` | compacted (`threads.compact`), then one retry |
+| fatal | `unauthorized`, `billing`, `policy`, `bad-request`, `sandbox`, `budget-exceeded`, `max-turns`, `too-many-failed-attempts`, ... | left for a person |
+| unknown | anything else, or nothing reported | one retry |
+
+A retry is `threads.retry` by the failed request's id with a `sendAt` after the backoff
+(`recovery_backoff_ms`, doubling per retry up to `recovery_backoff_max_ms`, ±20% jitter). Cloudroom
+keeps it queued, then dispatches it through `message.dispatch`, so the governor admits, paces and
+moves it like any start: recovery has no limiter of its own. Cloudroom continues a turn whose
+input the provider already took rather than re-sending it.
+
+Guards: each failed request is handled once (`recovery_attempts`, keyed by request id); a turn gets
+at most `recovery_max_attempts` retries (Cloudroom's `attemptNumber` counts the whole chain);
+a policy past `recovery_storm_limit` retries in an hour sends further failures to a person; a
+thread that is gone or already running again is left alone; P1 threads (a person's own) are only
+retried with `recovery_retry_interactive`. Everything not retried gets a `recovery_escalated`
+event. The Director is P0 and is retried like other agent work.
+
+Not covered yet: turns that hang without failing, providers that are down before any turn fails
+there, and the governor or Cloudroom itself stopping.
+
 ## Scope: a start gate
 
 The governor decides when a turn may start, and on which lane. It does not cut short a running
@@ -297,9 +329,10 @@ per thread), `usage_ledger` (token deltas per policy), `quota_samples` and `quot
 usage readings), `quota_window_state` (per window: accepted reading, projection, latches),
 `budget_levels`, `window_rates` (learned use per running thread), `quota_day_burn` and
 `thread_day_burn` (daily caps), `thread_lanes` (threads moved off their home lane),
-`auto_policy_seen`, `reservations` (forecast turns per running thread and account pool),
-`host_accounts` (which account each provider is signed in to per machine), `presets`,
-`model_caps` (catalogs and your tags), `governor_events`,
+`auto_policy_seen`, `recovery_attempts` (each failed turn and what was done), `reservations`
+(forecast turns per running thread and account pool), `host_accounts` (which account each
+provider is signed in to per machine), `presets`, `model_caps` (catalogs and your tags),
+`governor_events`,
 `governor_settings`. Events and the ledger are pruned after
 `retention_days`.
 
@@ -330,6 +363,8 @@ fake host in `@cloudroom-dev/plugin-sdk/testing`), not against a running install
   `initiator` is `user` for a message a person sent.
 - `turn.failed` carries `errorInfo.category === 'rate-limit'` and `rateLimits.windows[]` with
   `status` and `resetsAtMs`.
+- After `turn.failed` the thread reads `error` or `idle`, not `active`; `threads.retry` with a
+  `sendAt` queues the retry and dispatches it through `message.dispatch` at that time.
 - Director threads have `originPluginId: 'director'` and Automations threads `'automations'`.
 
 The live check (`scripts/validate-live.mjs`) exercises all of these on a real install.
