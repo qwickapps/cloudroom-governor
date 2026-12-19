@@ -1,9 +1,9 @@
-# Cloudroom usage governor
+# Optimus: the Cloudroom usage governor
 
 A Cloudroom plugin that keeps each model's thread count, launch rate and usage under control,
 paces every provider account so it lasts until it resets, moves held agent work to other models
 that have room, and always leaves room for P0 work. It installs from Cloudroom's Plugins page and adds
-a **Usage governor** page with a dashboard and settings.
+an **Optimus** page with a dashboard and settings.
 
 Every message that starts a turn passes through Cloudroom's dispatch checkpoint, and the
 governor answers it: start now, or wait (with the reason on the message's queued card). No
@@ -61,7 +61,7 @@ Seeded policies (from the spec, edit them to match your setup):
 | `hermes` | `acp-hermes-agent` / any, account unknown until you set one | 12 (2) | 5M tokens per 1 h | 1.5 s |
 
 Policy, setting and P0 changes are refused from inside a thread, so agents can't raise their own
-tier or loosen limits by accident; you make them from the Usage governor page or a terminal.
+tier or loosen limits by accident; you make them from the Optimus page or a terminal.
 
 ## Does it work?
 

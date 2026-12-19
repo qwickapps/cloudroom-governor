@@ -28,7 +28,7 @@ export function GovernorPage({ subPath }: PluginNavPanelProps) {
 export default definePluginApp((app) => {
   app.slots.navPanel({
     id: 'governor',
-    title: 'Usage governor',
+    title: 'Optimus',
     icon: 'ChartColumn',
     path: PANEL_PATH,
     component: GovernorPage,
@@ -36,7 +36,7 @@ export default definePluginApp((app) => {
   app.slots.settingsSection({
     id: 'policies',
     title: 'Policies and settings',
-    description: 'Caps, reserve, pacing and budgets per model. The dashboard is in the sidebar under Usage governor.',
+    description: 'Caps, reserve, pacing and budgets per model. The dashboard is in the sidebar under Optimus.',
     component: SettingsView,
   });
 });

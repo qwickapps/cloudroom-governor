@@ -38,7 +38,7 @@ export function Dashboard() {
       {error && <div className="text-sm text-destructive">Last refresh failed: {error}</div>}
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-5">
         <Kpi value={t.running} label="Running threads" />
-        <Kpi value={t.waiting} label="Held by the governor" />
+        <Kpi value={t.waiting} label="Held by Optimus" />
         <Kpi value={t.admitted24h} label="Started (24h)" />
         <Kpi value={t.preempted24h} label="Preempted (24h)" />
         <Kpi value={t.rateLimited24h} label="Rate limited (24h)" />
@@ -56,14 +56,14 @@ export function Dashboard() {
         </span>
       </div>
       <p className="text-xs text-muted-foreground">
-        The governor decides when a turn may start. A turn that is already running is not cut short, except that at a hard stop running P2 and P3
+        Optimus decides when a turn may start. A turn that is already running is not cut short, except that at a hard stop running P2 and P3
         threads are stopped and asked to carry on later.
       </p>
       {snap.ungoverned.length > 0 && (
         <div className="rounded-lg border border-amber-500/50 p-3 text-xs text-foreground" data-testid="ungoverned">
           <span className="font-semibold">Not governed:</span>{' '}
           {snap.ungoverned.map((u) => `${u.provider}${u.models.length ? ` (${u.models.join(', ')})` : ''}`).join(' · ')}. No policy covers every model of
-          these providers, so their threads run without limits. The governor adds a policy for each by itself unless that is turned off in Settings or you deleted its policy; you can also add one in Settings.
+          these providers, so their threads run without limits. Optimus adds a policy for each by itself unless that is turned off in Settings or you deleted its policy; you can also add one in Settings.
         </div>
       )}
       {snap.lanes.length > 0 && (

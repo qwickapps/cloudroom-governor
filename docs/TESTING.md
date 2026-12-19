@@ -110,7 +110,7 @@ intended provider and model. This is a fixture: it has not been shown on a live 
 
 ## Pages (`test/app`)
 
-Renders the Usage governor page with the SDK's app harness (jsdom), backed by a real plugin
+Renders the Optimus page with the SDK's app harness (jsdom), backed by a real plugin
 backend in the fake host, so the pages and the rpc contract are tested together: slots and the
 P0 reserve, running/held tables, changing a tier, opening a thread, realtime refresh, saving and
 rejecting a policy, adding and deleting one, saving global settings.

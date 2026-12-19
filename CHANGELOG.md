@@ -5,6 +5,9 @@
 Presets and priority: the governor picks a thread's model from what it needs, separately from
 who goes first.
 
+- The plugin is now called Optimus on its page, in the sidebar and in held-message reasons
+  ("Optimus: <reason>"). Its plugin id, `room-cli usage-governor` commands, skill and data are
+  unchanged, so an existing install keeps its policies and history.
 - Presets: Super Smart, Smart, Average and Lightweight to start with (examples to edit), each an
   ordered list of models, a reasoning effort and needs (vision, long_context, or your own tags).
   `default_preset` gives new threads one; it is off until you set it.

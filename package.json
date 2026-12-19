@@ -10,8 +10,8 @@
     "roomPluginSdk": ">=0.6.0 <1"
   },
   "room": {
-    "name": "Usage governor",
-    "description": "Caps threads per model, paces launches, keeps a reserve for Director and emergency work, and shows usage on a dashboard.",
+    "name": "Optimus",
+    "description": "Optimus, the usage governor: caps threads per model, paces launches, keeps a reserve for Director and emergency work, and shows usage on a dashboard.",
     "branding": {
       "icon": "ChartColumn"
     },

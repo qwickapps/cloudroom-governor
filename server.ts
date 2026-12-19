@@ -443,7 +443,7 @@ function json(v: unknown) {
  */
 function operatorOnly(ctx: { threadId?: string }, what: string): void {
   if (ctx.threadId) {
-    throw new PluginCliError(`${what} is not allowed from inside a thread; ask the user to do it from the Usage governor page or a terminal`, {
+    throw new PluginCliError(`${what} is not allowed from inside a thread; ask the user to do it from the Optimus page or a terminal`, {
       code: 'operator_only',
     });
   }

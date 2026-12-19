@@ -112,7 +112,7 @@ export interface DispatchInput extends ClassifyInput {
 export type Decision = { action: 'proceed' } | { action: 'wait'; reason: string; sendAt?: number | null };
 
 /** Prefix on every reason the queued-message card shows. */
-export const REASON_PREFIX = 'Usage governor';
+export const REASON_PREFIX = 'Optimus';
 
 const TERMINAL = new Set(['idle', 'error']);
 

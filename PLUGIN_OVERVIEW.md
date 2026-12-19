@@ -23,7 +23,7 @@ The plugin answers Cloudroom's message dispatch checkpoint, so it decides when a
 
 ## Settings
 
-Open the Usage governor page and choose Settings, or the Usage governor section in Cloudroom's settings.
+Open the Optimus page and choose Settings, or the Optimus section in Cloudroom's settings.
 
 ## CLI
 

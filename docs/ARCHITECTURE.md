@@ -313,7 +313,7 @@ then runs there.
 
 ## Who can change what
 
-Policies, settings, P0 and other threads' tiers can be changed from the Usage governor page, or
+Policies, settings, P0 and other threads' tiers can be changed from the Optimus page, or
 with `room-cli usage-governor` from a terminal. From inside a thread these commands are refused,
 and a thread may only lower its own tier. Cloudroom tells the plugin which thread a command runs
 in; on a single-user install the app, a terminal and an agent share the same sign-in, so an agent

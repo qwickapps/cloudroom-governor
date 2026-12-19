@@ -34,7 +34,7 @@ describe('GovernorCore.decide', () => {
     const d = await core.decide(input('t2'));
     expect(d.action).toBe('wait');
     if (d.action === 'wait') {
-      expect(d.reason).toMatch(/^Usage governor: Local Qwen: pacing launches/);
+      expect(d.reason).toMatch(/^Optimus: Local Qwen: pacing launches/);
       expect(d.sendAt).toBe(clock.t + 2000);
     }
     clock.advance(2000);
