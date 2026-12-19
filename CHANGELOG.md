@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.6.2 (unreleased)
+
+- **One way into Ask:** the overview's own "Ask Optimus anything" box is gone; the Ask Optimus
+  button at the bottom right (and Cmd/Ctrl+K) opens the panel on every page, with its suggested
+  questions. "Ask about this thread" and "Change this proposal" still open it with the question.
+
 ## 0.6.1 (unreleased)
 
 - **Usage checks no longer pile on top of Cloudroom's own:** Optimus reads account usage from

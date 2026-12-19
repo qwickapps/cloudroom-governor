@@ -1,2 +1,2 @@
 // The plugin's version, shown in the page footer. A test keeps it equal to package.json.
-export const VERSION = '0.6.1';
+export const VERSION = '0.6.2';

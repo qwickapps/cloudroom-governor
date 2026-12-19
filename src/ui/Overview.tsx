@@ -1,4 +1,3 @@
-import { useState, type FormEvent } from 'react';
 import type { ChangeRecord } from '../core/changes.js';
 import { modelLabel, providerLabel, PRIORITY_NAMES } from '../core/labels.js';
 import type { PolicyStats, StatusSnapshot, ThreadRow } from '../core/stats.js';
@@ -151,19 +150,12 @@ export function Overview({ go }: { go: Go }) {
   const status = useLive(async () => (await rpc.call('status', null)) as StatusSnapshot, [rpc], 10_000);
   const pending = useLive(async () => (await rpc.call('changes.list', { status: ['proposed'], limit: 5 })) as { changes: ChangeRecord[] }, [rpc]);
   const sources = useLive(async () => ((await rpc.call('sources.list', null)) as { sources: { source: { kind: string }; routes: unknown[]; label: string }[] }).sources, [rpc], 60_000);
-  const [q, setQ] = useState('');
   const ask = useAsk();
   const snap = status.data;
   if (!snap) return <main className="op-main">{status.error ? <ErrorNote error={`Couldn't load: ${status.error}`} /> : <Loading lines={5} />}</main>;
   const rows = accountRows(snap);
   const proposals = pending.data?.changes ?? [];
   const h = headline(snap, rows, proposals.length);
-  const firstWaiting = snap.waiting[0];
-  const submit = (e: FormEvent) => {
-    e.preventDefault();
-    ask(q.trim() || `Why is ${firstWaiting?.title ?? 'a thread'} waiting?`);
-    setQ('');
-  };
   return (
     <main className="op-main" data-testid="optimus-overview">
       <ErrorNote error={status.error ? `Last refresh failed: ${status.error}` : null} />
@@ -176,27 +168,6 @@ export function Overview({ go }: { go: Go }) {
           <h1 className="op-h1">{h.title}</h1>
           <p className="op-lead">{h.lead}</p>
         </div>
-        <form className="op-card op-hero-ask op-stack" onSubmit={submit}>
-          <label htmlFor="op-ask" className="op-label">
-            Ask Optimus anything
-          </label>
-          <div className="op-inline" style={{ flexWrap: 'nowrap' }}>
-            <input id="op-ask" className="op-input op-grow" value={q} onChange={(e) => setQ(e.target.value)} placeholder={firstWaiting ? `Why is ${firstWaiting.title ?? 'that thread'} waiting?` : 'Which preset uses the most this week?'} />
-            <button type="submit" className="op-btn op-btn-primary">
-              Ask
-            </button>
-          </div>
-          <div className="op-inline">
-            {firstWaiting && (
-              <button type="button" className="op-chip" onClick={() => go(`threads/${encodeURIComponent(firstWaiting.thread_id)}`)}>
-                Why is a thread waiting?
-              </button>
-            )}
-            <button type="button" className="op-chip" onClick={() => ask('Keep background work off Claude until the week resets.')}>
-              Keep background work off Claude
-            </button>
-          </div>
-        </form>
       </section>
 
       <Card label="op-acc-h">

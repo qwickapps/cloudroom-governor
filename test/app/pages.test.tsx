@@ -146,14 +146,18 @@ describe('overview', () => {
     await waitFor(() => expect(screen.getByRole('heading', { level: 1 }).textContent).toMatch(/1 thread running/));
   });
 
-  it('sends a question from the overview into the Ask panel, which stays on every page', async () => {
+  it('has one way into Ask, the button at the bottom right, which opens the panel on every page', async () => {
     const b = await backend();
     await open('', b);
     await screen.findByTestId('optimus-overview');
     expect(screen.queryByRole('tab', { name: 'Ask' })).toBeNull();
-    fireEvent.change(screen.getByLabelText('Ask Optimus anything'), { target: { value: 'why so slow?' } });
-    fireEvent.submit(screen.getByLabelText('Ask Optimus anything').closest('form')!);
+    // Raaj, Dec 19: the overview's own "Ask Optimus anything" box doubled the button. It's gone.
+    expect(screen.queryByLabelText('Ask Optimus anything')).toBeNull();
+    expect(screen.getAllByRole('button', { name: 'Ask Optimus' })).toHaveLength(1);
+    fireEvent.click(screen.getByRole('button', { name: 'Ask Optimus' }));
     const dock = await screen.findByRole('complementary', { name: 'Ask Optimus' });
+    fireEvent.change(within(dock).getByLabelText('Message Optimus'), { target: { value: 'why so slow?' } });
+    fireEvent.click(within(dock).getByRole('button', { name: 'Send' }));
     await within(dock).findByText('why so slow?');
     await within(dock).findByText(/threads are running/);
     fireEvent.click(within(dock).getByRole('button', { name: 'Close Ask Optimus' }));

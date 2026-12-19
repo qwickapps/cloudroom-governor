@@ -467,9 +467,6 @@
   flex-direction: column;
   gap: 10px;
 }
-.op-hero-ask {
-  flex: 1 1 340px;
-}
 .op-legend {
   display: flex;
   flex-wrap: wrap;
