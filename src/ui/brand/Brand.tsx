@@ -4,7 +4,7 @@
 // Wall-E can use them by setting its own variables.
 
 import type { ReactNode } from 'react';
-import { brandLinks, copyright, QWICKAPPS, type ProductInfo } from './brand.js';
+import { brandLinks, copyright, QWICKAPPS, type ProductInfo } from './brand-info.js';
 
 /** The rounded product tile. Pass the glyph (paths on a 24×24 grid, drawn in white). */
 export function ProductMark({ size = 28, children, label }: { size?: number; children: ReactNode; label?: string }) {

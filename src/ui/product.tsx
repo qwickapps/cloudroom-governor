@@ -1,7 +1,7 @@
 // Optimus as a QwickApps product: its name, version and tagline, and its mark.
 import { VERSION } from '../version.js';
 import { ProductMark } from './brand/Brand.js';
-import type { ProductInfo } from './brand/brand.js';
+import type { ProductInfo } from './brand/brand-info.js';
 
 export const OPTIMUS: ProductInfo = {
   name: 'Optimus',

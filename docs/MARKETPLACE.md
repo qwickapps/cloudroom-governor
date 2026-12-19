@@ -16,7 +16,7 @@ deliberate act by the owner.
 | Banner / first screenshot | `assets/banner.png` (1280×640) | made by `python3 scripts/make-banner.py` |
 | Store category | `roomMarketplace.category` | `token-usage-and-limits` |
 | Publisher, homepage, issues | `author`, `homepage`, `bugs` | QwickApps, this repository |
-| In-app footer: version, copyright, terms, privacy, qwickapps.com | `src/ui/brand/brand.ts` | shared with Wall-E |
+| In-app footer: version, copyright, terms, privacy, qwickapps.com | `src/ui/brand/brand-info.ts` | shared with Wall-E |
 
 `test/plugin/branding.test.ts` checks all of this on every run (files exist, SVGs carry no script,
 lengths and the category are valid, the shown version matches `package.json`).
@@ -24,7 +24,7 @@ lengths and the category are valid, the shown version matches `package.json`).
 ## Before publishing
 
 1. Make sure https://qwickapps.com/terms, https://qwickapps.com/privacy and
-   https://qwickapps.com/contact exist, or change them in `src/ui/brand/brand.ts`.
+   https://qwickapps.com/contact exist, or change them in `src/ui/brand/brand-info.ts`.
 2. Decide the license. `package.json` says `UNLICENSED` (all rights reserved), and `private: true`.
 3. Take two or three real screenshots of the Optimus page (Overview, Threads, Ask panel) at
    1280×800 or so, PNG. The store shows up to six.
