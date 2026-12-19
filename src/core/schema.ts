@@ -244,6 +244,8 @@ export const MIGRATIONS: string[] = [
   )`,
   `CREATE INDEX IF NOT EXISTS recovery_attempts_by_time ON recovery_attempts (at)`,
   // Presets: how capable a thread's model must be, as an ordered list of lanes. Seeded as examples.
+  // Shipped: never edit these two statements (Cloudroom records each one's hash). Hermes lead was
+  // since removed from the fleet; repoint.ts moves seeded lanes to the harness that offers the model.
   `CREATE TABLE IF NOT EXISTS presets (
     id TEXT PRIMARY KEY,
     name TEXT NOT NULL,
@@ -258,8 +260,8 @@ export const MIGRATIONS: string[] = [
   `INSERT OR IGNORE INTO presets (id, name, description, lanes, effort, needs, step_down, position, updated_at) VALUES
     ('super-smart', 'Super Smart', 'Hard design, tricky bugs, big refactors', 'claude-code:claude-opus-5-5, codex:gpt-6-astra', 'high', 'long_context', NULL, 0, 0),
     ('smart', 'Smart', 'Most coding and reviews', 'claude-code:claude-sonnet-5-5, codex:gpt-6-astra, claude-code:claude-opus-5-5', 'medium', '', NULL, 1, 0),
-    ('average', 'Average', 'Tests, triage, routine edits', 'acp-hermes-agent:custom:qwen4-think:default_model, codex:gpt-6-astra', NULL, '', NULL, 2, 0),
-    ('lightweight', 'Lightweight', 'Docs, notes, summaries', 'acp-hermes-agent:custom:qwen4-local:default_model, claude-code:claude-haiku-5-5', 'low', '', NULL, 3, 0)`,
+    ('average', 'Average', 'Tests, triage, routine edits', 'acp-hermes-lead:custom:qwen4-think:default_model, codex:gpt-6-astra', NULL, '', NULL, 2, 0),
+    ('lightweight', 'Lightweight', 'Docs, notes, summaries', 'acp-hermes-lead:custom:qwen4-local:default_model, claude-code:claude-haiku-5-5', 'low', '', NULL, 3, 0)`,
   // A thread's preset, and why its priority was set by hand.
   `ALTER TABLE thread_class ADD COLUMN preset TEXT`,
   `ALTER TABLE thread_class ADD COLUMN priority_reason TEXT`,

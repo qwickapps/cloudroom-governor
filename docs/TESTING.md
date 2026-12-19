@@ -204,7 +204,9 @@ check passed.
   harness offering the same model, as one undoable change, once; a harness that is only not ready
   left alone; a removed harness with no replacement named as removed; no move to a non-sibling or
   between two equal siblings.
-- `migrations.test.ts`: migrations run twice without change, a database where another build ran a
-  different migration at the same number is repaired, and a deleted seed preset isn't re-seeded.
+- `migrations.test.ts`: migrations run twice without change, a deleted seed preset isn't
+  re-seeded, and, migrating as Cloudroom does (each statement's hash recorded by index), every
+  installed build in `test/fixtures/shipped-migrations.json` upgrades with its data kept, while an
+  edited shipped statement is refused. Append to that fixture when a build ships; never edit it.
 - `test/plugin/branding.test.tsx`: store listing rules, the private licence and package contents,
   the footer's links (no source link) and version.

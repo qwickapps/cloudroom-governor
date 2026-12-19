@@ -1,3 +1,6 @@
+import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import Database from 'better-sqlite3';
 import { describe, expect, it } from 'vitest';
 import { MIGRATIONS, runMigrations } from '../../src/core/schema.js';
@@ -40,5 +43,55 @@ describe('migrations', () => {
     db.exec(`DELETE FROM presets WHERE id = 'average'`);
     runMigrations(db);
     expect((db.prepare(`SELECT COUNT(*) AS n FROM presets WHERE id = 'average'`).get() as { n: number }).n).toBe(0);
+  });
+});
+
+/**
+ * Cloudroom's own migrate (bb.storage.migrate): statement index = migration id, each statement's
+ * hash recorded, and a changed or reused index refused, as the host does.
+ */
+function hostMigrate(db: Database.Database, statements: string[]): void {
+  db.exec('CREATE TABLE IF NOT EXISTS _bb_migrations (id INTEGER PRIMARY KEY, hash TEXT NOT NULL)');
+  const recorded = new Map((db.prepare('SELECT id, hash FROM _bb_migrations').all() as { id: number; hash: string }[]).map((r) => [r.id, r.hash]));
+  db.transaction(() => {
+    statements.forEach((sql, i) => {
+      const hash = createHash('sha256').update(sql).digest('hex');
+      const had = recorded.get(i);
+      if (had !== undefined) {
+        if (had !== hash) throw new Error(`migration ${i} does not match the recorded statement; append a new migration instead of changing or reusing an index`);
+        return;
+      }
+      db.exec(sql);
+      db.prepare('INSERT INTO _bb_migrations (id, hash) VALUES (?, ?)').run(i, hash);
+    });
+  })();
+}
+
+const shipped = JSON.parse(readFileSync(join(import.meta.dirname, '..', 'fixtures', 'shipped-migrations.json'), 'utf8')) as { builds: Record<string, number>; statements: string[] };
+
+describe('upgrading an installed build', () => {
+  it('keeps every migration a shipped build recorded, word for word, and only appends', () => {
+    expect(MIGRATIONS.length).toBeGreaterThanOrEqual(shipped.statements.length);
+    shipped.statements.forEach((sql, i) => expect(MIGRATIONS[i], `migration ${i}`).toBe(sql));
+  });
+
+  for (const [build, count] of Object.entries(shipped.builds)) {
+    it(`upgrades over build ${build} as Cloudroom migrates`, () => {
+      const db = new Database(':memory:');
+      hostMigrate(db, shipped.statements.slice(0, count));
+      db.exec(`INSERT INTO presets (id, name, lanes, updated_at) VALUES ('mine', 'Mine', 'codex', 1)`);
+      expect(() => hostMigrate(db, MIGRATIONS)).not.toThrow();
+      // What the earlier build saved is still there.
+      expect(db.prepare(`SELECT name FROM presets WHERE id = 'mine'`).get()).toEqual({ name: 'Mine' });
+      expect(() => hostMigrate(db, MIGRATIONS)).not.toThrow();
+    });
+  }
+
+  it('refuses a build that edits a shipped migration (what happened to 2e84aa4)', () => {
+    const db = new Database(':memory:');
+    hostMigrate(db, shipped.statements);
+    const edited = [...MIGRATIONS];
+    edited[46] = edited[46]!.replace(/acp-hermes-lead/g, 'acp-hermes-agent');
+    expect(() => hostMigrate(db, edited)).toThrow(/migration 46 does not match/);
   });
 });

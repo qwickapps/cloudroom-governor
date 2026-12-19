@@ -68,8 +68,10 @@ Fixes from the second install:
   Super Smart can use it.
 - **Removed harnesses:** a preset or fallback that names a harness Cloudroom no longer has (Hermes
   lead) moves to the sibling harness that offers the same model (Hermes agent), as a change in
-  History you can undo. Lanes on a removed harness say so instead of "Not ready". New installs
-  seed Hermes agent.
+  History you can undo. Lanes on a removed harness say so instead of "Not ready".
+- **Upgrades:** build 2e84aa4 edited a shipped migration (the seeded presets), and Cloudroom
+  refuses a plugin whose recorded migration changed. The statement is back as it shipped, and a
+  test now upgrades over every installed build the way Cloudroom migrates.
 - **Preset cards:** wider columns; each model shows its name on its own line, then where it runs
   and its state, so names no longer wrap word by word. Free models say "Free, has room", not
   "Local". Brand names keep their spelling (OpenCode).
