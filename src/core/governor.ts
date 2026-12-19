@@ -96,6 +96,7 @@ export interface CloudroomPort {
    */
   updateThread(threadId: string, providerId: string, model: string | null, effort?: string | null): Promise<void>;
   /** A provider's model catalog (models, vision, context window, efforts). Optional: without it, presets can't check needs. */
+  threadCatalog?(threadId: string, providers: string[]): Promise<Map<string, CatalogModel[]>>;
   models?(providerId: string): Promise<CatalogModel[]>;
   /** Every thread that isn't archived, newest activity first (Cloudroom's `threads.list`). */
   listThreads?(): Promise<ListedThread[]>;
@@ -647,14 +648,33 @@ export class GovernorCore {
    * all (catalog, needs, ready provider, known account): its own lanes, then, only if it names
    * one, the lanes of the preset it may step down to.
    */
-  presetCandidates(preset: Preset, host: string | null = null): { lane: Lane; preset: string; stepDown: boolean; usable: boolean; why: string | null }[] {
+  async catalogForPreset(threadId: string, preset: Preset) {
+    if (!this.port.threadCatalog) return undefined;
+    const down = preset.step_down && getPreset(this.db, preset.step_down);
+    const lanes = [...presetLanes(preset), ...(down ? presetLanes(down) : [])];
+    try {
+      return await this.port.threadCatalog(threadId, [...new Set(lanes.map(lane => lane.provider))]);
+    } catch {
+      return new Map<string, CatalogModel[]>();
+    }
+  }
+
+  presetCandidates(preset: Preset, host: string | null = null, catalog?: Map<string, CatalogModel[]>): { lane: Lane; preset: string; stepDown: boolean; usable: boolean; why: string | null }[] {
     const out: { lane: Lane; preset: string; stepDown: boolean; usable: boolean; why: string | null }[] = [];
     const visit = (p: Preset, stepDown: boolean) => {
       const needs = presetNeeds(p);
-      for (const lane of presetLanes(p)) {
+      for (let lane of presetLanes(p)) {
         if (out.some((x) => sameLane(x.lane, lane))) continue;
         let why: string | null = null;
-        if (this.allProviderIds && !this.allProviderIds.has(lane.provider)) why = `${lane.provider} was removed from Cloudroom`;
+        if (catalog) {
+          const models = catalog.get(lane.provider);
+          const match = lane.model ? models?.find(m => m.model === lane.model) : models?.find(m => m.isDefault) ?? models?.[0];
+          if (!match) why = models ? 'Unavailable on this thread’s machine' : 'Could not verify availability on this thread’s machine';
+          else {
+            lane = { ...lane, model: match.model };
+            why = this.laneKind(lane, host) === 'unverified' ? 'its account is unknown' : laneFits(this.db, lane, needs, match).why;
+          }
+        } else if (this.allProviderIds && !this.allProviderIds.has(lane.provider)) why = `${lane.provider} was removed from Cloudroom`;
         else if (this.readyProviders && !this.readyProviders.has(lane.provider)) why = `${lane.provider} is not ready`;
         else if (this.laneKind(lane, host) === 'unverified') why = 'its account is unknown';
         else why = laneFits(this.db, lane, needs).why;
@@ -687,11 +707,12 @@ export class GovernorCore {
   ): Promise<Decision | null> {
     const host = input.hostId ?? null;
     const current: Lane = { provider: input.providerId, model: input.model };
-    const cands = this.presetCandidates(preset, host).filter((c) => c.usable);
+    const catalog = await this.catalogForPreset(input.threadId, preset);
+    const cands = this.presetCandidates(preset, host, catalog).filter((c) => c.usable);
     if (!cands.length) return null;
     const own = cands.filter((c) => !c.stepDown);
     const first = (own[0] ?? cands[0])!.lane;
-    const has = (l: Lane) => this.laneCapacity(l, input.threadId, priority, now, s, host).ok;
+    const has = (l: Lane) => this.laneCapacity(l, input.threadId, priority, now, s, host, !!catalog).ok;
     const here = cands.find((c) => covers(c.lane, current));
     const capacityHold = checks.some((c) => {
       if (c.load.degraded) return false;
@@ -808,8 +829,8 @@ export class GovernorCore {
    * to the reset of its tightest account window (null for a lane with no account limit).
    * P0 is judged as P1, so it only moves to a lane that has budget beyond its reserve.
    */
-  laneCapacity(lane: Lane, threadId: string, priority: Priority, now = this.clock.now(), s = this.settings(), host: string | null = null): { ok: boolean; score: number | null } {
-    if (this.readyProviders && !this.readyProviders.has(lane.provider)) return { ok: false, score: null };
+  laneCapacity(lane: Lane, threadId: string, priority: Priority, now = this.clock.now(), s = this.settings(), host: string | null = null, scoped = false): { ok: boolean; score: number | null } {
+    if (!scoped && this.readyProviders && !this.readyProviders.has(lane.provider)) return { ok: false, score: null };
     if (this.providerBlock(lane.provider, threadId, now, s)) return { ok: false, score: null };
     const policies = this.policiesFor(lane.provider, lane.model);
     const tier: Priority = priority === 0 ? 1 : priority;
@@ -2209,6 +2230,13 @@ export class GovernorCore {
     if (!row?.provider) throw new Error('the governor has not seen this thread start yet');
     const current: Lane = { provider: row.provider, model: row.model };
     if (sameLane(current, target)) return;
+    if (this.threadPreset(threadId) && this.port.threadCatalog) {
+      const catalog = await this.port.threadCatalog(threadId, [target.provider]);
+      const models = catalog.get(target.provider);
+      const model = target.model ? models?.find(m => m.model === target.model) : models?.find(m => m.isDefault) ?? models?.[0];
+      if (!model) throw new Error('Model unavailable on this thread’s machine');
+      target = { provider: target.provider, model: model.model };
+    }
     const pick = await this.concreteLane(target);
     if (!pick) throw new Error(`${target.provider}'s model list hasn't been read yet, so there is no model to pick`);
     target = pick;

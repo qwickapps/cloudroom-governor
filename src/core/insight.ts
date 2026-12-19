@@ -150,7 +150,13 @@ export function checkLane(core: GovernorCore, lane: Lane, priority: Priority, ho
 }
 
 /** Why a thread is running, waiting or idle, from what the governor stores. Writes nothing. */
-export function explain(core: GovernorCore, threadId: string, now = core.clock.now()): Explanation {
+export async function explainThread(core: GovernorCore, threadId: string) {
+  const id = core.threadPreset(threadId);
+  const preset = id && getPreset(core.db, id);
+  return explain(core, threadId, core.clock.now(), preset ? await core.catalogForPreset(threadId, preset) : undefined);
+}
+
+export function explain(core: GovernorCore, threadId: string, now = core.clock.now(), catalog?: Awaited<ReturnType<GovernorCore['catalogForPreset']>>): Explanation {
   const db = core.db;
   const s = core.settings();
   const c = db.prepare(`SELECT * FROM thread_class WHERE thread_id = ?`).get(threadId) as ThreadClassRow | undefined;
@@ -166,17 +172,17 @@ export function explain(core: GovernorCore, threadId: string, now = core.clock.n
 
   const presetRow = c?.preset ? getPreset(db, c.preset) : undefined;
   const presetView: Explanation['preset'] = presetRow
-    ? { id: presetRow.id, name: presetRow.name, lanes: core.presetCandidates(presetRow, host).map((x) => ({ lane: x.lane, stepDown: x.stepDown, usable: x.usable, why: x.why })) }
+    ? { id: presetRow.id, name: presetRow.name, lanes: core.presetCandidates(presetRow, host, catalog).map((x) => ({ lane: x.lane, stepDown: x.stepDown, usable: x.usable, why: x.why })) }
     : null;
   const alternatives: Explanation['alternatives'] = [];
   if (lane && priority !== null && !pinned && presetRow) {
-    for (const x of core.presetCandidates(presetRow, host)) {
+    for (const x of core.presetCandidates(presetRow, host, catalog)) {
       if (x.lane.provider === lane.provider && (x.lane.model ?? null) === (lane.model ?? null)) continue;
       if (!x.usable) {
         alternatives.push({ lane: x.lane, kind: core.laneKind(x.lane, host), ok: false, why: x.why ?? 'not usable' });
         continue;
       }
-      const cap = core.laneCapacity(x.lane, threadId, priority, now, s, host);
+      const cap = core.laneCapacity(x.lane, threadId, priority, now, s, host, !!catalog);
       alternatives.push({ lane: x.lane, kind: core.laneKind(x.lane, host), ok: cap.ok, why: `${x.stepDown ? `step-down to ${x.preset}; ` : ''}${cap.ok ? 'has room now' : 'has no room for this tier now'}` });
     }
   } else if (lane && priority !== null && !pinned) {

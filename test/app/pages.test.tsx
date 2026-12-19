@@ -17,7 +17,7 @@ afterEach(() => {
 });
 
 /** A real plugin backend in the SDK's fake host; the pages talk to it through rpc. */
-async function backend(opts: { actions?: unknown[]; complete?: Complete | null; harnesses?: boolean; hermes?: boolean; events?: Record<string, unknown[]>; listed?: Record<string, unknown>[] } = {}) {
+async function backend(opts: { machine?: boolean; actions?: unknown[]; complete?: Complete | null; harnesses?: boolean; hermes?: boolean; events?: Record<string, unknown[]>; listed?: Record<string, unknown>[] } = {}) {
   const clock = new FakeClock(Date.now());
   // Cloudroom's GET /threads: ThreadResponse-shaped entries plus the picked model (domain/thread.ts threadListEntrySchema).
   const listed: Record<string, unknown>[] = [...(opts.listed ?? [])];
@@ -25,7 +25,7 @@ async function backend(opts: { actions?: unknown[]; complete?: Complete | null; 
     pluginId: 'usage-governor',
     sdk: {
       threads: {
-        get: ({ threadId }) => makeThreadResponse({ id: threadId, status: 'active' }),
+        get: ({ threadId }) => ({ ...makeThreadResponse({ id: threadId, status: 'active' }), ...(opts.machine ? { environmentId: 'env-worker', projectId: 'project-worker' } : {}) }),
         archive: (args) => { opts.actions?.push(['archive', args]); return { ok: true, archivedThreadIds: [args.threadId] }; },
         delete: (args) => { opts.actions?.push(['delete', args]); return { ok: true }; },
         stop: () => ({ ok: true }),
@@ -35,7 +35,10 @@ async function backend(opts: { actions?: unknown[]; complete?: Complete | null; 
         events: { list: (({ threadId, types }: { threadId: string; types?: readonly string[] }) => (types?.includes('item/started') && types.includes('item/completed') ? (opts.events?.[threadId] ?? []) : [])) as never },
       },
       providers: {
-        models: ({ providerId }: { providerId: string }) =>
+        models: ({ providerId, environmentId, projectId }: { providerId: string; environmentId?: string; projectId?: string }) =>
+          opts.machine && environmentId === 'env-worker' && projectId === 'project-worker'
+            ? { providers: [{ id: providerId, available: true }], modelLoadError: null, models: providerId === 'gateway' ? [{ model: 'litellm/qwen', isDefault: true }] : [], selectedOnlyModels: [] }
+            :
           providerId === 'codex'
             ? {
                 models: [
@@ -318,6 +321,17 @@ describe("what failed on Raaj's install of 0.6.5 (Dec 19)", () => {
       fireEvent.click(screen.getByRole('button', { name: 'Confirm delete' }));
     }
     await waitFor(() => expect(calls).toEqual([[action, action === 'delete' ? { threadId: 'target', childThreadsConfirmed: true } : { threadId: 'target' }]]));
+  });
+
+  it('shows unavailable preset models from the thread environment and accepts its registered gateway', async () => {
+    const b = await backend({ machine: true });
+    await b.dispatch('worker');
+    await b.rpc['presets.upsert']({ id: 'machines', lanes: 'codex:codex-mini, gateway:litellm/qwen' });
+    await b.rpc['threads.setPreset']({ threadId: 'worker', preset: 'machines' });
+    await open('threads/worker', b);
+    expect(await screen.findByText(/Unavailable on this thread’s machine/)).toBeTruthy();
+    const e = await b.rpc['threads.explain']({ threadId: 'worker' });
+    expect(e.preset.lanes).toContainEqual(expect.objectContaining({ usable: true, lane: { provider: 'gateway', model: 'litellm/qwen' } }));
   });
 
   it('groups a busy child under its idle parent and keeps the parent during search', async () => {
@@ -628,6 +642,9 @@ describe('accessibility (axe, WCAG 2.1 AA)', () => {
     ['overview', ''],
     ['threads', 'threads/d'],
     ['thread-live', 'threads/a'],
+    ['machine-preset', 'threads/a', async () => {
+      await screen.findByText(/Unavailable on this thread’s machine/);
+    }],
     ['confirm-delete', 'threads/a', async () => {
       fireEvent.click(await screen.findByRole('button', { name: 'Delete thread' }));
       await screen.findByRole('button', { name: 'Confirm delete' });
@@ -673,9 +690,13 @@ describe('accessibility (axe, WCAG 2.1 AA)', () => {
             { type: 'item/started', seq: 3, createdAt: now - 3000, data: { item: { type: 'commandExecution', id: 'c', command: 'npm test', cwd: '/r' } } },
           ],
         };
-        const b = await backend({ harnesses: true, events });
+        const b = await backend({ harnesses: true, events, machine: name === 'machine-preset' });
         for (const id of ['a', 'b', 'c', 'd']) await b.dispatch(id, { parent: 'lead' });
         await readQuota(b.host);
+        if (name === 'machine-preset') {
+          await b.rpc['presets.upsert']({ id: 'machines', lanes: 'codex:codex-mini, gateway:litellm/qwen' });
+          await b.rpc['threads.setPreset']({ threadId: 'a', preset: 'machines' });
+        }
         await open(path, b);
         const root = await screen.findByTestId('optimus');
         await waitFor(() => expect(root.getAttribute('data-op-theme')).toBe(theme));

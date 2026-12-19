@@ -171,17 +171,17 @@ export function catalogKnown(db: DB, provider: string): boolean {
  * provider's catalog when that has been read, and have every need (from the catalog or your
  * tags). A need that nothing says the model has counts as missing.
  */
-export function laneFits(db: DB, lane: Lane, needs: string[]): { ok: boolean; why: string | null } {
+export function laneFits(db: DB, lane: Lane, needs: string[], scoped?: CatalogModel): { ok: boolean; why: string | null } {
   if (lane.model === null) {
     return needs.length ? { ok: false, why: `names no model, so ${needs.join(' and ')} can't be checked` } : { ok: true, why: null };
   }
   const caps = modelCaps(db, lane.provider, lane.model);
-  if (catalogKnown(db, lane.provider) && !caps?.in_catalog) return { ok: false, why: `${lane.model} is not in ${lane.provider}'s model list` };
+  if (!scoped && catalogKnown(db, lane.provider) && !caps?.in_catalog) return { ok: false, why: `${lane.model} is not in ${lane.provider}'s model list` };
   const tags = (caps?.tags ?? '').split(',').map((t) => t.trim());
   const missing = needs.filter((n) => {
     if (tags.includes(n)) return false;
-    if (n === 'vision') return caps?.vision !== 1;
-    if (n === 'long_context') return (caps?.context_window ?? knownContext(lane.model!) ?? 0) < LONG_CONTEXT;
+    if (n === 'vision') return scoped ? !scoped.vision : caps?.vision !== 1;
+    if (n === 'long_context') return ((scoped ? scoped.contextWindow : caps?.context_window) ?? knownContext(lane.model!) ?? 0) < LONG_CONTEXT;
     return true;
   });
   return missing.length ? { ok: false, why: `${lane.model} is not known to have ${missing.join(' and ')}` } : { ok: true, why: null };

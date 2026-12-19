@@ -14,7 +14,7 @@ import { GovernorCore, msg, systemClock, type Clock, type CloudroomPort, type Di
 import { ask, type AskTurn, type Complete } from './src/core/ask.js';
 import { liveFrom, type ItemEvent } from './src/core/activity.js';
 import { applyNew, applyProposed, ChangeError, describe, discard, forecast, listChanges, propose, undo, validateOps, type ChangeOp, type ChangeStatus, type NewChange } from './src/core/changes.js';
-import { explain, pools, simulate, type Change } from './src/core/insight.js';
+import { explainThread, pools, simulate, type Change } from './src/core/insight.js';
 import { PRIORITY_NAMES } from './src/core/labels.js';
 import { listSources, SOURCE_KINDS, sourceLabel, sourceOf } from './src/core/upstreams.js';
 import { LOG_GROUPS, queryLogs } from './src/core/logs.js';
@@ -262,6 +262,25 @@ export function sdkPort(bb: RoomPluginApi, clock: Clock = systemClock): Cloudroo
     },
     async listThreads() {
       return (await bb.sdk.threads.list({ archived: false, sort: 'updated', limit: 500 } as Parameters<typeof bb.sdk.threads.list>[0])) as unknown as ListedThread[];
+    },
+    async threadCatalog(threadId, providers) {
+      const thread = await bb.sdk.threads.get({ threadId });
+      const result = new Map<string, CatalogModel[]>();
+      if (!thread.environmentId) return result;
+      const scope = { environmentId: thread.environmentId, projectId: thread.projectId };
+      await Promise.all(providers.map(async providerId => {
+        try {
+          const options = await bb.sdk.providers.models({ ...scope, providerId });
+          if (options.modelLoadError) return;
+          const available = options.providers.some(p => p.id === providerId && p.available);
+          result.set(providerId, available ? options.models.filter(m => !m.routeProviderId || m.routeProviderId === providerId).map(m => ({
+            model: m.model, isDefault: m.isDefault, vision: m.modelInfo?.vision, contextWindow: m.modelInfo?.contextWindow,
+          })) : []);
+        } catch {
+          // No verified catalog for this provider on this machine.
+        }
+      }));
+      return result;
     },
     async models(providerId) {
       const r = (await bb.sdk.providers.models({ providerId })) as {
@@ -771,7 +790,7 @@ export function createPlugin(options: PluginOptions = {}) {
           throw err;
         }
       },
-      'threads.explain': ({ threadId }) => explain(core, threadId),
+      'threads.explain': ({ threadId }) => explainThread(core, threadId),
       'threads.archive': ({ threadId }) => bb.sdk.threads.archive({ threadId }),
       'threads.delete': ({ threadId }) => bb.sdk.threads.delete({ threadId, childThreadsConfirmed: true }),
       'threads.all': async () => {
@@ -1182,10 +1201,10 @@ export function buildCli(bb: RoomPluginApi, core: GovernorCore, clock: Clock, ho
         summary: 'Why a thread is running, waiting or idle, and where it could run instead',
         positionals: [{ name: 'thread', description: 'Thread id, or "self" for the calling thread', required: true }] as const,
         options: { json: { type: 'boolean', description: 'Print JSON' } },
-        run({ positionals, options }, ctx) {
+        async run({ positionals, options }, ctx) {
           const threadId = positionals.thread === 'self' ? ctx.threadId : positionals.thread;
           if (!threadId) throw new PluginCliError('"self" only works from inside a thread', { code: 'no_thread' });
-          const e = explain(core, threadId);
+          const e = await explainThread(core, threadId);
           if (options.json) return json(e);
           const lines = [e.summary];
           for (const p of e.policies) lines.push(`  ${p.admits ? 'ok  ' : 'held'} ${p.name} (${p.kind}: ${p.pool})${p.reason ? `: ${p.reason}` : ''}`);

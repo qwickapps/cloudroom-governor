@@ -57,6 +57,18 @@ describe('presets', () => {
 });
 
 describe('the resolver', () => {
+  it('skips another machine’s model and routes to a registered LiteLLM model', async () => {
+    const { core, cloud, db, clock } = await fleet();
+    Object.assign(cloud, { threadCatalog: async () => new Map([
+      ['claude-code', []], ['gateway', [{ model: 'litellm/qwen' }]],
+    ]) });
+    upsertPreset(db, { id: 'mixed', lanes: 'claude-code:claude-sonnet-5-5, gateway:litellm/qwen' }, clock.t);
+    core.setThreadPreset('t', 'mixed');
+    await core.decide(on('codex', 'gpt-6-astra', 't', { hostId: 'machine-b' }));
+    expect(cloud.moved).toEqual([{ threadId: 't', providerId: 'gateway', model: 'litellm/qwen' }]);
+    await expect(core.moveThread('t', { provider: 'claude-code', model: 'claude-sonnet-5-5' }, 'page')).rejects.toThrow(/machine/);
+  });
+
   it('moves a thread onto its preset, at the preset effort, and lets it start there', async () => {
     const { core, cloud } = await fleet();
     core.setThreadPreset('t', 'smart');

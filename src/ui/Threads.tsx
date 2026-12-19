@@ -407,6 +407,7 @@ function WhyPanel({ threadId, listed, presets, go, onOpen, onRemoved }: { thread
 
       <div className="op-stack op-rule-top" style={{ paddingTop: 16 }}>
         <h3 className="op-h3">Change this thread</h3>
+        {preset?.lanes.filter(l => !l.usable).map(l => <p className="op-muted" key={JSON.stringify(l.lane)}>{laneLabel(l.lane)} · {l.why}</p>)}
         <div className="op-inline" style={{ alignItems: 'flex-end', gap: 16 }}>
           <label className="op-field">
             <span className="op-muted">Preset</span>
