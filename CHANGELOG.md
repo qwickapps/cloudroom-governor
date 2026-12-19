@@ -44,6 +44,18 @@ The redesigned Optimus page, from the approved mockups, with the change engine b
   `ask`.
 - Every change from the page now goes through the change log, so each can be undone.
 
+Usage checks (Raaj, Dec 19):
+
+- **Why Claude usage couldn't be read:** Optimus asked Anthropic every minute, and twice for the
+  same account (once for the server, once for the machine signed in to it), so Anthropic kept
+  pausing the check. A good reading then started the backoff over at 2 minutes. Now each account
+  is asked once a round, every 5 minutes by default, not at all while paused, and a check that
+  keeps getting paused is asked less and less often. One account keeps one name ("claude-code"),
+  where a paused server read used to make the machine's reading a second account. A pause is
+  logged once an hour, not at every pause.
+- **Settings head like Wall-E's:** an Open Optimus button and a status line in Cloudroom's
+  settings section. docs/SHARED_LAYOUT.md lists the layout both plugins share.
+
 Fixes from the Wall-E review:
 
 - **Footer** no longer shrinks to a narrow column in Cloudroom's settings: it takes its panel's

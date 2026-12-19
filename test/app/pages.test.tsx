@@ -306,8 +306,12 @@ describe('settings', () => {
   it("opens Cloudroom's settings section with the product header and a short footer", async () => {
     const b = await backend();
     const captured = await loadPluginApp(app);
-    renderSlot(captured.settingsSections[0]!, {}, { rpc: b.rpc, pluginId: 'usage-governor' });
+    const view = renderSlot(captured.settingsSections[0]!, {}, { rpc: b.rpc, pluginId: 'usage-governor' });
     await screen.findByTestId('optimus-settings');
+    // The same head as Wall-E's: a way to the full page, and what happens to changes.
+    expect(screen.getByText('Every change can be undone in History')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Open Optimus' }));
+    expect(view.inspection.navigateCalls.at(-1)).toMatchObject({ method: 'toPluginPanel' });
     expect(screen.getByText(`v${VERSION}`, { selector: '.qa-product-name .qa-version' })).toBeTruthy();
     expect(screen.getByText('by QwickApps')).toBeTruthy();
     expect(screen.getByRole('contentinfo', { name: 'About Optimus' })).toBeTruthy();

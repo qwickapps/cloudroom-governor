@@ -140,6 +140,7 @@ describe('3. a held thread holds up only work it competes with', () => {
 describe('4. a missing or stale reading never stops running work', () => {
   it('holds new work by the token budget, stops nothing, shows why, and recovers by itself', async () => {
     const { core, cloud, clock, db } = setup();
+    updateSettings(db, { quota_poll_ms: 60_000 }); // read every minute here, to step through it
     const reset = clock.t + 4.5 * DAY;
     cloud.quota.set('claude-code', week(30, reset, undefined, 'spend'));
     await core.pollQuotas(clock.t, undefined, true);

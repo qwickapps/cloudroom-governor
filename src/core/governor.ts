@@ -1601,19 +1601,33 @@ export class GovernorCore {
     const hosts: (string | null)[] = [null, ...(this.db.prepare(`SELECT DISTINCT host_id FROM thread_class WHERE host_id IS NOT NULL ORDER BY host_id`).all() as { host_id: string }[]).map((r) => r.host_id)];
     const accounts = new Map<string, { provider: string; reading: QuotaReading; hostKey: string }>();
     const defaultEmail = new Map<string, string>();
+    // The server's own account for a provider: this round's reading, or the last one stored (so a
+    // throttled server read doesn't make the same account on a machine look like another one).
+    const serverEmail = (p: string): string | undefined =>
+      defaultEmail.get(p) ?? (this.db.prepare(`SELECT email FROM host_accounts WHERE provider = ? AND host = ''`).get(p) as { email: string | null } | undefined)?.email ?? undefined;
+    const resting = (account: string) => (this.throttle.get(account)?.until ?? 0) > now;
     for (const host of hosts) {
       if (host) this.knownHosts.add(host);
       const hostKey = host ?? '';
-      // A provider that throttled its usage check is left alone until its backoff ends: the
-      // others are read one by one, so a throttled check isn't asked again every minute.
       const known = this.hostProviders.get(hostKey);
-      const resting = [...(known ?? [])].filter((p) => (this.throttle.get(`${hostKey}|${p}`)?.until ?? 0) > now);
+      const prior = (p: string) => this.db.prepare(`SELECT account, at FROM host_accounts WHERE provider = ? AND host = ?`).get(p, hostKey) as { account: string; at: number } | undefined;
+      // Each account is asked once a round, and not at all while its provider has paused usage
+      // checks: an account resting after a pause, and, on a machine, an account already read this
+      // round (one account signed in on two machines). Who is signed in on a machine is checked
+      // again every 6 hours.
+      const leaveOut = [...(known ?? [])].filter((p) => {
+        const a = host === null ? p : prior(p);
+        if (!a) return false;
+        const account = typeof a === 'string' ? a : a.account;
+        if (resting(account)) return true;
+        return typeof a !== 'string' && accounts.has(account) && now - a.at < ACCOUNT_RECHECK_MS;
+      });
       let all: Record<string, QuotaReading> = {};
       try {
-        if (!resting.length) all = await this.port.usageLimits(host);
+        if (!leaveOut.length) all = await this.port.usageLimits(host);
         else
           for (const p of known!) {
-            if (resting.includes(p)) continue;
+            if (leaveOut.includes(p)) continue;
             const r = (await this.port.usageLimits(host, p))[p];
             if (r) all[p] = r;
           }
@@ -1621,15 +1635,7 @@ export class GovernorCore {
         this.log('warn', `reading account usage${host ? ` on ${host}` : ''} failed: ${msg(err)}`);
       }
       this.hostProviders.set(hostKey, new Set([...(known ?? []), ...Object.keys(all)]));
-      for (const [p, r] of Object.entries(all)) {
-        const key = `${hostKey}|${p}`;
-        if (r.status === 'ok') this.throttle.delete(key);
-        else if (THROTTLED.test(r.error)) {
-          const step = Math.min((this.throttle.get(key)?.step ?? 1) * 2, 32);
-          this.throttle.set(key, { step, until: now + Math.min(step * s.quota_poll_ms, 30 * 60_000) });
-        }
-      }
-      const seen = new Set<string>(resting);
+      const seen = new Set<string>(leaveOut);
       for (const [provider, reading] of Object.entries(all)) {
         const email = reading.status === 'ok' ? (reading.account ?? null) : null;
         let account: string;
@@ -1637,9 +1643,10 @@ export class GovernorCore {
           account = provider;
           if (email) defaultEmail.set(provider, email);
         } else {
-          const prior = this.db.prepare(`SELECT account FROM host_accounts WHERE provider = ? AND host = ?`).get(provider, hostKey) as { account: string } | undefined;
-          account = email ? (email === defaultEmail.get(provider) ? provider : `${provider}:${email}`) : (prior?.account ?? `${provider}@${host}`);
+          const had = prior(provider);
+          account = email ? (email === serverEmail(provider) ? provider : `${provider}:${email}`) : (had?.account ?? `${provider}@${host}`);
         }
+        this.noteThrottle(account, reading, now, s);
         if (reading.status === 'ok') {
           this.db
             .prepare(
@@ -1648,9 +1655,9 @@ export class GovernorCore {
             )
             .run(provider, hostKey, account, email, now);
         } else if (host !== null) {
-          const prior = this.db.prepare(`SELECT account FROM host_accounts WHERE provider = ? AND host = ?`).get(provider, hostKey) as { account: string } | undefined;
-          if (!prior) continue;
-          account = prior.account;
+          const had = prior(provider);
+          if (!had) continue;
+          account = had.account;
         }
         seen.add(provider);
         const have = accounts.get(account);
@@ -1666,7 +1673,7 @@ export class GovernorCore {
         accounts.set(e.account, { provider: e.provider, reading: { status: 'unavailable', error: 'the provider reported no usage' }, hostKey });
       }
     }
-    for (const [account, { provider, reading, hostKey }] of accounts) {
+    for (const [account, { provider, reading }] of accounts) {
       // A provider that never reported usage and no policy names is simply not an account.
       const known = this.db.prepare(`SELECT status FROM quota_state WHERE provider = ?`).get(account) as { status: string } | undefined;
       if (reading.status !== 'ok' && !bound.has(provider) && !known) continue;
@@ -1678,12 +1685,16 @@ export class GovernorCore {
         const last = (this.db.prepare(`SELECT observed_at FROM quota_state WHERE provider = ?`).get(account) as { observed_at: number } | undefined)?.observed_at ?? 0;
         const lastWords = last > 0 ? `the reading from ${agoWords(now - last)}` : 'the token budget until it has a reading';
         if (THROTTLED.test(reading.error)) {
-          // The backoff of the machine that gave this reading, not another machine's.
-          const t = this.throttle.get(`${hostKey}|${provider}`);
+          // Said once an hour per account, not at every pause and resume.
+          const said = this.pauseSaidAt.get(account);
+          const t = this.throttle.get(account);
           const again = t ? `in ${Math.max(1, Math.round((t.until - now) / 60_000))} min` : 'shortly';
-          this.event('quota_paused', {
-            detail: `${who}: the provider paused usage checks for a while. This doesn't mean the limit is used up. Optimus is using ${lastWords} and checks again ${again}. Nothing running was stopped.`,
-          });
+          if (said === undefined || now - said >= 60 * 60_000) {
+            this.pauseSaidAt.set(account, now);
+            this.event('quota_paused', {
+              detail: `${who}: the provider paused usage checks for a while. This doesn't mean the limit is used up. Optimus is using ${lastWords} and checks again ${again}. Nothing running was stopped.`,
+            });
+          }
         } else {
           const staleMin = Math.round(s.quota_stale_ms / 60_000);
           const plan =
@@ -1710,8 +1721,28 @@ export class GovernorCore {
 
   /** Providers each machine reported usage for (key: host id, '' for the server's own). */
   private hostProviders = new Map<string, Set<string>>();
-  /** Usage checks a provider throttled, by host|provider: when to ask again, and the backoff step. */
+  /** Accounts whose provider paused usage checks: when to ask again, and the backoff step. */
   private throttle = new Map<string, { until: number; step: number }>();
+  /** When a paused usage check was last logged, by account. */
+  private pauseSaidAt = new Map<string, number>();
+
+  /**
+   * Back off an account whose provider paused its usage check: 2, 4, 8… times the read interval,
+   * at most 30 minutes. A good reading halves the step rather than clearing it, so a check that
+   * keeps getting paused is asked less and less often instead of every round.
+   */
+  private noteThrottle(account: string, reading: QuotaReading, now: number, s: GovernorSettings): void {
+    const t = this.throttle.get(account);
+    if (reading.status === 'ok') {
+      if (!t) return;
+      if (t.step <= 2) this.throttle.delete(account);
+      else this.throttle.set(account, { step: Math.floor(t.step / 2), until: 0 });
+      return;
+    }
+    if (!THROTTLED.test(reading.error)) return;
+    const step = Math.min((t?.step ?? 1) * 2, 32);
+    this.throttle.set(account, { step, until: now + Math.min(step * s.quota_poll_ms, 30 * 60_000) });
+  }
 
   /** Machines whose accounts have been read; a thread on a new one triggers a read on the next tick. */
   private knownHosts = new Set<string>();
@@ -2213,6 +2244,9 @@ function round1(x: number): number {
 export function msg(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
+
+/** Who is signed in on a machine is read again this often, even when it matches another account. */
+const ACCOUNT_RECHECK_MS = 6 * 3_600_000;
 
 /** "claude-code:me@example.com" is "Claude Code (me@example.com)"; "codex@host" is "Codex on host". */
 export function accountWords(account: string): string {

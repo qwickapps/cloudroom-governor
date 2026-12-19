@@ -1369,3 +1369,26 @@
 .op[data-layout='phone'] .op-footer-wrap {
   padding: 0 14px 84px;
 }
+
+/* ---------------------------------------------------------------- settings head (same as Wall-E's) */
+.op-settings-head,
+.op-settings-hero {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px 16px;
+}
+.op-settings-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+}
+.op-saved {
+  font-size: 13px;
+  color: var(--op-ok);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}

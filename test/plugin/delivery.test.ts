@@ -136,6 +136,7 @@ afterEach(async () => {
 async function overLine() {
   const h = await harness();
   disposers.push(() => h.host.harness.dispose());
+  await h.host.harness.callRpc('settings.update', { quota_poll_ms: 60_000 }); // read every minute, to step through it
   const reset = new Date(h.clock.t + 4.5 * DAY).toISOString();
   h.usage['claude-code'] = { status: 'ok', accountEmail: null, planLabel: null, windows: [{ label: '7d', usedPercent: 40, resetsAt: reset }] };
   h.usage.codex = { status: 'ok', accountEmail: null, planLabel: null, windows: [{ label: '7d', usedPercent: 10, resetsAt: reset }] };

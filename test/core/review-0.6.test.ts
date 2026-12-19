@@ -48,7 +48,8 @@ describe('model moves name the model', () => {
 
 describe('a throttled usage check', () => {
   it('keeps the last good reading, backs off that provider, and reads the others alone', async () => {
-    const { core, cloud, clock } = setup();
+    const { core, cloud, clock, db } = setup();
+    updateSettings(db, { quota_poll_ms: 60_000 });
     const reset = clock.t + 4 * DAY;
     cloud.quota.set('claude-code', week(30, reset));
     cloud.quota.set('codex', week(10, reset));
@@ -153,7 +154,8 @@ describe('review of build 53f68b4', () => {
   const signedIn = (used: number, resetsAt: number, account: string): QuotaReading => ({ status: 'ok', windows: [{ label: '7d', usedPercent: used, resetsAt }], account });
 
   it("says when a machine's own paused check is tried again, not another machine's", async () => {
-    const { core, cloud, clock } = setup();
+    const { core, cloud, clock, db } = setup();
+    updateSettings(db, { quota_poll_ms: 60_000 });
     const reset = clock.t + 4 * DAY;
     cloud.quota.set('claude-code', signedIn(30, reset, 'me@example.com'));
     cloud.hostQuota.set('mac', new Map([['claude-code', signedIn(10, reset, 'work@example.com')]]));
@@ -180,5 +182,63 @@ describe('review of build 53f68b4', () => {
     expect(knownContext('claude-haiku-5-5')).toBeGreaterThanOrEqual(200_000);
     expect(knownContext('claude-opus-5-5[1m]')).toBe(1_000_000);
     expect(knownContext('qwen4-think')).toBeNull();
+  });
+});
+
+describe('usage checks for one account on two machines (Raaj, Dec 19)', () => {
+  const THROTTLE = 'Anthropic temporarily throttled this usage check. This does not mean your Claude limit is exhausted. Try again later.';
+  const me = (used: number, resetsAt: number): QuotaReading => ({ status: 'ok', windows: [{ label: '7d', usedPercent: used, resetsAt }], account: 'raaj@example.com' });
+
+  function twoMachines() {
+    const ctx = setup();
+    const reset = ctx.clock.t + 4 * DAY;
+    ctx.cloud.quota.set('claude-code', me(30, reset));
+    ctx.cloud.hostQuota.set('rupa', new Map([['claude-code', me(30, reset)]]));
+    return { ...ctx, reset };
+  }
+
+  it('asks once a round for an account signed in on the server and a machine, under one name', async () => {
+    const { core, cloud, clock, db } = twoMachines();
+    await core.decide(agent('t', { hostId: 'rupa', providerId: 'claude-code', model: 'claude-opus-5-5' }));
+    await core.pollQuotas(clock.t, undefined, true); // learns who is signed in on rupa
+    cloud.quotaReads.length = 0;
+    for (let i = 0; i < 5; i++) {
+      clock.advance(5 * 60_000);
+      await core.pollQuotas(clock.t);
+    }
+    // Five rounds: the server is read each time, rupa's Claude account isn't asked again.
+    expect(cloud.quotaReads.filter((r) => r.startsWith('rupa')).filter((r) => r === 'rupa' || r.endsWith(':claude-code'))).toEqual([]);
+    // The server's check paused: rupa's same account still has one name, not a second pool.
+    cloud.quota.set('claude-code', { status: 'unavailable', error: THROTTLE });
+    clock.advance(7 * 3_600_000); // past the 6-hour recheck, so rupa is asked again
+    await core.pollQuotas(clock.t, undefined, true);
+    const names = (db.prepare(`SELECT provider FROM quota_state WHERE provider LIKE 'claude-code%'`).all() as { provider: string }[]).map((r) => r.provider);
+    expect(names).toEqual(['claude-code']);
+  });
+
+  it('backs off a check that keeps getting paused, instead of starting over after each good reading, and says so once an hour', async () => {
+    const { core, cloud, clock } = twoMachines();
+    const waits: number[] = [];
+    let askedAt = clock.t;
+    for (let i = 0; i < 24; i++) {
+      // The provider answers every other time it is asked.
+      const before = cloud.quotaReads.length;
+      cloud.quota.set('claude-code', i % 2 ? me(30, clock.t + 3 * DAY) : { status: 'unavailable', error: THROTTLE });
+      await core.pollQuotas(clock.t);
+      if (cloud.quotaReads.length > before) {
+        waits.push(Math.round((clock.t - askedAt) / 60_000));
+        askedAt = clock.t;
+      }
+      clock.advance(5 * 60_000);
+    }
+    // Asked at most every 5 minutes, and less often while it keeps pausing.
+    expect(Math.min(...waits.slice(1))).toBeGreaterThanOrEqual(5);
+    expect(waits.slice(1).some((w) => w > 5)).toBe(true);
+    expect(events(core, 'quota_paused').length).toBeLessThanOrEqual(2);
+  });
+
+  it('reads usage every 5 minutes by default', () => {
+    const { core } = setup();
+    expect(core.settings().quota_poll_ms).toBe(300_000);
   });
 });

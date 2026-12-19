@@ -152,7 +152,8 @@ export const DEFAULT_SETTINGS: GovernorSettings = {
   rate_limit_hold_ms: 1_800_000,
   waiter_stale_ms: 10 * 60_000,
   retention_days: 14,
-  quota_poll_ms: 60_000,
+  // Anthropic pauses its usage check when it is asked often; 5 minutes is plenty for 5-hour and weekly windows.
+  quota_poll_ms: 300_000,
   quota_stale_ms: 15 * 60_000,
   pace_lookback_ms: 30 * 60_000,
   cache_read_weight: 0.1,

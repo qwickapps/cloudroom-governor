@@ -23,7 +23,7 @@ const URGENT = [
 ];
 
 /** The settings page. Embedded: the same page inside Cloudroom's own plugin settings. */
-export function SettingsPage({ embedded = false, onLegal }: { embedded?: boolean; onLegal?: (doc: LegalDoc) => void } = {}) {
+export function SettingsPage({ embedded = false, onLegal, onOpen }: { embedded?: boolean; onLegal?: (doc: LegalDoc) => void; onOpen?: () => void } = {}) {
   const rpc = useGov();
   const pools = useLive(async () => ((await rpc.call('pools', null)) as { pools: PoolInfo[] }).pools, [rpc], 30_000);
   const settings = useLive(async () => ((await rpc.call('settings.get', null)) as { settings: GovernorSettings }).settings, [rpc], 0);
@@ -61,26 +61,33 @@ export function SettingsPage({ embedded = false, onLegal }: { embedded?: boolean
 
   return (
     <main className={`op-main${embedded ? ' op-main-embedded' : ''}`} data-testid="optimus-settings">
-      {embedded ? (
-        <div className="op-card op-settings-hero">
-          <ProductHeader product={OPTIMUS} mark={<OptimusMark size={44} />}>
-            <p className="op-settings-hero-note">
-              Optimus found these accounts by itself. The overview, threads, presets, history and logs are on the Optimus page in the sidebar.
-            </p>
+      {/* The same head as Wall-E's settings: who it is, that changes save as you make them, and a way to the full page. */}
+      <div className={embedded ? 'op-card op-settings-hero' : 'op-settings-head'}>
+        {embedded ? (
+          <ProductHeader product={OPTIMUS} mark={<OptimusMark size={44} label="Optimus logo" />}>
+            <p className="op-settings-hero-note">Overview, threads, presets, history, logs and Ask are on the Optimus page in the sidebar.</p>
           </ProductHeader>
+        ) : (
+          <div className="op-stack">
+            <h1 className="op-h1-sm">Settings</h1>
+            <p className="op-lead">Optimus found these accounts by itself. Most people never need more than this page.</p>
+          </div>
+        )}
+        <div className="op-settings-actions">
+          <span className="op-saved" role="status">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="M5 12.5l4.5 4.5L19 7.5" />
+            </svg>
+            {saved ?? 'Every change can be undone in History'}
+          </span>
+          {embedded && onOpen && (
+            <button type="button" className="op-btn" onClick={onOpen}>
+              Open Optimus
+            </button>
+          )}
         </div>
-      ) : (
-        <div className="op-stack">
-          <h1 className="op-h1-sm">Settings</h1>
-          <p className="op-lead">Optimus found these accounts by itself. Most people never need more than this page.</p>
-        </div>
-      )}
+      </div>
       <ErrorNote error={error} />
-      {saved && (
-        <div className="op-note" role="status">
-          {saved}
-        </div>
-      )}
 
       <Card className="op-stack" label="op-acc2-h">
         <h2 id="op-acc2-h" className="op-h2">

@@ -238,7 +238,7 @@ function SettingsSection() {
       {({ box, main }) => (
         <AskContext.Provider value={openAsk}>
           <div className="op-shell-main" ref={main}>
-            <SettingsPage embedded onLegal={(d) => go(d)} />
+            <SettingsPage embedded onLegal={(d) => go(d)} onOpen={() => go('')} />
             {/* No ⌘K here: this is Cloudroom's settings page, and its keys are Cloudroom's. */}
             <div className="op-bottom">
               <AskLauncher label="Ask Optimus" onOpen={() => setAskOpen(true)} hidden={askOpen} compact={box.layout === 'phone'} />
