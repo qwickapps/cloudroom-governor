@@ -1,0 +1,52 @@
+# Pieces other QwickApps plugins can reuse
+
+Wall-E (qwickapps/cloudroom-cleaner) and later plugins can copy these folders as they are. Neither
+knows anything about Optimus.
+
+## Ask panel: `src/ui/ask/`
+
+`AskDock.tsx` and `ask-dock.css`. A floating "Ask …" button on every page, and a side panel (a
+sheet on a phone) with the conversation. Cmd/Ctrl+K opens and closes it, Escape closes it, and the
+conversation is kept for the browser session.
+
+```tsx
+import { AskDock, AskLauncher } from './src/ui/ask/AskDock.js';
+import './src/ui/ask/ask-dock.css';
+
+<AskDock
+  title="Ask Wall-E"
+  subtitle="Machines, repos and what is being cleaned"
+  storageKey="walle.ask"
+  prompts={['What did you clean today?', 'Which repos have stale branches?']}
+  send={(text, history) => rpc.call('ask', { text, history })}
+  renderExtra={(extra, update) => <MyProposalCard extra={extra} onChange={update} />}
+  open={open}
+  onOpenChange={setOpen}
+/>
+<AskLauncher label="Ask Wall-E" onOpen={() => setOpen(true)} hidden={open} />
+```
+
+Put the page and the dock side by side in a flex row (Optimus uses `.op-shell` and
+`.op-shell-main`) so the panel docks beside the page on a wide screen. Theme it with `--ask-*`
+variables; each falls back to `--op-*`, so set either.
+
+## Brand: `src/ui/brand/`
+
+`brand.ts` holds the QwickApps name, legal line, tagline and links (terms, privacy, support,
+qwickapps.com) in one place. `Brand.tsx` has:
+
+- `ProductMark`: the rounded gradient tile; pass your glyph's paths on a 24×24 grid.
+- `ProductHeader`: mark, name, version chip, "by QwickApps" and tagline, for the top of a plugin's
+  section in Cloudroom's settings.
+- `BrandFooter`: version, tagline, copyright and links. Use `compact` inside settings.
+
+Describe the product once, as Optimus does in `src/ui/product.tsx`, and keep `src/version.ts`
+equal to `package.json` (a test checks it). Theme with `--brand-*` variables, which fall back to
+`--op-*`.
+
+## Store assets
+
+`assets/icon.svg` (compact, drawn as a mask in the text color), `assets/logo.svg` and
+`assets/logo-dark.svg` (store tile), and `scripts/make-banner.py` (draws the 1280×640 banner with
+Pillow and the Inter font; change the texts and the card rows). `docs/MARKETPLACE.md` lists every
+store setting, and `test/plugin/branding.test.tsx` checks them.

@@ -121,7 +121,7 @@ export function context(core: GovernorCore): string {
   return lines.join('\n');
 }
 
-function prompt(core: GovernorCore, text: string, history: AskTurn[]): string {
+function prompt(core: GovernorCore, text: string, history: AskTurn[], looking: string | null): string {
   return `You are Optimus, the usage governor for a person's fleet of AI coding agents in Cloudroom. You decide when each agent thread may start, on which model, so their Claude, Codex and local model accounts last the week. Answer the person's message from the state below.
 
 Rules:
@@ -136,7 +136,7 @@ ${OPS_HELP}
 State now:
 ${context(core)}
 
-Conversation so far:
+${looking ? `The person is looking at: ${looking}. "This", "it" or "this thread" likely means that.\n\n` : ''}Conversation so far:
 ${history
   .slice(-6)
   .map((h) => `${h.role === 'you' ? 'Person' : 'Optimus'}: ${h.text}`)
@@ -164,7 +164,7 @@ function fallbackAnswer(core: GovernorCore, text: string): { reply: string; thre
   return { reply: `${snap.totals.running} threads are running and ${snap.totals.waiting} waiting.`, threadId: null };
 }
 
-export async function ask(core: GovernorCore, complete: Complete | null, text: string, history: AskTurn[] = [], who: { by: 'you' | 'agent'; threadId?: string | null } = { by: 'you' }): Promise<AskAnswer> {
+export async function ask(core: GovernorCore, complete: Complete | null, text: string, history: AskTurn[] = [], who: { by: 'you' | 'agent'; threadId?: string | null } = { by: 'you' }, looking: string | null = null): Promise<AskAnswer> {
   const s = core.settings();
   if (!complete) {
     const f = fallbackAnswer(core, text);
@@ -172,7 +172,7 @@ export async function ask(core: GovernorCore, complete: Complete | null, text: s
   }
   let out: { [k: string]: Json };
   try {
-    out = await complete({ prompt: prompt(core, text, history), outputSchema: ASK_SCHEMA, model: s.ask_model || undefined, reasoningEffort: 'low', timeoutMs: 60_000 });
+    out = await complete({ prompt: prompt(core, text, history, looking), outputSchema: ASK_SCHEMA, model: s.ask_model || undefined, reasoningEffort: 'low', timeoutMs: 60_000 });
   } catch (err) {
     const f = fallbackAnswer(core, text);
     return { ...f, change: null, fallback: `The model for Ask couldn't answer (${err instanceof Error ? err.message : String(err)}), so this answer comes from the governor alone.` };

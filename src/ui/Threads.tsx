@@ -6,6 +6,7 @@ import type { Preset } from '../core/presets.js';
 import type { StatusSnapshot, ThreadRow } from '../core/stats.js';
 import type { Priority } from '../core/types.js';
 import { at, inTime } from './format.js';
+import { useAsk } from './OptimusAsk.js';
 import { Card, ErrorNote, Loading, Pill, useGov, useLive, type Go } from './shared.js';
 
 function threadMeta(t: ThreadRow, presets: Preset[], snap: StatusSnapshot): string {
@@ -60,6 +61,7 @@ export function Threads({ go, selected }: { go: Go; selected: string | null }) {
 function WhyPanel({ threadId, presets, go }: { threadId: string; presets: Preset[]; go: Go }) {
   const rpc = useGov();
   const ex = useLive(async () => (await rpc.call('threads.explain', { threadId })) as Explanation, [rpc, threadId], 10_000);
+  const ask = useAsk();
   const [busy, setBusy] = useState<string | null>(null);
   const [done, setDone] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -237,6 +239,9 @@ function WhyPanel({ threadId, presets, go }: { threadId: string; presets: Preset
           </label>
           <button type="button" className="op-link" onClick={() => go(`logs?thread=${encodeURIComponent(threadId)}`)}>
             This thread's log
+          </button>
+          <button type="button" className="op-link" onClick={() => ask(`What should I do about ${name}?`)}>
+            Ask about this thread
           </button>
         </div>
       </div>

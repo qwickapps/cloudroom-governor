@@ -3,17 +3,33 @@
   "version": "0.6.0",
   "private": true,
   "type": "module",
-  "description": "Per-model concurrency caps, launch pacing, rolling token budgets and P0 preemption for Cloudroom threads.",
+  "description": "Keep every agent busy without hitting your usage limits: Optimus paces each account and keeps room for urgent work.",
   "license": "UNLICENSED",
+  "author": {
+    "name": "QwickApps",
+    "url": "https://qwickapps.com"
+  },
+  "homepage": "https://github.com/qwickapps/cloudroom-governor#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/qwickapps/cloudroom-governor.git"
+  },
+  "bugs": {
+    "url": "https://github.com/qwickapps/cloudroom-governor/issues"
+  },
   "engines": {
     "room": ">=0.0",
     "roomPluginSdk": ">=0.6.0 <1"
   },
   "room": {
     "name": "Optimus",
-    "description": "Optimus, the usage governor: caps threads per model, paces launches, keeps a reserve for Director and emergency work, and shows usage on a dashboard.",
+    "description": "Keep every agent busy without hitting your usage limits: Optimus paces each account and keeps room for urgent work.",
     "branding": {
-      "icon": "ChartColumn"
+      "icon": "./assets/icon.svg",
+      "logo": {
+        "light": "./assets/logo.svg",
+        "dark": "./assets/logo-dark.svg"
+      }
     },
     "server": "./server.ts",
     "app": "./app.tsx",
@@ -21,8 +37,17 @@
       "skills"
     ]
   },
+  "roomMarketplace": {
+    "category": "token-usage-and-limits"
+  },
   "keywords": [
-    "room-plugin"
+    "room-plugin",
+    "cloudroom",
+    "usage",
+    "rate-limits",
+    "quota",
+    "agents",
+    "qwickapps"
   ],
   "scripts": {
     "test": "vitest run",

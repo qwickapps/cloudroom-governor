@@ -1,0 +1,27 @@
+{
+  "$schema": "https://www.cloudroom.dev/marketplace/schemas/marketplace.schema.json",
+  "schemaVersion": 2,
+  "name": "qwickapps",
+  "displayName": "QwickApps",
+  "description": "Cloudroom plugins made by QwickApps.",
+  "plugins": [
+    {
+      "id": "usage-governor",
+      "displayName": "Optimus",
+      "description": "Keep every agent busy without hitting your usage limits: Optimus paces each account and keeps room for urgent work.",
+      "icon": { "url": "https://raw.githubusercontent.com/qwickapps/cloudroom-governor/main/assets/logo.svg" },
+      "category": "token-usage-and-limits",
+      "screenshots": ["https://raw.githubusercontent.com/qwickapps/cloudroom-governor/main/assets/banner.png"],
+      "overview": "./overview/usage-governor.md",
+      "tags": ["usage", "rate-limits", "quota", "agents", "pacing"],
+      "minPluginSdk": ">=0.6.0",
+      "author": { "name": "QwickApps", "github": "qwickapps", "url": "https://qwickapps.com" },
+      "source": {
+        "git": {
+          "url": "https://github.com/qwickapps/cloudroom-governor.git",
+          "range": "^0.6.0"
+        }
+      }
+    }
+  ]
+}

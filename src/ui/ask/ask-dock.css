@@ -1,0 +1,282 @@
+/* The reusable Ask panel. Themed by --ask-* variables; each falls back to Optimus's --op-* and
+   then to a light default, so another plugin can set its own or none. */
+
+.ask-dock,
+.ask-fab {
+  --ask-bg: var(--op-surface, #ffffff);
+  --ask-page: var(--op-bg, #f6f6f3);
+  --ask-ink: var(--op-ink, #18181b);
+  --ask-ink2: var(--op-ink2, #4a4a52);
+  --ask-ink3: var(--op-ink3, #5b5b63);
+  --ask-border: var(--op-border, #e4e4df);
+  --ask-rule: var(--op-rule, #ededE8);
+  --ask-chip: var(--op-chip, #f1f1ec);
+  --ask-accent: var(--op-accent, #2f54c7);
+  --ask-accent-bg: var(--op-accent-bg, #eef1fb);
+  --ask-accent-ink: var(--op-accent-ink, #213d94);
+  --ask-on-accent: var(--op-on-accent, #ffffff);
+  --ask-bad: var(--op-bad, #b42318);
+  --ask-width: 400px;
+  font-family: inherit;
+  box-sizing: border-box;
+}
+.ask-dock *,
+.ask-dock *::before,
+.ask-dock *::after {
+  box-sizing: border-box;
+}
+
+.ask-fab {
+  position: fixed;
+  right: 24px;
+  bottom: 24px;
+  z-index: 30;
+  height: 48px;
+  padding: 0 18px 0 14px;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--ask-accent);
+  color: var(--ask-on-accent);
+  font: inherit;
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.22);
+  transition: transform 0.12s ease;
+}
+.ask-fab:hover {
+  transform: translateY(-1px);
+}
+
+.ask-dock {
+  position: sticky;
+  top: 0;
+  height: 100vh;
+  max-height: 100%;
+  width: var(--ask-width);
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  background: var(--ask-bg);
+  color: var(--ask-ink);
+  border-left: 1px solid var(--ask-border);
+  font-size: 14px;
+  line-height: 1.5;
+}
+.ask-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 14px 14px 12px 16px;
+  border-bottom: 1px solid var(--ask-rule);
+}
+.ask-head-icon {
+  width: 30px;
+  height: 30px;
+  border-radius: 9px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--ask-accent-bg);
+  color: var(--ask-accent-ink);
+  flex: none;
+}
+.ask-head-text {
+  flex: 1;
+  min-width: 0;
+}
+.ask-title {
+  font-weight: 700;
+  font-size: 15px;
+}
+.ask-sub {
+  font-size: 12px;
+  color: var(--ask-ink3);
+}
+.ask-icon-btn {
+  width: 32px;
+  height: 32px;
+  border: 0;
+  border-radius: 8px;
+  background: none;
+  color: var(--ask-ink2);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.ask-icon-btn:hover {
+  background: var(--ask-chip);
+  color: var(--ask-ink);
+}
+.ask-body {
+  flex: 1;
+  overflow-y: auto;
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.ask-empty {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  color: var(--ask-ink2);
+}
+.ask-empty p {
+  margin: 0;
+}
+.ask-prompts {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.ask-prompt {
+  text-align: left;
+  border: 1px solid var(--ask-border);
+  background: var(--ask-bg);
+  color: var(--ask-ink);
+  border-radius: 10px;
+  padding: 10px 12px;
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+.ask-prompt:hover {
+  background: var(--ask-chip);
+}
+.ask-you {
+  align-self: flex-end;
+  max-width: 85%;
+  background: var(--ask-accent);
+  color: var(--ask-on-accent);
+  padding: 10px 14px;
+  border-radius: 16px 16px 4px 16px;
+  white-space: pre-wrap;
+}
+.ask-bot {
+  align-self: stretch;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.ask-bot p {
+  margin: 0;
+}
+.ask-error p {
+  color: var(--ask-bad);
+}
+.ask-note {
+  font-size: 12px;
+  color: var(--ask-ink3);
+}
+.ask-typing span {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin-right: 4px;
+  border-radius: 50%;
+  background: var(--ask-ink3);
+  animation: ask-blink 1.2s infinite ease-in-out;
+}
+.ask-typing span:nth-child(2) {
+  animation-delay: 0.2s;
+}
+.ask-typing span:nth-child(3) {
+  animation-delay: 0.4s;
+}
+@keyframes ask-blink {
+  0%,
+  80%,
+  100% {
+    opacity: 0.25;
+  }
+  40% {
+    opacity: 1;
+  }
+}
+.ask-foot {
+  padding: 12px;
+  border-top: 1px solid var(--ask-rule);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.ask-context {
+  align-self: flex-start;
+  font-size: 12px;
+  color: var(--ask-accent-ink);
+  background: var(--ask-accent-bg);
+  border-radius: 999px;
+  padding: 3px 10px;
+}
+.ask-box {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+  border: 1px solid var(--ask-border);
+  border-radius: 12px;
+  padding: 8px 8px 8px 12px;
+  background: var(--ask-page);
+}
+.ask-box:focus-within {
+  border-color: var(--ask-accent);
+}
+.ask-box textarea {
+  flex: 1;
+  border: 0;
+  background: none;
+  resize: none;
+  outline: none;
+  font: inherit;
+  font-size: 14px;
+  color: var(--ask-ink);
+  max-height: 140px;
+}
+.ask-send {
+  width: 34px;
+  height: 34px;
+  border: 0;
+  border-radius: 9px;
+  background: var(--ask-accent);
+  color: var(--ask-on-accent);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex: none;
+}
+.ask-send:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+/* Docked beside the page on a wide screen; a sheet over it on a narrow one. */
+@media (max-width: 1100px) {
+  .ask-dock {
+    position: fixed;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    height: auto;
+    z-index: 40;
+    width: min(var(--ask-width), 100vw);
+    box-shadow: -12px 0 32px rgba(0, 0, 0, 0.25);
+  }
+}
+@media (max-width: 760px) {
+  .ask-dock {
+    top: 10vh;
+    left: 0;
+    width: 100vw;
+    border-left: 0;
+    border-radius: 16px 16px 0 0;
+  }
+  .ask-fab {
+    right: 16px;
+    bottom: 16px;
+  }
+}

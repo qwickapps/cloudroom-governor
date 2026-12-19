@@ -74,7 +74,10 @@ export function useHostTheme(ref: RefObject<HTMLElement | null>): 'light' | 'dar
         node = node.parentElement;
       }
       const root = document.documentElement;
-      const dark = root.classList.contains('dark') || root.dataset.theme === 'dark' || (typeof matchMedia === 'function' && matchMedia('(prefers-color-scheme: dark)').matches && !root.classList.contains('light'));
+      const dark =
+        root.classList.contains('dark') ||
+        root.dataset.theme === 'dark' ||
+        (typeof matchMedia === 'function' && matchMedia('(prefers-color-scheme: dark)').matches && !root.classList.contains('light'));
       setTheme(dark ? 'dark' : 'light');
     };
     read();
@@ -128,15 +131,6 @@ export function UsageBar({ used, forecast, pace, label }: { used: number; foreca
       <div className={`op-bar-used${over ? ' op-over' : ''}`} style={{ width: w(used) }} />
       {pace !== null && <div className="op-bar-pace" style={{ left: `calc(${w(pace)} - 1px)` }} />}
     </div>
-  );
-}
-
-export function GaugeIcon({ size = 22 }: { size?: number }) {
-  return (
-    <svg aria-hidden="true" width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="var(--op-accent)" strokeWidth="2" strokeLinecap="round">
-      <path d="M4 18a8 8 0 1 1 16 0" />
-      <path d="M12 18l4-6" />
-    </svg>
   );
 }
 

@@ -1,0 +1,102 @@
+/* QwickApps brand pieces (Brand.tsx). Themed by --brand-* variables, which fall back to the
+   plugin's own --op-* variables, then to plain defaults. */
+.qa-mark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  background: linear-gradient(135deg, var(--brand-mark-from, #3b63e0), var(--brand-mark-to, #6a3fd6));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22), 0 1px 2px rgba(24, 24, 27, 0.12);
+}
+
+.qa-product {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+.qa-product-text {
+  min-width: 0;
+}
+.qa-product-name {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 19px;
+  font-weight: 700;
+  color: var(--brand-ink, var(--op-ink, #18181b));
+}
+.qa-product-tagline {
+  margin-top: 2px;
+  font-size: 14px;
+  color: var(--brand-ink2, var(--op-ink2, #4a4a52));
+}
+.qa-version {
+  font-size: 12px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--brand-chip, var(--op-chip, #f1f1ec));
+  color: var(--brand-ink3, var(--op-ink3, #5b5b63));
+}
+.qa-by {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--brand-ink3, var(--op-ink3, #5b5b63));
+}
+
+.qa-footer {
+  margin: 40px auto 0;
+  padding: 18px 0 28px;
+  border-top: 1px solid var(--brand-rule, var(--op-border, #e4e4df));
+  font-size: 13px;
+  color: var(--brand-ink3, var(--op-ink3, #5b5b63));
+  display: grid;
+  gap: 8px;
+}
+.qa-footer-compact {
+  margin-top: 28px;
+  padding-bottom: 8px;
+}
+.qa-footer-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 20px;
+}
+.qa-footer-product strong {
+  color: var(--brand-ink, var(--op-ink, #18181b));
+  font-weight: 600;
+}
+.qa-footer-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+}
+.qa-footer a {
+  color: var(--brand-ink2, var(--op-ink2, #4a4a52));
+  text-decoration: none;
+  border-radius: 4px;
+}
+.qa-footer a:hover {
+  color: var(--brand-accent, var(--op-accent, #2f54c7));
+  text-decoration: underline;
+}
+.qa-footer a:focus-visible {
+  outline: 2px solid var(--brand-accent, var(--op-accent, #2f54c7));
+  outline-offset: 2px;
+}
+.qa-footer-legal {
+  font-size: 12px;
+}
+.qa-footer-made {
+  font-size: 12px;
+}
+@media (max-width: 640px) {
+  .qa-footer-tagline,
+  .qa-footer-made {
+    display: none;
+  }
+}

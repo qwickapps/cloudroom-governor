@@ -10,7 +10,9 @@ The redesigned Optimus page, from the approved mockups, with the change engine b
 - **Threads:** every running and waiting thread; for one, why it runs where it does, step by
   step, and what you can do: keep waiting, start it on another model that has room this time,
   start it now as Urgent, or change its preset or priority.
-- **Ask:** a question or a change in your own words. A model (one cheap call, yours to pick in
+- **Ask Optimus, on every page:** not a tab but a panel beside every page (a sheet on a phone),
+  opened by the floating button, Cmd/Ctrl+K, a box on the overview or "Ask about this thread".
+  It knows which page and thread you are looking at. A question or a change in your own words. A model (one cheap call, yours to pick in
   Settings) answers from the governor's state; a requested change comes back as a proposal with
   its forecast and nothing applies until you press Apply. Without a model it answers from the
   governor alone.
@@ -23,6 +25,16 @@ The redesigned Optimus page, from the approved mockups, with the change engine b
   Undo. Agents' proposals wait here for Apply or Discard.
 - **Logs:** every event, filtered by kind, thread, lane, time and words, paged, and live: new
   events appear as they happen.
+- **Settings inside Cloudroom:** the Optimus section in Cloudroom's settings is the same modern
+  page (accounts, model sources, targets), with a product header, and Advanced lanes and settings
+  as grouped cards with switches instead of a long form.
+- **Branding:** an Optimus icon (sidebar and menus), light and dark store tiles, a 1280×640
+  banner, and a QwickApps footer on every page: version, tagline, copyright, terms, privacy,
+  support, source and qwickapps.com. The Ask panel and brand pieces are built to be reused by
+  Wall-E (docs/REUSABLE_UI.md).
+- **Store settings, not published:** a short store description, PLUGIN_OVERVIEW.md rewritten,
+  the store category, publisher and links in package.json, and a draft QwickApps marketplace
+  entry (docs/MARKETPLACE.md says how to publish when you choose to).
 - The page follows Cloudroom's light or dark theme and fits a phone.
 - CLI: `logs`, `changes`, `propose` (from a thread it only proposes), `undo` (operator only) and
   `ask`.

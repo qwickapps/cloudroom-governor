@@ -3,7 +3,7 @@ import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import type { rpcContract } from '../../server.js';
 import type { GovernorSettings } from '../core/settings.js';
 import type { ModelPolicy } from '../core/types.js';
-import { NEW_POLICY, POLICY_FIELDS, SETTING_LABELS, type FieldType } from '../core/labels.js';
+import { laneLabel, NEW_POLICY, POLICY_FIELDS, providerLabel, SETTING_LABELS, type FieldType } from '../core/labels.js';
 
 export function SettingsView() {
   const rpc = useRpc<typeof rpcContract>();
@@ -24,40 +24,55 @@ export function SettingsView() {
   useEffect(() => void load(), [load]);
   useRealtime('changed', () => {
     // Policies only change through this page or the CLI; refetch the list but keep open forms.
-    void rpc.call('policies.list', null).then((p) => setPolicies(p.policies as ModelPolicy[])).catch(() => undefined);
+    void rpc
+      .call('policies.list', null)
+      .then((p) => setPolicies(p.policies as ModelPolicy[]))
+      .catch(() => undefined);
   });
 
   if (loadError) return <div className="op-error">Couldn't load settings: {loadError}</div>;
   if (!policies || !settings) return <div className="op-muted">Loading…</div>;
   return (
     <div className="op-stack-lg" data-testid="governor-settings">
-      <section>
-        <h2 className="op-h3">Model policies</h2>
-        <p className="op-small" style={{ marginBottom: 12 }}>
-          Each thread start is matched to the most specific policy by provider and model. Threads no policy matches run without limits. Changes apply to the next
-          start; nothing running is stopped.
-        </p>
-        <div className="op-stack">
+      <section className="op-stack">
+        <div className="op-stack" style={{ gap: 4 }}>
+          <h2 className="op-h2">Lanes</h2>
+          <p className="op-small">
+            A lane covers a provider and its models. Each start counts against every lane that covers it. Changes apply from the next start; nothing running is stopped.
+          </p>
+        </div>
+        <div className="op-lane-cards">
           {policies.map((p) => (
-            <details key={p.id} className="op-card op-card-tight" data-policy={p.id}>
-              <summary className="op-small" style={{ cursor: 'pointer' }}>
-                <span className="op-strong">{p.display_name}</span>{' '}
-                <span className="op-muted">
-                  {p.provider}/{p.model_pattern} · {p.max_concurrent} slots ({p.reserved_slots} for P0) · {p.window_token_budget.toLocaleString()} tokens per{' '}
-                  {Math.round(p.window_seconds / 360) / 10} h{p.enabled ? '' : ' · disabled'}
+            <details key={p.id} className="op-card op-card-tight op-lane-card" data-policy={p.id}>
+              <summary>
+                <span className="op-lane-card-head">
+                  <span className="op-strong">{p.display_name}</span>
+                  {!p.enabled && <span className="op-pill">Off</span>}
+                </span>
+                <span className="op-lane-card-meta">
+                  <span className="op-pill">{laneLabel({ provider: p.provider, model: p.model_pattern === '*' ? null : p.model_pattern })}</span>
+                  <span className="op-muted">
+                    {p.max_concurrent} slots, {p.reserved_slots} kept for urgent ·{' '}
+                    {p.quota_provider ? `${providerLabel(p.quota_provider)} account` : p.upstream === 'local' ? 'your machine' : 'its own token budget'}
+                  </span>
                 </span>
               </summary>
               <PolicyForm policy={p} onSaved={load} />
             </details>
           ))}
-          <details className="op-card op-card-tight" style={{ borderStyle: 'dashed' }} data-policy="new">
-            <summary className="op-strong" style={{ cursor: 'pointer' }}>Add a policy</summary>
+          <details className="op-card op-card-tight op-lane-card op-lane-card-new" data-policy="new">
+            <summary>
+              <span className="op-strong">+ Add a lane</span>
+            </summary>
             <PolicyForm policy={NEW_POLICY} isNew onSaved={load} />
           </details>
         </div>
       </section>
-      <section>
-        <h2 className="op-h3">Global settings</h2>
+      <section className="op-stack">
+        <div className="op-stack" style={{ gap: 4 }}>
+          <h2 className="op-h2">Everything else</h2>
+          <p className="op-small">Grouped by what it changes. Most people never need these.</p>
+        </div>
         <GlobalForm settings={settings} onSaved={setSettings} />
       </section>
     </div>
@@ -74,7 +89,8 @@ function PolicyForm({ policy, isNew, onSaved }: { policy: Partial<ModelPolicy>; 
     const body: Record<string, string | number> = {};
     for (const [k, , type] of POLICY_FIELDS) {
       const raw = String(form.get(k) ?? '').trim();
-      body[k] = type === 'text' ? raw : type === 'opt' ? (raw === '' ? (k === 'fallbacks' ? '' : (null as unknown as string)) : raw) : type === 'pct' ? Number(raw) / 100 : Number(raw);
+      body[k] =
+        type === 'text' ? raw : type === 'opt' ? (raw === '' ? (k === 'fallbacks' ? '' : (null as unknown as string)) : raw) : type === 'pct' ? Number(raw) / 100 : Number(raw);
     }
     body.enabled = form.get('enabled') ? 1 : 0;
     const id = isNew ? String(form.get('id') ?? '').trim() : policy.id!;
@@ -92,30 +108,99 @@ function PolicyForm({ policy, isNew, onSaved }: { policy: Partial<ModelPolicy>; 
 
   return (
     <form onSubmit={(e) => void submit(e)} className="op-stack" style={{ marginTop: 12 }} data-form={isNew ? 'new-policy' : `policy-${policy.id}`}>
-      <div className="op-formgrid">
-        {isNew && <Field label="Policy id" hint="lowercase, e.g. local-qwen" name="id" defaultValue="" type="text" required />}
-        {POLICY_FIELDS.map(([k, label, type, hint]) => {
-          const v = policy[k];
-          const value = type === 'pct' && typeof v === 'number' ? Math.round(v * 1000) / 10 : v ?? '';
-          return <Field key={k} name={k} label={type === 'pct' ? `${label} (%)` : label} hint={hint} type={type} defaultValue={String(value)} required={type !== 'opt' && (k !== 'display_name' || !isNew)} />;
-        })}
-        <label className="op-inline">
-          <input type="checkbox" name="enabled" defaultChecked={policy.enabled !== 0} />
-          Enabled
-        </label>
-      </div>
+      {isNew && (
+        <div className="op-formgrid">
+          <Field label="Lane id" hint="lowercase, e.g. local-qwen" name="id" defaultValue="" type="text" required />
+        </div>
+      )}
+      {POLICY_GROUPS.map(([title, keys]) => (
+        <fieldset key={title} className="op-fieldset">
+          <legend>{title}</legend>
+          <div className="op-formgrid">
+            {POLICY_FIELDS.filter(([k]) => keys.includes(k)).map(([k, label, type, hint]) => {
+              const v = policy[k];
+              const value = type === 'pct' && typeof v === 'number' ? Math.round(v * 1000) / 10 : (v ?? '');
+              return (
+                <Field
+                  key={k}
+                  name={k}
+                  label={type === 'pct' ? `${label} (%)` : label}
+                  hint={hint}
+                  type={type}
+                  defaultValue={String(value)}
+                  required={type !== 'opt' && (k !== 'display_name' || !isNew)}
+                />
+              );
+            })}
+          </div>
+        </fieldset>
+      ))}
+      <Switch name="enabled" label="Lane is on" defaultChecked={policy.enabled !== 0} />
       <div className="op-inline">
         <button type="submit" className="op-btn op-btn-primary op-btn-sm">
-          {isNew ? 'Add policy' : 'Save'}
+          {isNew ? 'Add lane' : 'Save'}
         </button>
         {!isNew && (
           <button type="button" onClick={() => void remove()} className="op-btn op-btn-sm op-btn-danger">
             Delete
           </button>
         )}
-        {msg && <span className={`op-small ${msg.ok ? 'op-tone-ok' : 'op-tone-bad'}`} role="status">{msg.text}</span>}
+        {msg && (
+          <span className={`op-small ${msg.ok ? 'op-tone-ok' : 'op-tone-bad'}`} role="status">
+            {msg.text}
+          </span>
+        )}
       </div>
     </form>
+  );
+}
+
+const POLICY_GROUPS: [string, (keyof ModelPolicy)[]][] = [
+  ['What it covers', ['display_name', 'provider', 'model_pattern', 'fallbacks']],
+  ['Slots and pace', ['max_concurrent', 'reserved_slots', 'min_launch_interval_ms']],
+  ['Budget', ['quota_provider', 'upstream', 'window_seconds', 'window_token_budget', 'reserved_budget_pct']],
+  ['When to hold work', ['p3_pause_pct', 'p2_pause_pct', 'hard_stop_pct']],
+];
+
+const SETTING_GROUPS: [string, (keyof GovernorSettings)[]][] = [
+  [
+    'Pacing each account',
+    ['pace_line_enabled', 'pace_reserve_pct', 'min_slack_pct', 'account_day_cap_pct', 'thread_day_cap_pct', 'turn_estimate_ms', 'inflight_reserve', 'hold_new_work', 'p0_stop_pct'],
+  ],
+  ['Who goes first', ['default_priority', 'subagent_priority', 'composer_priority', 'p0_origin_plugins', 'p3_origin_plugins', 'trust_metadata_p0', 'default_preset']],
+  ['Urgent work and stopping', ['preemption_enabled', 'preemptible_min_priority', 'preempt_timeout_ms', 'resume_after_preemption', 'resume_message', 'stop_at_hard_stop']],
+  ['Moving work to other models', ['reroute_enabled', 'return_ticks', 'return_tick_gap_ms', 'min_dwell_ms']],
+  ['Failed turns', ['recovery_enabled', 'recovery_max_attempts', 'recovery_backoff_ms', 'recovery_backoff_max_ms', 'recovery_storm_limit', 'recovery_retry_interactive']],
+  [
+    'Reading account usage',
+    [
+      'quota_poll_ms',
+      'quota_stale_ms',
+      'pace_lookback_ms',
+      'pace_alpha',
+      'pace_p3_at_pct',
+      'pace_p2_at_pct',
+      'pace_release_reads',
+      'pace_floor',
+      'level_resume_reads',
+      'level_resume_gap',
+      'drop_confirm_points',
+      'cache_read_weight',
+    ],
+  ],
+  ['New lanes and Ask', ['auto_policies', 'auto_max_concurrent', 'ask_model']],
+];
+
+/** A checkbox drawn as a switch; it posts "on" like any checkbox. */
+function Switch({ name, label, hint, defaultChecked }: { name: string; label: string; hint?: string; defaultChecked: boolean }) {
+  return (
+    <label className="op-switch-row">
+      <input type="checkbox" name={name} defaultChecked={defaultChecked} className="op-switch" />
+      <span>
+        <span className="op-switch-label">{label}</span>
+        {hint && <span className="op-hint">{hint}</span>}
+      </span>
+    </label>
   );
 }
 
@@ -167,38 +252,56 @@ function GlobalForm({ settings, onSaved }: { settings: GovernorSettings; onSaved
 
   return (
     <form onSubmit={(e) => void submit(e)} className="op-stack" data-form="global-settings">
-      <div className="op-formgrid">
-        {(Object.keys(SETTING_LABELS) as (keyof GovernorSettings)[]).map((k) => {
-          const v = settings[k];
-          const [label, hint] = SETTING_LABELS[k];
-          if (typeof v === 'boolean')
-            return (
-              <label key={k} className="op-inline">
-                <input type="checkbox" name={k} defaultChecked={v} />
-                {label}
-              </label>
-            );
-          return (
-            <label key={k} className={`op-field op-muted ${k === 'resume_message' ? 'op-span-all' : ''}`}>
-              {label}
-              <input
-                name={k}
-                defaultValue={Array.isArray(v) ? v.join(', ') : String(v)}
-                type={typeof v === 'number' ? 'number' : 'text'}
-                step={typeof v === 'number' ? 'any' : undefined}
-                className="op-input"
-              />
-              {hint && <span className="op-hint">{hint}</span>}
-            </label>
-          );
-        })}
-      </div>
+      {[
+        ...SETTING_GROUPS,
+        ['Everything else', (Object.keys(SETTING_LABELS) as (keyof GovernorSettings)[]).filter((k) => !SETTING_GROUPS.some(([, ks]) => ks.includes(k)))] as [
+          string,
+          (keyof GovernorSettings)[],
+        ],
+      ]
+        .filter(([, keys]) => keys.length)
+        .map(([title, keys], i) => (
+          <details key={title} className="op-card op-card-tight op-details op-group" open={i === 0}>
+            <summary>{title}</summary>
+            <div className="op-formgrid" style={{ marginTop: 14 }}>
+              {keys.map((k) => {
+                const v = settings[k];
+                const [label, hint] = SETTING_LABELS[k];
+                if (typeof v === 'boolean') return <Switch key={k} name={k} label={label} hint={hint} defaultChecked={v} />;
+                return (
+                  <label key={k} className={`op-field op-muted ${k === 'resume_message' ? 'op-span-all' : ''}`}>
+                    {label}
+                    <input
+                      name={k}
+                      defaultValue={Array.isArray(v) ? v.join(', ') : String(v)}
+                      type={typeof v === 'number' ? 'number' : 'text'}
+                      step={typeof v === 'number' ? 'any' : undefined}
+                      className="op-input"
+                    />
+                    {hint && <span className="op-hint">{hint}</span>}
+                    {typeof v === 'number' && /_ms$/.test(k) && v >= 1000 && <span className="op-hint">now {msWords(v)}</span>}
+                  </label>
+                );
+              })}
+            </div>
+          </details>
+        ))}
       <div className="op-inline">
         <button type="submit" className="op-btn op-btn-primary op-btn-sm">
           Save settings
         </button>
-        {msg && <span className={`op-small ${msg.ok ? 'op-tone-ok' : 'op-tone-bad'}`} role="status">{msg.text}</span>}
+        {msg && (
+          <span className={`op-small ${msg.ok ? 'op-tone-ok' : 'op-tone-bad'}`} role="status">
+            {msg.text}
+          </span>
+        )}
       </div>
     </form>
   );
+}
+
+function msWords(ms: number): string {
+  if (ms < 60_000) return `${Math.round(ms / 1000)} s`;
+  if (ms < 3_600_000) return `${Math.round(ms / 60_000)} min`;
+  return `${Math.round((ms / 3_600_000) * 10) / 10} h`;
 }

@@ -3,6 +3,7 @@ import type { ChangeRecord } from '../core/changes.js';
 import { modelLabel, providerLabel, PRIORITY_NAMES } from '../core/labels.js';
 import type { PolicyStats, StatusSnapshot, ThreadRow } from '../core/stats.js';
 import { ChangeCard } from './ChangeCard.js';
+import { useAsk } from './OptimusAsk.js';
 import { ago, at, count, pct0, when } from './format.js';
 import { isRoute } from '../core/upstreams.js';
 import { Card, ErrorNote, Loading, UsageBar, useGov, useLive, type Go } from './shared.js';
@@ -151,6 +152,7 @@ export function Overview({ go }: { go: Go }) {
   const pending = useLive(async () => (await rpc.call('changes.list', { status: ['proposed'], limit: 5 })) as { changes: ChangeRecord[] }, [rpc]);
   const sources = useLive(async () => ((await rpc.call('sources.list', null)) as { sources: { source: { kind: string }; routes: unknown[]; label: string }[] }).sources, [rpc], 60_000);
   const [q, setQ] = useState('');
+  const ask = useAsk();
   const snap = status.data;
   if (!snap) return <main className="op-main">{status.error ? <ErrorNote error={`Couldn't load: ${status.error}`} /> : <Loading lines={5} />}</main>;
   const rows = accountRows(snap);
@@ -159,7 +161,8 @@ export function Overview({ go }: { go: Go }) {
   const firstWaiting = snap.waiting[0];
   const submit = (e: FormEvent) => {
     e.preventDefault();
-    go(`ask?q=${encodeURIComponent(q.trim() || `Why is ${firstWaiting?.title ?? 'a thread'} waiting?`)}`);
+    ask(q.trim() || `Why is ${firstWaiting?.title ?? 'a thread'} waiting?`);
+    setQ('');
   };
   return (
     <main className="op-main" data-testid="optimus-overview">
@@ -175,7 +178,7 @@ export function Overview({ go }: { go: Go }) {
         </div>
         <form className="op-card op-hero-ask op-stack" onSubmit={submit}>
           <label htmlFor="op-ask" className="op-label">
-            Ask Optimus
+            Ask Optimus anything
           </label>
           <div className="op-inline" style={{ flexWrap: 'nowrap' }}>
             <input id="op-ask" className="op-input op-grow" value={q} onChange={(e) => setQ(e.target.value)} placeholder={firstWaiting ? `Why is ${firstWaiting.title ?? 'that thread'} waiting?` : 'Which preset uses the most this week?'} />
@@ -189,7 +192,7 @@ export function Overview({ go }: { go: Go }) {
                 Why is a thread waiting?
               </button>
             )}
-            <button type="button" className="op-chip" onClick={() => go(`ask?q=${encodeURIComponent('Keep background work off Claude until the week resets.')}`)}>
+            <button type="button" className="op-chip" onClick={() => ask('Keep background work off Claude until the week resets.')}>
               Keep background work off Claude
             </button>
           </div>
@@ -283,7 +286,7 @@ export function Overview({ go }: { go: Go }) {
             proposals.map((c) => (
               <div key={c.id} className="op-stack">
                 <p className="op-h3">{c.title}</p>
-                <ChangeCard change={c} compact onDone={() => pending.reload()} onAdjust={() => go(`ask?q=${encodeURIComponent(`Change this: ${c.title}`)}`)} />
+                <ChangeCard change={c} compact onDone={() => pending.reload()} onAdjust={() => ask(`Change this proposal: ${c.title}`)} />
               </div>
             ))
           )}

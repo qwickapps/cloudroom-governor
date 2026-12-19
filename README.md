@@ -1,5 +1,7 @@
 # Optimus: the Cloudroom usage governor
 
+![Optimus: keep every agent busy without hitting your usage limits](assets/banner.png)
+
 A Cloudroom plugin that keeps each model's thread count, launch rate and usage under control,
 paces every provider account so it lasts until it resets, moves held agent work to other models
 that have room, and always leaves room for P0 work. It installs from Cloudroom's Plugins page and adds
@@ -33,8 +35,8 @@ that at a hard stop running P2 and P3 threads are stopped and asked to carry on 
 | **Coverage** | A thread counts against every policy that matches it (e.g. the Hermes provider cap and the Qwen model cap). Each ready provider, and each provider a thread ran on, that no policy covers gets an `auto-<provider>` policy (4 slots). |
 | **Rate limits** | A turn that fails on a provider rate limit holds the whole policy until the provider's reset time. |
 | **Recovery** | A turn that fails on the network, the provider or an app restart is queued to run again after a backoff (30 s, doubling, at most 3 retries), through the same checkpoint, so it waits for budget and can move lanes. A rate-limited turn comes back when the limit lifts; a full context is compacted first (one retry). Failures a retry can't fix (auth, billing, bad request), a policy past 12 retries in an hour, and a turn that began before the machine last booted are left for a person, with an event. Your own (P1) threads are left for you unless you allow them. |
-| **The page** | Overview (one sentence on what's running and waiting, each account's week and 5-hour window with use, forecast and pace line, changes waiting for your OK, threads waiting now), Threads (why a thread runs where it does, and what you can do: wait, use another model this time, start now as Urgent, change its preset or priority), Ask, Presets, Settings, History and Logs. Follows Cloudroom's light or dark theme and fits a phone. |
-| **Ask** | A question or a change in your own words, answered by one call to a cheap model you choose (`ask_model`). A change comes back as a proposal with its forecast; nothing applies until you press Apply. Agents can `ask` and `propose` too; their changes wait for your OK. |
+| **The page** | Overview (one sentence on what's running and waiting, each account's week and 5-hour window with use, forecast and pace line, changes waiting for your OK, threads waiting now), Threads (why a thread runs where it does, and what you can do: wait, use another model this time, start now as Urgent, change its preset or priority), Presets, Settings, History and Logs, with Ask Optimus as a panel beside every page and a QwickApps footer with the version. Follows Cloudroom's light or dark theme and fits a phone. |
+| **Ask** | A panel on every page (floating button or Cmd/Ctrl+K). A question or a change in your own words, answered by one call to a cheap model you choose (`ask_model`). A change comes back as a proposal with its forecast; nothing applies until you press Apply. Agents can `ask` and `propose` too; their changes wait for your OK. |
 | **History and undo** | Every change, from the page, Ask, the terminal or an agent, is logged with who made it and what undoes it. Undo puts things back as they were. |
 | **Logs** | Every event, filtered by kind, thread, lane, time and words, paged, and live. |
 | **Settings** | The accounts found, where each model source is spent (OpenCode's free models, Anthropic, a custom endpoint…, asked once per source, not per harness), how hard to use each account (Careful, Balanced, Use it all), what to keep back for urgent threads; every lane and setting under Advanced. |
@@ -107,3 +109,7 @@ npm run typecheck
 npm run lint
 npm test
 ```
+
+---
+
+Optimus is made by [QwickApps](https://qwickapps.com). © 2026 QwickApps · Raajkumar Enterprises, LLC. Store settings and how to publish: [docs/MARKETPLACE.md](docs/MARKETPLACE.md). Reusable pieces for other plugins: [docs/REUSABLE_UI.md](docs/REUSABLE_UI.md).

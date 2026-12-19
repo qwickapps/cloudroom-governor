@@ -135,7 +135,14 @@ export const rpcContract = defineRpcContract({
     output: z.any(),
   },
   ask: {
-    input: z.object({ text: z.string().min(1).max(2000), history: z.array(z.object({ role: z.enum(['you', 'optimus']), text: z.string().max(4000) })).max(12).optional() }).strict(),
+    input: z
+      .object({
+        text: z.string().min(1).max(2000),
+        history: z.array(z.object({ role: z.enum(['you', 'optimus']), text: z.string().max(4000) })).max(12).optional(),
+        /** What the page shows, e.g. "the Threads page, thread t1 (Docs cleanup)". */
+        looking: z.string().max(300).optional(),
+      })
+      .strict(),
     output: z.any(),
   },
   simulate: {
@@ -526,8 +533,8 @@ export function createPlugin(options: PluginOptions = {}) {
       'changes.discard': ({ id }) => changeResult(() => discard(core, id)),
       'changes.undo': ({ id }) => changeResult(() => undo(core, id)),
       'logs.query': (q) => ({ ...queryLogs(db, q), groups: Object.entries(LOG_GROUPS).map(([id, g]) => ({ id, name: g.name })) }),
-      ask: async ({ text, history }) => {
-        const answer = await ask(core, complete, text, (history ?? []) as AskTurn[]);
+      ask: async ({ text, history, looking }) => {
+        const answer = await ask(core, complete, text, (history ?? []) as AskTurn[], { by: 'you' }, looking ?? null);
         if (answer.change) changed();
         return answer;
       },

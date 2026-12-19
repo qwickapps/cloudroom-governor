@@ -1,3 +1,5 @@
+import { BrandFooter, ProductHeader } from './brand/Brand.js';
+import { OPTIMUS, OptimusMark } from './product.js';
 import { useState } from 'react';
 import type { ChangeOp } from '../core/changes.js';
 import type { PoolInfo } from '../core/insight.js';
@@ -19,7 +21,8 @@ const URGENT = [
   { label: '20% of each account', v: 0.2 },
 ];
 
-export function SettingsPage() {
+/** The settings page. Embedded: the same page inside Cloudroom's own plugin settings. */
+export function SettingsPage({ embedded = false }: { embedded?: boolean } = {}) {
   const rpc = useGov();
   const pools = useLive(async () => ((await rpc.call('pools', null)) as { pools: PoolInfo[] }).pools, [rpc], 30_000);
   const settings = useLive(async () => ((await rpc.call('settings.get', null)) as { settings: GovernorSettings }).settings, [rpc], 0);
@@ -56,11 +59,21 @@ export function SettingsPage() {
   const accountProviders = [...new Set(['claude-code', 'codex', ...pools.data.filter((p) => p.kind === 'account' && p.provider).map((p) => p.provider!)])];
 
   return (
-    <main className="op-main" data-testid="optimus-settings">
-      <div className="op-stack">
-        <h1 className="op-h1-sm">Settings</h1>
-        <p className="op-lead">Optimus found these accounts by itself. Most people never need more than this page.</p>
-      </div>
+    <main className={`op-main${embedded ? ' op-main-embedded' : ''}`} data-testid="optimus-settings">
+      {embedded ? (
+        <div className="op-card op-settings-hero">
+          <ProductHeader product={OPTIMUS} mark={<OptimusMark size={44} />}>
+            <p className="op-settings-hero-note">
+              Optimus found these accounts by itself. The overview, threads, presets, history and logs are on the Optimus page in the sidebar.
+            </p>
+          </ProductHeader>
+        </div>
+      ) : (
+        <div className="op-stack">
+          <h1 className="op-h1-sm">Settings</h1>
+          <p className="op-lead">Optimus found these accounts by itself. Most people never need more than this page.</p>
+        </div>
+      )}
       <ErrorNote error={error} />
       {saved && (
         <div className="op-note" role="status">
@@ -76,14 +89,26 @@ export function SettingsPage() {
           {accounts.map((p) => (
             <div key={p.key} className="op-list-row">
               <div className="op-grow">
-                <div className="op-h3">{p.kind === 'account' ? `${poolName(p.key)}${p.email && !p.key.includes(p.email) ? ` · ${p.email}` : ''}` : (p.lanes[0]?.name ?? p.key)}</div>
+                <div className="op-h3">
+                  {p.kind === 'account' ? `${poolName(p.key)}${p.email && !p.key.includes(p.email) ? ` · ${p.email}` : ''}` : (p.lanes[0]?.name ?? p.key)}
+                </div>
                 <div className="op-small">
-                  {p.kind === 'account' ? `Used by ${p.lanes.map((l) => l.name).join(', ')}${p.lanes.length > 1 ? '. Counted once.' : '.'}` : p.kind === 'local' ? `${p.lanes.map((l) => laneLabel({ provider: l.provider, model: l.model })).join(', ')}. Limited by slots, not by quota.` : `${p.lanes.map((l) => l.name).join(', ')}. Its own token budget.`}
+                  {p.kind === 'account'
+                    ? `Used by ${p.lanes.map((l) => l.name).join(', ')}${p.lanes.length > 1 ? '. Counted once.' : '.'}`
+                    : p.kind === 'local'
+                      ? `${p.lanes.map((l) => laneLabel({ provider: l.provider, model: l.model })).join(', ')}. Limited by slots, not by quota.`
+                      : `${p.lanes.map((l) => l.name).join(', ')}. Its own token budget.`}
                   {p.hosts.filter(Boolean).length ? ` On ${p.hosts.filter(Boolean).join(', ')}.` : ''}
                 </div>
               </div>
               {p.kind === 'account' ? (
-                p.reading?.state === 'ok' ? <Pill tone="ok">Read live</Pill> : p.reading?.state === 'stale' ? <Pill tone="warn">Reading is old</Pill> : <Pill tone="bad">Can't read yet</Pill>
+                p.reading?.state === 'ok' ? (
+                  <Pill tone="ok">Read live</Pill>
+                ) : p.reading?.state === 'stale' ? (
+                  <Pill tone="warn">Reading is old</Pill>
+                ) : (
+                  <Pill tone="bad">Can't read yet</Pill>
+                )
               ) : p.kind === 'local' ? (
                 <Pill tone="accent">No quota</Pill>
               ) : (
@@ -111,7 +136,14 @@ export function SettingsPage() {
               type="button"
               role="radio"
               aria-checked={target?.reserve === t.reserve}
-              onClick={() => target?.reserve !== t.reserve && void apply(`How hard to use each account: ${t.name}`, [{ kind: 'settings', patch: { pace_reserve_pct: t.reserve } }], `${t.name}: each window now aims to end near ${t.ends}%.`)}
+              onClick={() =>
+                target?.reserve !== t.reserve &&
+                void apply(
+                  `How hard to use each account: ${t.name}`,
+                  [{ kind: 'settings', patch: { pace_reserve_pct: t.reserve } }],
+                  `${t.name}: each window now aims to end near ${t.ends}%.`,
+                )
+              }
             >
               {t.name}
               <span>Ends near {t.ends}%</span>
@@ -149,7 +181,13 @@ export function SettingsPage() {
           <input
             type="checkbox"
             checked={s.hold_new_work}
-            onChange={(e) => void apply(e.target.checked ? 'Hold all new work' : 'Stop holding new work', [{ kind: 'settings', patch: { hold_new_work: e.target.checked } }], e.target.checked ? 'Holding all new work. Running turns finish; urgent work still starts.' : 'New work starts again as usual.')}
+            onChange={(e) =>
+              void apply(
+                e.target.checked ? 'Hold all new work' : 'Stop holding new work',
+                [{ kind: 'settings', patch: { hold_new_work: e.target.checked } }],
+                e.target.checked ? 'Holding all new work. Running turns finish; urgent work still starts.' : 'New work starts again as usual.',
+              )
+            }
           />
           <span>
             <span className="op-strong">Hold all new work</span>
@@ -164,14 +202,25 @@ export function SettingsPage() {
         </h2>
         <p className="op-small">Ask uses one model call per message. A small, cheap model is plenty. Leave it empty to use Cloudroom's own inference model.</p>
         <div className="op-inline">
-          <input className="op-input" style={{ minWidth: 280 }} aria-label="Model Ask uses" placeholder="e.g. claude-code/claude-haiku-5-5" value={askModel ?? s.ask_model} onChange={(e) => setAskModel(e.target.value)} />
+          <input
+            className="op-input"
+            style={{ minWidth: 280 }}
+            aria-label="Model Ask uses"
+            placeholder="e.g. claude-code/claude-haiku-5-5"
+            value={askModel ?? s.ask_model}
+            onChange={(e) => setAskModel(e.target.value)}
+          />
           <button
             type="button"
             className="op-btn"
             disabled={askModel === null || askModel.trim() === s.ask_model}
             onClick={() => {
               const v = (askModel ?? '').trim();
-              void apply(`Ask uses ${v || "Cloudroom's model"}`, [{ kind: 'settings', patch: { ask_model: v } }], v ? `Ask uses ${v} now.` : "Ask uses Cloudroom's own inference model now.").then(() => setAskModel(null));
+              void apply(
+                `Ask uses ${v || "Cloudroom's model"}`,
+                [{ kind: 'settings', patch: { ask_model: v } }],
+                v ? `Ask uses ${v} now.` : "Ask uses Cloudroom's own inference model now.",
+              ).then(() => setAskModel(null));
             }}
           >
             Save
@@ -185,6 +234,7 @@ export function SettingsPage() {
           <SettingsView />
         </div>
       </details>
+      {embedded && <BrandFooter product={OPTIMUS} compact />}
     </main>
   );
 }
@@ -216,8 +266,21 @@ function Sources({ accountProviders, onSet }: { accountProviders: string[]; onSe
   const value = (r: SourceRow) => (r.source.kind === 'account' ? `account:${r.source.quota_provider ?? ''}` : r.source.kind);
   const set = (r: SourceRow, v: string) => {
     const [kind, quota] = v.split(':') as [SourceRow['source']['kind'], string | undefined];
-    const words = kind === 'account' ? `your ${poolName(quota ?? '')} account` : kind === 'local' ? 'your own machine' : kind === 'free' ? 'a free tier' : kind === 'api' ? 'pay per use' : 'not set';
-    onSet(`${r.label}: spent from ${words}`, [{ kind: 'source', id: r.source.id, sourceKind: kind, quota_provider: quota ?? null }], `${r.label} now counts as ${words}, for every harness that uses it.`);
+    const words =
+      kind === 'account'
+        ? `your ${poolName(quota ?? '')} account`
+        : kind === 'local'
+          ? 'your own machine'
+          : kind === 'free'
+            ? 'a free tier'
+            : kind === 'api'
+              ? 'pay per use'
+              : 'not set';
+    onSet(
+      `${r.label}: spent from ${words}`,
+      [{ kind: 'source', id: r.source.id, sourceKind: kind, quota_provider: quota ?? null }],
+      `${r.label} now counts as ${words}, for every harness that uses it.`,
+    );
   };
   return (
     <Card className="op-stack" label="op-src-h">
@@ -226,7 +289,8 @@ function Sources({ accountProviders, onSet }: { accountProviders: string[]; onSe
           Model sources
         </h2>
         <p className="op-small">
-          OpenCode, Hermes and other harnesses can reach many providers, so Optimus asks where each source's models are spent, once, and it holds for every harness and machine that uses that source.
+          OpenCode, Hermes and other harnesses can reach many providers, so Optimus asks where each source's models are spent, once, and it holds for every harness and machine that
+          uses that source.
         </p>
       </div>
       <ErrorNote error={list.error} />

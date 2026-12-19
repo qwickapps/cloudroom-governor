@@ -29,7 +29,7 @@
        - at a policy's hard stop, stops its running P2/P3 threads (they resume later)
        - drops held entries Cloudroom stopped asking about; rechecks while anything waits
 
-     Pages (app.tsx): navPanel "governor" (Overview | Threads | Ask | Presets | Settings | History | Logs) + a settings section
+     Pages (app.tsx): navPanel "governor" (Overview | Threads | Presets | Settings | History | Logs, with the Ask panel beside every page) + a settings section
        └── useRpc → rpc contract in server.ts → snapshot / policies / settings / setPriority
        └── useRealtime("changed") → refresh
 ```
@@ -57,6 +57,9 @@
 | `src/core/upstreams.ts` | Model sources. A harness (ACP provider) is a route; each model it runs is spent from a source read from the model id (`opencode/x-free` → `opencode-free`, `anthropic/…` → `anthropic`, `custom:qwen4-think:…` → `custom:qwen4-think`, no prefix → the harness's own provider). Each source is an account (with the provider whose usage is read), local, free, api or unknown. `GovernorCore.policiesFor` adds an account source's own policy to a harness lane's policies, so the account's budget and pace cover it; `laneKind` takes the source's kind. A harness's catch-all lane is a route, not a pool. |
 | `src/core/schema.ts` | Append-only migrations and seed policies. |
 | `src/ui/*`, `app.css` | The Optimus pages. Styles are scoped under `.op` and follow the host's light or dark background. |
+| `src/ui/ask/` | The reusable Ask panel (AskDock, AskLauncher) and its styles. `src/ui/OptimusAsk.tsx` wires it to Optimus. |
+| `src/ui/brand/`, `src/ui/product.tsx`, `src/version.ts` | Reusable QwickApps brand pieces (mark, product header, footer) and Optimus's product info. |
+| `assets/`, `scripts/make-banner.py` | Icon, store tiles and banner. See docs/MARKETPLACE.md. |
 
 ## Decisions in `decide`
 

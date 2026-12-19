@@ -3,6 +3,7 @@ import { createFakePluginHost, makeMessageDispatchHookContext, makeThreadRespons
 import { loadPluginApp, renderSlot } from '@cloudroom-dev/plugin-sdk/testing/app';
 import { cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { VERSION } from '../../src/version.js';
 import app, { parseRoute } from '../../app.js';
 import { createPlugin, type rpcContract } from '../../server.js';
 import type { PluginRpcTestHandlers } from '@cloudroom-dev/plugin-sdk/testing/app';
@@ -26,10 +27,22 @@ async function backend(opts: { complete?: Complete | null } = {}) {
       },
       providers: {
         models: ({ providerId }: { providerId: string }) =>
-          providerId === 'codex' ? { models: [{ model: 'gpt-6-astra', displayName: '6.3-Astra', isDefault: true }, { model: 'codex-mini', displayName: 'Codex Mini' }] } : { models: [] },
+          providerId === 'codex'
+            ? {
+                models: [
+                  { model: 'gpt-6-astra', displayName: '6.3-Astra', isDefault: true },
+                  { model: 'codex-mini', displayName: 'Codex Mini' },
+                ],
+              }
+            : { models: [] },
       } as never,
       system: {
-        providerStates: () => ({ providers: [{ providerId: 'pi', status: 'ready' }, { providerId: 'codex', status: 'ready' }] }),
+        providerStates: () => ({
+          providers: [
+            { providerId: 'pi', status: 'ready' },
+            { providerId: 'codex', status: 'ready' },
+          ],
+        }),
         usageLimits: () => ({
           codex: {
             status: 'ok',
@@ -112,6 +125,10 @@ describe('overview', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Explain' }));
     expect(view.inspection.navigateCalls.at(-1)).toMatchObject({ method: 'toPluginPanel' });
     expect(JSON.stringify(view.inspection.navigateCalls.at(-1))).toContain('threads/d');
+    // Every page ends with the QwickApps footer and the version.
+    const footer = screen.getByRole('contentinfo', { name: 'About Optimus' });
+    expect(footer.textContent).toContain(`v${VERSION}`);
+    expect(within(footer).getByRole('link', { name: 'Terms' }).getAttribute('href')).toBe('https://qwickapps.com/terms');
   });
 
   it('refreshes when the backend says something changed', async () => {
@@ -124,18 +141,24 @@ describe('overview', () => {
     await waitFor(() => expect(screen.getByRole('heading', { level: 1 }).textContent).toMatch(/1 thread running/));
   });
 
-  it('sends a question from the overview to Ask', async () => {
+  it('sends a question from the overview into the Ask panel, which stays on every page', async () => {
     const b = await backend();
-    const view = await open('', b);
+    await open('', b);
     await screen.findByTestId('optimus-overview');
-    fireEvent.change(screen.getByLabelText('Ask Optimus'), { target: { value: 'why so slow?' } });
-    fireEvent.submit(screen.getByLabelText('Ask Optimus').closest('form')!);
-    expect(JSON.stringify(view.inspection.navigateCalls.at(-1))).toContain('ask?q=why%20so%20slow%3F');
+    expect(screen.queryByRole('tab', { name: 'Ask' })).toBeNull();
+    fireEvent.change(screen.getByLabelText('Ask Optimus anything'), { target: { value: 'why so slow?' } });
+    fireEvent.submit(screen.getByLabelText('Ask Optimus anything').closest('form')!);
+    const dock = await screen.findByRole('complementary', { name: 'Ask Optimus' });
+    await within(dock).findByText('why so slow?');
+    await within(dock).findByText(/threads are running/);
+    fireEvent.click(within(dock).getByRole('button', { name: 'Close Ask Optimus' }));
+    expect(screen.queryByRole('complementary', { name: 'Ask Optimus' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Ask Optimus' })).toBeTruthy();
   });
 });
 
 describe('threads', () => {
-  it("explains why a thread waits and changes its priority, which History can undo", async () => {
+  it('explains why a thread waits and changes its priority, which History can undo', async () => {
     const b = await backend();
     for (const id of ['a', 'b', 'c', 'd']) {
       await b.dispatch(id, { parent: 'lead' });
@@ -164,10 +187,12 @@ describe('ask', () => {
       change: { title: 'Be more careful', tradeoff: 'Background work waits a little more.', ops: [{ kind: 'settings', json: '{"patch":{"pace_reserve_pct":25}}' }] },
     });
     const b = await backend({ complete });
-    await open('ask', b);
-    await screen.findByTestId('optimus-ask');
-    fireEvent.change(screen.getByPlaceholderText(/describe a change/), { target: { value: 'Be more careful with Claude' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+    await open('presets', b);
+    await screen.findByTestId('optimus-presets');
+    fireEvent.click(screen.getByRole('button', { name: 'Ask Optimus' }));
+    const dock = await screen.findByRole('complementary', { name: 'Ask Optimus' });
+    fireEvent.change(within(dock).getByLabelText('Message Optimus'), { target: { value: 'Be more careful with Claude' } });
+    fireEvent.click(within(dock).getByRole('button', { name: 'Send' }));
     await screen.findByText('I can do that by keeping more of each window back.');
     expect(screen.getByText('How hard to use each account')).toBeTruthy();
     expect(screen.getByText('Careful (ends near 75%)')).toBeTruthy();
@@ -208,7 +233,7 @@ describe('presets', () => {
 });
 
 describe('model picker', () => {
-  it('adds a model from a provider tab and by search, like Cloudroom\'s own picker', async () => {
+  it("adds a model from a provider tab and by search, like Cloudroom's own picker", async () => {
     const b = await backend();
     await readQuota(b.host);
     await open('presets', b);
@@ -217,7 +242,11 @@ describe('model picker', () => {
     fireEvent.click(within(screen.getByRole('heading', { level: 2, name: 'Average' }).closest('article')!).getByText('Edit'));
     fireEvent.click(screen.getByRole('button', { name: '+ Add models' }));
     const picker = await screen.findByRole('dialog', { name: 'Pick models' });
-    expect(within(picker).getAllByRole('tab').map((t) => t.textContent)).toContain('Codex');
+    expect(
+      within(picker)
+        .getAllByRole('tab')
+        .map((t) => t.textContent),
+    ).toContain('Codex');
     fireEvent.change(within(picker).getByLabelText('Search models'), { target: { value: 'codex-mini' } });
     fireEvent.click(await within(picker).findByRole('option', { name: /Codex Mini/ }));
     fireEvent.click(within(picker).getByRole('button', { name: 'Done' }));
@@ -251,6 +280,17 @@ describe('settings', () => {
     fireEvent.click(screen.getByRole('radio', { name: /Careful/ }));
     await waitFor(async () => expect(((await b.host.harness.callRpc('settings.get')) as { settings: { pace_reserve_pct: number } }).settings.pace_reserve_pct).toBe(25));
     await waitFor(() => expect(screen.getByRole('radio', { name: /Careful/ }).getAttribute('aria-checked')).toBe('true'));
+  });
+
+  it("opens Cloudroom's settings section with the product header and a short footer", async () => {
+    const b = await backend();
+    const captured = await loadPluginApp(app);
+    renderSlot(captured.settingsSections[0]!, {}, { rpc: b.rpc, pluginId: 'usage-governor' });
+    await screen.findByTestId('optimus-settings');
+    expect(screen.getByText(`v${VERSION}`, { selector: '.qa-product-name .qa-version' })).toBeTruthy();
+    expect(screen.getByText('by QwickApps')).toBeTruthy();
+    expect(screen.getByRole('contentinfo', { name: 'About Optimus' })).toBeTruthy();
+    expect(screen.getByRole('heading', { name: 'Accounts' })).toBeTruthy();
   });
 });
 
