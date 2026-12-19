@@ -15,6 +15,11 @@ Recovery from failed turns.
 - A person's own (P1) threads are not retried unless `recovery_retry_interactive` is on.
 - Settings: `recovery_enabled`, `recovery_max_attempts`, `recovery_backoff_ms`,
   `recovery_backoff_max_ms`, `recovery_storm_limit`, `recovery_retry_interactive`.
+- Provider outages: 3 network or provider failures in a row on one provider within 10 minutes
+  mark it down for 5 minutes. Its agent work moves to a fallback lane or waits rather than
+  failing there, and no work moves onto it. After the pause it gets one try; a failure doubles
+  the pause (up to an hour), a normal turn clears it. Settings: `outage_failures`,
+  `outage_window_ms`, `outage_cooldown_ms`, `outage_cooldown_max_ms`.
 
 ## 0.4.0 (unreleased)
 

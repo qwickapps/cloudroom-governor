@@ -112,6 +112,14 @@ export interface GovernorSettings {
   recovery_storm_limit: number;
   /** Also retry P1 threads (a person's own); off, the person sees the failure and decides. */
   recovery_retry_interactive: boolean;
+  /** This many network or provider failures in a row on one provider mark it down. */
+  outage_failures: number;
+  /** ...counted within this long. */
+  outage_window_ms: number;
+  /** A provider marked down is avoided this long; it doubles each time it fails again right after. */
+  outage_cooldown_ms: number;
+  /** Longest a provider is avoided in one go. */
+  outage_cooldown_max_ms: number;
 }
 
 export const DEFAULT_SETTINGS: GovernorSettings = {
@@ -166,6 +174,10 @@ export const DEFAULT_SETTINGS: GovernorSettings = {
   recovery_backoff_max_ms: 900_000,
   recovery_storm_limit: 12,
   recovery_retry_interactive: false,
+  outage_failures: 3,
+  outage_window_ms: 600_000,
+  outage_cooldown_ms: 300_000,
+  outage_cooldown_max_ms: 3_600_000,
 };
 
 type Validator = (v: unknown) => string | null;
@@ -229,6 +241,10 @@ const VALIDATORS: Record<keyof GovernorSettings, Validator> = {
   recovery_backoff_max_ms: isInt(1000, 86_400_000),
   recovery_storm_limit: isInt(1, 1000),
   recovery_retry_interactive: isBool,
+  outage_failures: isInt(1, 100),
+  outage_window_ms: isInt(10_000, 86_400_000),
+  outage_cooldown_ms: isInt(10_000, 86_400_000),
+  outage_cooldown_max_ms: isInt(10_000, 86_400_000),
 };
 
 export const SETTING_KEYS = Object.keys(VALIDATORS) as (keyof GovernorSettings)[];

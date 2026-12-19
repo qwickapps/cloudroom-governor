@@ -268,8 +268,20 @@ thread that is gone or already running again is left alone; P1 threads (a person
 retried with `recovery_retry_interactive`. Everything not retried gets a `recovery_escalated`
 event. The Director is P0 and is retried like other agent work.
 
-Not covered yet: turns that hang without failing, providers that are down before any turn fails
-there, and the governor or Cloudroom itself stopping.
+### Provider outages
+
+A transient failure also counts against the thread's provider (`provider_health`). After
+`outage_failures` in a row within `outage_window_ms`, the provider is down for
+`outage_cooldown_ms`: a `provider_down` event; lanes on it are not eligible (`laneCapacity`);
+agent work on it moves to an eligible fallback lane (the router's usual move, with the reason
+"`provider` is down"), and otherwise waits with a `sendAt` at the end of the pause rather than
+failing there. A message a person sent is let through. When the pause ends the provider gets
+one try: a failure marks it down again for twice as long (up to `outage_cooldown_max_ms`); a
+turn on it that ends normally clears it (`provider_up`). Several held turns may start together
+at the end of a pause; if the provider is still down, the first failure closes it again and the
+rest are retried by recovery.
+
+Not covered yet: turns that hang without failing, and the governor or Cloudroom itself stopping.
 
 ## Scope: a start gate
 
@@ -297,7 +309,7 @@ per thread), `usage_ledger` (token deltas per policy), `quota_samples` and `quot
 usage readings), `quota_window_state` (per window: accepted reading, projection, latches),
 `budget_levels`, `window_rates` (learned use per running thread), `quota_day_burn` and
 `thread_day_burn` (daily caps), `thread_lanes` (threads moved off their home lane),
-`auto_policy_seen`, `recovery_attempts` (each failed turn and what was done), `reservations` (forecast turns per running thread and account pool),
+`auto_policy_seen`, `recovery_attempts` (each failed turn and what was done), `provider_health` (failures in a row and pauses per provider), `reservations` (forecast turns per running thread and account pool),
 `host_accounts` (which account each provider is signed in to per machine), `governor_events`,
 `governor_settings`. Events and the ledger are pruned after
 `retention_days`.

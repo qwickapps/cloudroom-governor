@@ -92,6 +92,10 @@ const SETTING_LABELS: Record<keyof GovernorSettings, [string, string?]> = {
   recovery_backoff_max_ms: ['Longest wait between retries (ms)'],
   recovery_storm_limit: ['Most retries per policy in an hour', 'past this, failures are left for you'],
   recovery_retry_interactive: ['Also retry your own (P1) threads', 'off: you see the failure and decide'],
+  outage_failures: ['Mark a provider down after this many failures in a row', 'network and provider errors; its agent work moves to fallbacks or waits'],
+  outage_window_ms: ['…within (ms)'],
+  outage_cooldown_ms: ['Avoid a down provider for (ms)', 'doubles each time it fails again right after'],
+  outage_cooldown_max_ms: ['Longest a provider is avoided in one go (ms)'],
 };
 
 export function SettingsView() {
