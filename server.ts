@@ -13,6 +13,7 @@ import { GovernorCore, msg, systemClock, type Clock, type CloudroomPort, type Di
 import { explain, pools, simulate, type Change } from './src/core/insight.js';
 import { readingFromUsageLimits } from './src/core/quota.js';
 import type { FailedTurn } from './src/core/recovery.js';
+import type { OpenItem, TurnActivity } from './src/core/stall.js';
 import {
   coercePolicyInput,
   deletePolicy,
@@ -142,7 +143,157 @@ export function sdkPort(bb: RoomPluginApi): CloudroomPort {
     async compactThread(threadId) {
       await bb.sdk.threads.compact({ threadId });
     },
+    async turnActivity(threadId) {
+      const [progress, watchdog, started] = await Promise.all([
+        bb.sdk.threads.events.list({ threadId, types: PROGRESS_EVENTS, order: 'desc', limit: '1' }),
+        bb.sdk.threads.events.list({ threadId, types: ['system/provider-turn-watchdog'], order: 'desc', limit: '1' }),
+        bb.sdk.threads.events.list({ threadId, types: ['item/started'], order: 'desc', limit: '1' }),
+      ]);
+      // Is the newest item that started still open? Look for its completion after it.
+      const newest = started[0] as { seq?: unknown } | undefined;
+      const completed =
+        newest && typeof newest.seq === 'number'
+          ? await bb.sdk.threads.events.list({ threadId, types: ['item/completed'], afterSeq: String(newest.seq), order: 'asc', limit: '200' })
+          : [];
+      return { ...turnActivityFrom(progress[0], watchdog[0]), openItem: openItemFrom(started[0], completed) };
+    },
+    async latestTurnRequestId(threadId) {
+      const rows = await bb.sdk.threads.events.list({ threadId, types: ['client/turn/requested'], order: 'desc', limit: '20' });
+      return turnRequestIdFrom(rows);
+    },
+    async turnWaitingOn(threadId) {
+      const [thread, pending] = await Promise.all([bb.sdk.threads.get({ threadId }), bb.sdk.threads.interactions.list({ threadId })]);
+      return waitingOnFrom(thread, pending);
+    },
+    async threadGoal(threadId) {
+      const rows = await bb.sdk.threads.events.list({ threadId, types: ['thread/goal/updated', 'thread/goal/cleared'], order: 'desc', limit: '1' });
+      return goalFrom(rows[0]);
+    },
+    async restartTurn(threadId, turnRequestId, sendAt, reason) {
+      const r = await bb.sdk.threads.retry({ threadId, ...(turnRequestId ? { turnRequestId } : {}), sendAt, reason });
+      const id = (r as { turnRequestId?: unknown } | undefined)?.turnRequestId;
+      return typeof id === 'string' && id !== '' ? id : null;
+    },
   };
+}
+
+/**
+ * Thread events that show a turn moving: items starting and finishing, streamed output, tool and
+ * background progress, token use, turn events. The watchdog's own event and other system events
+ * are left out, so they never count as progress.
+ */
+const PROGRESS_EVENTS = [
+  'item/started',
+  'item/completed',
+  'item/agentMessage/delta',
+  'item/reasoning/textDelta',
+  'item/reasoning/summaryTextDelta',
+  'item/commandExecution/outputDelta',
+  'item/fileChange/outputDelta',
+  'item/mcpToolCall/progress',
+  'item/toolCall/progress',
+  'item/plan/delta',
+  'item/backgroundTask/progress',
+  'item/backgroundTask/completed',
+  'item/delegation/progress',
+  'item/delegation/completed',
+  'turn/started',
+  'turn/completed',
+  'turn/input/accepted',
+  'turn/diff/updated',
+  'turn/plan/updated',
+  'thread/tokenUsage/updated',
+  'thread/contextWindowUsage/updated',
+  'thread/compacted',
+] as const;
+
+const finite = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null);
+
+/** Read the newest progress event and the newest watchdog event of a thread into a `TurnActivity`. */
+export function turnActivityFrom(progress: unknown, watchdog: unknown): TurnActivity {
+  const p = progress as { seq?: unknown; createdAt?: unknown } | undefined;
+  const w = watchdog as { type?: unknown; data?: { firedAt?: unknown; lastActivityEventSequence?: unknown; thresholdMs?: unknown } } | undefined;
+  const wd = w?.type === 'system/provider-turn-watchdog' ? w.data : undefined;
+  const firedAt = finite(wd?.firedAt);
+  const lastActivitySeq = finite(wd?.lastActivityEventSequence);
+  return {
+    progressSeq: finite(p?.seq),
+    progressAt: finite(p?.createdAt),
+    watchdog: firedAt !== null && lastActivitySeq !== null ? { firedAt, lastActivitySeq, thresholdMs: finite(wd?.thresholdMs) ?? 0 } : null,
+  };
+}
+
+/**
+ * Item kinds that are the model's own output (its message, reasoning, plan) or the person's
+ * message: an open one of these is not a step the turn waits on, so it never stretches the limit.
+ */
+const MODEL_ITEMS = new Set(['userMessage', 'agentMessage', 'reasoning', 'plan', 'planSteps']);
+
+/**
+ * The newest `item/started` event, unless an `item/completed` for the same item id came after it
+ * (`completedAfter` holds the completions written after it): the step still running, or null.
+ */
+export function openItemFrom(started: unknown, completedAfter: unknown): OpenItem | null {
+  const s = started as { type?: unknown; createdAt?: unknown; data?: { item?: { id?: unknown; type?: unknown } } } | undefined;
+  if (s?.type !== 'item/started') return null;
+  const id = s.data?.item?.id;
+  if (typeof id !== 'string' || id === '') return null;
+  const kind = typeof s.data?.item?.type === 'string' ? s.data.item.type : null;
+  if (kind !== null && MODEL_ITEMS.has(kind)) return null;
+  const done = Array.isArray(completedAfter)
+    ? completedAfter.some((r) => {
+        const c = r as { type?: unknown; data?: { item?: { id?: unknown } } } | undefined;
+        return c?.type === 'item/completed' && c.data?.item?.id === id;
+      })
+    : false;
+  return done ? null : { id, kind, startedAt: finite(s.createdAt) };
+}
+
+/**
+ * The request id of the thread's newest turn, from its `client/turn/requested` events (newest
+ * first). A steer joins the turn that is running, so it is skipped: the turn's own request is the
+ * one `threads.retry` re-runs.
+ */
+export function turnRequestIdFrom(rows: unknown): string | null {
+  if (!Array.isArray(rows)) return null;
+  for (const row of rows) {
+    const r = row as { type?: unknown; data?: { requestId?: unknown; target?: { kind?: unknown } } } | undefined;
+    if (r?.type !== 'client/turn/requested') continue;
+    if (r.data?.target?.kind === 'steer') continue;
+    const id = r.data?.requestId;
+    if (typeof id === 'string' && id !== '') return id;
+  }
+  return null;
+}
+
+/** Why a quiet thread may be waiting rather than stuck, from its DTO and its pending interactions. */
+export function waitingOnFrom(thread: unknown, pending: unknown): string | null {
+  if (Array.isArray(pending) && pending.length > 0) {
+    return `${pending.length === 1 ? 'a question or approval' : `${pending.length} questions or approvals`} waiting for a person`;
+  }
+  const t = thread as
+    | { runtime?: { displayStatus?: unknown }; activeBackgroundAgentCount?: unknown; activeBackgroundCommandCount?: unknown; activeWorkflowCount?: unknown }
+    | null
+    | undefined;
+  const shown = t?.runtime?.displayStatus;
+  if (shown === 'host-reconnecting' || shown === 'waiting-for-host') return 'its machine is reconnecting';
+  if (shown === 'provisioning') return 'its environment is being set up';
+  const count = (v: unknown) => (typeof v === 'number' && v > 0 ? v : 0);
+  const counts: [number, string][] = [
+    [count(t?.activeBackgroundAgentCount), 'background agent'],
+    [count(t?.activeBackgroundCommandCount), 'background command'],
+    [count(t?.activeWorkflowCount), 'workflow'],
+  ];
+  const parts = counts.filter(([n]) => n > 0).map(([n, what]) => `${n} ${what}${n === 1 ? '' : 's'}`);
+  return parts.length ? `waiting on ${parts.join(', ')}` : null;
+}
+
+/** The thread's goal from its newest goal event, while it has one that isn't complete. */
+export function goalFrom(row: unknown): string | null {
+  const r = row as { type?: unknown; data?: { objective?: unknown; status?: unknown } } | undefined;
+  if (r?.type !== 'thread/goal/updated' || r.data?.status === 'complete') return null;
+  const o = r.data?.objective;
+  return typeof o === 'string' && o.trim() !== '' ? o.trim() : null;
 }
 
 /** Map Cloudroom's `turn.failed` event onto recovery's input. */
@@ -428,7 +579,7 @@ export function buildCli(bb: RoomPluginApi, core: GovernorCore, clock: Clock, ho
             lines.push('', 'not governed (no policy covers every model; the governor adds one by itself unless auto_policies is off or you deleted it):');
             for (const u of s.ungoverned) lines.push(`  ${u.provider}${u.models.length ? ` · seen: ${u.models.join(', ')}` : ''}`);
           }
-          lines.push('', 'The governor holds turn starts; a turn already running is not cut short except at a hard stop (P2/P3).');
+          lines.push('', 'The governor holds turn starts; a turn already running is not cut short except at a hard stop (P2/P3) or when it has stalled (restarted).');
           return { exitCode: 0, stdout: `${lines.join('\n')}\n` };
         },
       }),

@@ -120,6 +120,14 @@ export interface GovernorSettings {
   outage_cooldown_ms: number;
   /** Longest a provider is avoided in one go; at least `outage_cooldown_ms`. */
   outage_cooldown_max_ms: number;
+  /** Stop and restart a running turn that makes no progress (P1 only with recovery_retry_interactive; the Director always). */
+  stall_enabled: boolean;
+  /** A running turn with no new items, output or token use for this long is stalled. */
+  stall_after_ms: number;
+  /** Most restarts of one thread's stalled turns in 24 hours; past it, the stall is left for a person. */
+  stall_max_restarts: number;
+  /** While a step (a tool call, a command) is still running, the turn is stalled only after this long with no progress. */
+  stall_open_item_ms: number;
 }
 
 export const DEFAULT_SETTINGS: GovernorSettings = {
@@ -178,6 +186,10 @@ export const DEFAULT_SETTINGS: GovernorSettings = {
   outage_window_ms: 600_000,
   outage_cooldown_ms: 300_000,
   outage_cooldown_max_ms: 3_600_000,
+  stall_enabled: true,
+  stall_after_ms: 600_000,
+  stall_max_restarts: 2,
+  stall_open_item_ms: 3_600_000,
 };
 
 type Validator = (v: unknown) => string | null;
@@ -245,6 +257,10 @@ const VALIDATORS: Record<keyof GovernorSettings, Validator> = {
   outage_window_ms: isInt(10_000, 86_400_000),
   outage_cooldown_ms: isInt(10_000, 86_400_000),
   outage_cooldown_max_ms: isInt(10_000, 86_400_000),
+  stall_enabled: isBool,
+  stall_after_ms: isInt(60_000, 86_400_000),
+  stall_max_restarts: isInt(0, 10),
+  stall_open_item_ms: isInt(60_000, 86_400_000),
 };
 
 export const SETTING_KEYS = Object.keys(VALIDATORS) as (keyof GovernorSettings)[];

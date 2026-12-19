@@ -24,7 +24,7 @@ export interface FailedTurn {
   turnStartedBeforeBoot: boolean;
 }
 
-export type FailureClass = 'rate-limit' | 'transient' | 'restart' | 'context' | 'fatal' | 'unknown';
+export type FailureClass = 'rate-limit' | 'transient' | 'restart' | 'stall' | 'context' | 'fatal' | 'unknown';
 
 export interface FailureVerdict {
   cls: FailureClass;
@@ -78,6 +78,10 @@ export function classifyFailure(f: FailedTurn): FailureVerdict {
       return { cls: 'restart', retry: false, maxRetries: 0, compact: false, why: 'the machine restarted during this turn, which may have caused it' };
     }
     return { cls: 'restart', retry: true, maxRetries: null, compact: false, why: 'the app restarted during the turn' };
+  }
+  if (f.interruptionReason === 'provider-turn-idle') {
+    // Cloudroom's own idle watchdog stopped a turn that made no progress: a stall, run again.
+    return { cls: 'stall', retry: true, maxRetries: null, compact: false, why: 'Cloudroom stopped it after it made no progress' };
   }
   const c = f.category;
   if (c === 'rate-limit') return { cls: 'rate-limit', retry: true, maxRetries: null, compact: false, why: 'the provider rate-limited it' };

@@ -96,6 +96,10 @@ const SETTING_LABELS: Record<keyof GovernorSettings, [string, string?]> = {
   outage_window_ms: ['…all within this long of the first (ms)', 'after a pause, a failure this soon sends it back down'],
   outage_cooldown_ms: ['Avoid a down provider for (ms)', 'then one turn tries it; doubles each time that try fails'],
   outage_cooldown_max_ms: ['Longest a provider is avoided in one go (ms)', 'at least the pause above'],
+  stall_enabled: ['Restart turns that stop making progress', 'stopped, then resumed through the same checkpoint; the Director always, your own (P1) threads only if retried above'],
+  stall_after_ms: ['A turn is stalled after this long with no progress (ms)', 'no new items, output or token use; Cloudroom\'s own idle watchdog counts too'],
+  stall_max_restarts: ['Most restarts of one thread in 24 hours', 'past this, the stall is left for you'],
+  stall_open_item_ms: ['While a tool call or command is still running, stalled only after (ms)', 'long builds and test runs are quiet without being stuck'],
 };
 
 export function SettingsView() {

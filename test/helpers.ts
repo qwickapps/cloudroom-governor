@@ -2,6 +2,7 @@ import Database from 'better-sqlite3';
 import { GovernorCore, type CloudroomPort, type DispatchInput, type TokenCounters } from '../src/core/governor.js';
 import type { QuotaReading } from '../src/core/quota.js';
 import { runMigrations, seedPolicies, type DB } from '../src/core/schema.js';
+import type { TurnActivity } from '../src/core/stall.js';
 import type { ModelPolicy } from '../src/core/types.js';
 
 export const T0 = Date.UTC(2026, 11, 18, 12, 0, 0);
@@ -34,7 +35,9 @@ export class FakeCloudroom implements CloudroomPort {
     if (this.failStop) throw new Error('stop refused');
     this.status.set(threadId, 'stopping');
   }
+  failSend = false;
   async sendMessage(threadId: string, text: string): Promise<void> {
+    if (this.failSend) throw new Error('send refused');
     this.sent.push({ threadId, text });
   }
   async threadStatus(threadId: string): Promise<string | null> {
@@ -75,6 +78,45 @@ export class FakeCloudroom implements CloudroomPort {
     if (this.failCompact) throw new Error('compaction failed');
     this.compacted.push(threadId);
   }
+  /** The clock behind the default progress reading (`setup` wires the test clock). */
+  now: () => number = () => T0;
+  /** Progress per thread; a thread not listed reads as having made progress just now. */
+  activity = new Map<string, TurnActivity>();
+  activityReads: string[] = [];
+  failActivity = false;
+  private progressSeq = 0;
+  async turnActivity(threadId: string): Promise<TurnActivity> {
+    this.activityReads.push(threadId);
+    if (this.failActivity) throw new Error('events unavailable');
+    return this.activity.get(threadId) ?? { progressSeq: ++this.progressSeq, progressAt: this.now(), watchdog: null };
+  }
+  waitingOn = new Map<string, string>();
+  async turnWaitingOn(threadId: string): Promise<string | null> {
+    return this.waitingOn.get(threadId) ?? null;
+  }
+  goals = new Map<string, string>();
+  async threadGoal(threadId: string): Promise<string | null> {
+    return this.goals.get(threadId) ?? null;
+  }
+  /** The newest turn's request id per thread; a thread not listed reads as `req-<thread>`. */
+  turnRequests = new Map<string, string | null>();
+  failTurnRequest = false;
+  async latestTurnRequestId(threadId: string): Promise<string | null> {
+    if (this.failTurnRequest) throw new Error('events unavailable');
+    return this.turnRequests.has(threadId) ? (this.turnRequests.get(threadId) ?? null) : `req-${threadId}`;
+  }
+  restarts: { threadId: string; turnRequestId: string | null; sendAt: number; reason: string }[] = [];
+  failRestart = false;
+  /** The request id Cloudroom answers it queued; default: the one asked for, or `req-picked`. */
+  restartAnswer: string | null | undefined = undefined;
+  /** Called when a restart is queued, e.g. to dispatch it at once. */
+  onRestart: ((threadId: string) => Promise<void>) | null = null;
+  async restartTurn(threadId: string, turnRequestId: string | null, sendAt: number, reason: string): Promise<string | null> {
+    if (this.failRestart) throw new Error('turn not retryable');
+    this.restarts.push({ threadId, turnRequestId, sendAt, reason });
+    if (this.onRestart) await this.onRestart(threadId);
+    return this.restartAnswer !== undefined ? this.restartAnswer : (turnRequestId ?? 'req-picked');
+  }
 }
 
 export function memoryDb(seed = true, now = T0): DB {
@@ -88,6 +130,7 @@ export function setup(opts: { seed?: boolean } = {}) {
   const clock = new FakeClock();
   const db = memoryDb(opts.seed ?? true, clock.t);
   const cloud = new FakeCloudroom();
+  cloud.now = clock.now;
   // Fixed jitter (the middle of its range), so retry waits are exact in tests.
   const core = new GovernorCore(db, cloud, clock, () => undefined, () => 0.5);
   return { clock, db, cloud, core };

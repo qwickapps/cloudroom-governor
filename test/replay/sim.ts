@@ -9,6 +9,7 @@ import { GovernorCore, type CloudroomPort, type TokenCounters } from '../../src/
 import { upsertPolicy } from '../../src/core/policies.js';
 import type { QuotaReading } from '../../src/core/quota.js';
 import { runMigrations, seedPolicies } from '../../src/core/schema.js';
+import type { TurnActivity } from '../../src/core/stall.js';
 import { updateSettings } from '../../src/core/settings.js';
 
 export const STEP = 5 * 60_000;
@@ -142,6 +143,23 @@ class SimCloud implements CloudroomPort {
   async recheck(): Promise<void> {}
   async retryTurn(): Promise<void> {}
   async compactThread(): Promise<void> {}
+  private progressSeq = 0;
+  /** Simulated turns always make progress: the replay measures pacing, not stalls. */
+  async turnActivity(): Promise<TurnActivity> {
+    return { progressSeq: ++this.progressSeq, progressAt: this.clock.t, watchdog: null };
+  }
+  async turnWaitingOn(): Promise<string | null> {
+    return null;
+  }
+  async threadGoal(): Promise<string | null> {
+    return null;
+  }
+  async latestTurnRequestId(): Promise<string | null> {
+    return null;
+  }
+  async restartTurn(): Promise<string | null> {
+    return null;
+  }
 }
 
 const TIER: Record<ThreadSpec['kind'], string> = { director: 'P0', user: 'P1', agent: 'P2', loop: 'P3' };

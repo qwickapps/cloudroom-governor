@@ -121,6 +121,10 @@ export type EventKind =
   | 'lane_manual'
   | 'retry_scheduled'
   | 'recovery_escalated'
+  | 'stall_restarted'
+  | 'stall_escalated'
+  | 'stall_left'
+  | 'director_stalled'
   | 'provider_down'
   | 'provider_up';
 
