@@ -14,6 +14,7 @@ async function load() {
   const clock = new FakeClock();
   const threads = new Map<string, { status: Status; tokens: number | null; cached: number; metadata: Record<string, unknown> }>();
   const sent: { threadId: string; text: string }[] = [];
+  const retries: { threadId: string; turnRequestId?: string; sendAt?: number }[] = [];
   const usage: Record<string, unknown> = {};
   const hostProviders: string[] = ['claude-code', 'codex', 'opencode', 'pi'];
   const thread = (id: string) => {
@@ -42,6 +43,10 @@ async function load() {
           },
         },
         spawn: (args) => ({ id: `spawned-${(args as { title?: string }).title ?? 'x'}` }),
+        retry: (args) => {
+          retries.push(args as { threadId: string; turnRequestId?: string; sendAt?: number });
+          return { ok: true, delivery: 'queued', attempt: 2, queuedMessageId: 'q1', sendAt: (args as { sendAt?: number }).sendAt ?? null, turnRequestId: 'r2', waitingOn: { kind: 'time' } } as never;
+        },
       },
       system: {
         usageLimits: (args?: { providerId?: string }) => {
@@ -71,7 +76,7 @@ async function load() {
     await host.harness.emitThreadEvent('thread.idle', { thread: makeThreadResponse({ id, status: 'idle' }) } as never);
   };
   const status = async () => (await host.harness.callRpc('status')) as StatusSnapshot;
-  return { host, harness: host.harness, clock, threads, thread, sent, dispatch, idle, status, usage, hostProviders };
+  return { host, harness: host.harness, clock, threads, thread, sent, retries, dispatch, idle, status, usage, hostProviders };
 }
 
 let disposers: (() => Promise<void>)[] = [];
@@ -184,6 +189,17 @@ describe('checkpoint details', () => {
     clock.advance(5000);
     const d = await dispatch('boss', { origin: 'director' });
     expect(d).toMatchObject({ action: 'wait', reason: expect.stringContaining('rate limited'), sendAt: clock.t + 595_000 });
+  });
+
+  it('queues a retry of a turn that failed on the network', async () => {
+    const { dispatch, harness, clock, thread, retries } = await plugin();
+    await dispatch('t1', { parent: 'lead' });
+    thread('t1').status = 'error';
+    await harness.emitThreadEvent('turn.failed', makeTurnFailedEvent({ threadId: 't1', requestId: 'req-1', errorInfo: { category: 'connection-failed', httpStatusCode: null, providerCode: null } as never }));
+    expect(retries).toHaveLength(1);
+    expect(retries[0]).toMatchObject({ threadId: 't1', turnRequestId: 'req-1' });
+    expect(retries[0]!.sendAt).toBeGreaterThanOrEqual(clock.t + 24_000);
+    expect(retries[0]!.sendAt).toBeLessThanOrEqual(clock.t + 36_000);
   });
 
   it('releases the slot when a thread is archived', async () => {

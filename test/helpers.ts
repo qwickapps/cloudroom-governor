@@ -63,6 +63,18 @@ export class FakeCloudroom implements CloudroomPort {
   async recheck(): Promise<void> {
     this.rechecks++;
   }
+  retries: { threadId: string; turnRequestId: string; sendAt: number; reason: string }[] = [];
+  failRetry = false;
+  async retryTurn(threadId: string, turnRequestId: string, sendAt: number, reason: string): Promise<void> {
+    if (this.failRetry) throw new Error('retry refused');
+    this.retries.push({ threadId, turnRequestId, sendAt, reason });
+  }
+  compacted: string[] = [];
+  failCompact = false;
+  async compactThread(threadId: string): Promise<void> {
+    if (this.failCompact) throw new Error('compaction failed');
+    this.compacted.push(threadId);
+  }
 }
 
 export function memoryDb(seed = true, now = T0): DB {
@@ -76,7 +88,8 @@ export function setup(opts: { seed?: boolean } = {}) {
   const clock = new FakeClock();
   const db = memoryDb(opts.seed ?? true, clock.t);
   const cloud = new FakeCloudroom();
-  const core = new GovernorCore(db, cloud, clock);
+  // Fixed jitter (the middle of its range), so retry waits are exact in tests.
+  const core = new GovernorCore(db, cloud, clock, () => undefined, () => 0.5);
   return { clock, db, cloud, core };
 }
 

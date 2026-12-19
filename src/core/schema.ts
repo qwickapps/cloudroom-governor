@@ -229,6 +229,20 @@ export const MIGRATIONS: string[] = [
   )`,
   // When a held message is expected to be sent again (null: when capacity frees).
   `ALTER TABLE waiters ADD COLUMN send_at INTEGER`,
+  // Recovery: one row per failed turn (by its request id, so a repeated event is handled once),
+  // with what the governor did about it.
+  `CREATE TABLE IF NOT EXISTS recovery_attempts (
+    request_id TEXT PRIMARY KEY,
+    thread_id TEXT NOT NULL,
+    policy_id TEXT,
+    attempt INTEGER NOT NULL,
+    failure TEXT NOT NULL,
+    action TEXT NOT NULL,
+    due_at INTEGER,
+    at INTEGER NOT NULL,
+    detail TEXT
+  )`,
+  `CREATE INDEX IF NOT EXISTS recovery_attempts_by_time ON recovery_attempts (at)`,
 ];
 
 /** Default policies, from the spec's Section 4, mapped to Cloudroom provider ids. Seeded once. */

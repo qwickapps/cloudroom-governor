@@ -100,6 +100,18 @@ export interface GovernorSettings {
    * fallback lane can take it.
    */
   p0_stop_pct: number;
+  /** Try failed turns again by themselves (network, provider and restart failures). */
+  recovery_enabled: boolean;
+  /** Most retries of one turn; some failure kinds allow fewer (context full, unknown: 1). */
+  recovery_max_attempts: number;
+  /** Wait before the first retry; it doubles for each further one. */
+  recovery_backoff_ms: number;
+  /** Longest wait between retries. */
+  recovery_backoff_max_ms: number;
+  /** Most retries per policy in an hour; past it, failures go to a person (stops retry storms). */
+  recovery_storm_limit: number;
+  /** Also retry P1 threads (a person's own); off, the person sees the failure and decides. */
+  recovery_retry_interactive: boolean;
 }
 
 export const DEFAULT_SETTINGS: GovernorSettings = {
@@ -148,6 +160,12 @@ export const DEFAULT_SETTINGS: GovernorSettings = {
   auto_policies: true,
   auto_max_concurrent: 4,
   p0_stop_pct: 0.99,
+  recovery_enabled: true,
+  recovery_max_attempts: 3,
+  recovery_backoff_ms: 30_000,
+  recovery_backoff_max_ms: 900_000,
+  recovery_storm_limit: 12,
+  recovery_retry_interactive: false,
 };
 
 type Validator = (v: unknown) => string | null;
@@ -205,6 +223,12 @@ const VALIDATORS: Record<keyof GovernorSettings, Validator> = {
   auto_policies: isBool,
   auto_max_concurrent: isInt(1, 100),
   p0_stop_pct: isFrac,
+  recovery_enabled: isBool,
+  recovery_max_attempts: isInt(0, 10),
+  recovery_backoff_ms: isInt(1000, 3_600_000),
+  recovery_backoff_max_ms: isInt(1000, 86_400_000),
+  recovery_storm_limit: isInt(1, 1000),
+  recovery_retry_interactive: isBool,
 };
 
 export const SETTING_KEYS = Object.keys(VALIDATORS) as (keyof GovernorSettings)[];
