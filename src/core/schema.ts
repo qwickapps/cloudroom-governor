@@ -307,6 +307,18 @@ export const MIGRATIONS: string[] = [
   )`,
   `ALTER TABLE model_caps ADD COLUMN display_name TEXT`,
   `ALTER TABLE model_caps ADD COLUMN is_default INTEGER`,
+  // Provider outages: transient failures in a row per provider, while it counts as down, and the
+  // one turn that tries it after a pause (trial_thread, until trial_until).
+  `CREATE TABLE IF NOT EXISTS provider_health (
+    provider TEXT PRIMARY KEY,
+    failures INTEGER NOT NULL DEFAULT 0,
+    first_failure_at INTEGER NOT NULL DEFAULT 0,
+    down_until INTEGER NOT NULL DEFAULT 0,
+    opened INTEGER NOT NULL DEFAULT 0,
+    reason TEXT,
+    trial_thread TEXT,
+    trial_until INTEGER NOT NULL DEFAULT 0
+  )`,
 ];
 
 /** Default policies, from the spec's Section 4, mapped to Cloudroom provider ids. Seeded once. */
@@ -379,11 +391,33 @@ export function runMigrations(db: DB): void {
   const done = new Set((db.prepare('SELECT id FROM _governor_migrations').all() as { id: number }[]).map((r) => r.id));
   db.transaction(() => {
     MIGRATIONS.forEach((sql, i) => {
-      if (done.has(i)) return;
-      db.exec(sql);
+      if (done.has(i)) {
+        // Migrations are kept by number. Two branches that each added a migration at the same
+        // number would leave one of them unrun, so the safe kinds (creating a table or index,
+        // adding a column) are checked again every start; anything else runs once.
+        repair(db, sql);
+        return;
+      }
+      if (!repair(db, sql)) db.exec(sql);
       db.prepare('INSERT INTO _governor_migrations (id) VALUES (?)').run(i);
     });
   })();
+}
+
+/** Runs a migration that is safe to run again; false when sql isn't one of those. */
+function repair(db: DB, sql: string): boolean {
+  const text = sql.trim();
+  if (/^CREATE (UNIQUE )?(TABLE|INDEX) IF NOT EXISTS\b/i.test(text)) {
+    db.exec(text);
+    return true;
+  }
+  const add = /^ALTER TABLE (\w+) ADD COLUMN (\w+)\b/i.exec(text);
+  if (add) {
+    const cols = db.prepare(`PRAGMA table_info(${add[1]})`).all() as { name: string }[];
+    if (!cols.some((c) => c.name === add[2])) db.exec(text);
+    return true;
+  }
+  return false;
 }
 
 export function seedPolicies(db: DB, now: number): void {

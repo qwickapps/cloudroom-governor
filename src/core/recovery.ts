@@ -24,7 +24,7 @@ export interface FailedTurn {
   turnStartedBeforeBoot: boolean;
 }
 
-export type FailureClass = 'rate-limit' | 'transient' | 'restart' | 'context' | 'fatal' | 'unknown';
+export type FailureClass = 'rate-limit' | 'transient' | 'restart' | 'stall' | 'context' | 'fatal' | 'unknown';
 
 export interface FailureVerdict {
   cls: FailureClass;
@@ -40,6 +40,21 @@ export interface FailureVerdict {
 
 /** The provider or the network failed; the same request is likely to work a little later. */
 const TRANSIENT = new Set(['connection-failed', 'stream-disconnected', 'overloaded', 'internal', 'max-output-tokens']);
+
+/**
+ * Failures that say the provider or the network is unreachable or overloaded, which count towards
+ * marking a provider down. Narrower than TRANSIENT: a reply cut at its output limit
+ * (`max-output-tokens`) or an `internal` error is about that request, not the provider.
+ */
+const OUTAGE = new Set(['connection-failed', 'stream-disconnected', 'overloaded']);
+
+/** Whether a failed turn counts towards a provider outage: OUTAGE categories, or with none, HTTP 5xx or 408. */
+export function countsAsOutage(f: FailedTurn): boolean {
+  if (f.interruptionReason) return false; // Cloudroom ended the turn itself
+  if (f.category) return OUTAGE.has(f.category);
+  const h = f.httpStatus;
+  return h !== null && (h >= 500 || h === 408);
+}
 
 /** Retrying the same request can't help: a person (or a config change) has to step in. */
 const FATAL = new Set([
@@ -63,6 +78,10 @@ export function classifyFailure(f: FailedTurn): FailureVerdict {
       return { cls: 'restart', retry: false, maxRetries: 0, compact: false, why: 'the machine restarted during this turn, which may have caused it' };
     }
     return { cls: 'restart', retry: true, maxRetries: null, compact: false, why: 'the app restarted during the turn' };
+  }
+  if (f.interruptionReason === 'provider-turn-idle') {
+    // Cloudroom's own idle watchdog stopped a turn that made no progress: a stall, run again.
+    return { cls: 'stall', retry: true, maxRetries: null, compact: false, why: 'Cloudroom stopped it after it made no progress' };
   }
   const c = f.category;
   if (c === 'rate-limit') return { cls: 'rate-limit', retry: true, maxRetries: null, compact: false, why: 'the provider rate-limited it' };

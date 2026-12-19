@@ -92,6 +92,14 @@ export const SETTING_LABELS: Record<keyof GovernorSettings, [string, string?]> =
   recovery_backoff_max_ms: ['Longest wait between retries (ms)'],
   recovery_storm_limit: ['Most retries per policy in an hour', 'past this, failures are left for you'],
   recovery_retry_interactive: ['Also retry your own (P1) threads', 'off: you see the failure and decide'],
+  outage_failures: ['Mark a provider down after this many failures in a row', 'network and provider errors; its agent work moves to fallbacks or waits'],
+  outage_window_ms: ['…all within this long of the first (ms)', 'after a pause, a failure this soon sends it back down'],
+  outage_cooldown_ms: ['Avoid a down provider for (ms)', 'then one turn tries it; doubles each time that try fails'],
+  outage_cooldown_max_ms: ['Longest a provider is avoided in one go (ms)', 'at least the pause above'],
+  stall_enabled: ['Restart turns that stop making progress', 'stopped, then resumed through the same checkpoint; the Director always, your own (P1) threads only if retried above'],
+  stall_after_ms: ['A turn is stalled after this long with no progress (ms)', "no new items, output or token use; Cloudroom's own idle watchdog counts too"],
+  stall_max_restarts: ['Most restarts of one thread in 24 hours', 'past this, the stall is left for you'],
+  stall_open_item_ms: ['While a tool call or command is still running, stalled only after (ms)', 'long builds and test runs are quiet without being stuck'],
 };
 
 

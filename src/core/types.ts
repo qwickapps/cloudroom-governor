@@ -131,7 +131,13 @@ export type EventKind =
   | 'change_applied'
   | 'change_undone'
   | 'change_discarded'
-  | 'moved_by_hand';
+  | 'moved_by_hand'
+  | 'stall_restarted'
+  | 'stall_escalated'
+  | 'stall_left'
+  | 'director_stalled'
+  | 'provider_down'
+  | 'provider_up';
 
 export interface GovernorEvent {
   id: number;

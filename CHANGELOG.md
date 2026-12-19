@@ -104,6 +104,57 @@ Recovery from failed turns.
 - A person's own (P1) threads are not retried unless `recovery_retry_interactive` is on.
 - Settings: `recovery_enabled`, `recovery_max_attempts`, `recovery_backoff_ms`,
   `recovery_backoff_max_ms`, `recovery_storm_limit`, `recovery_retry_interactive`.
+- Provider outages: 3 network or provider failures in a row on one provider (connection failed,
+  stream cut, overloaded, or HTTP 5xx/408; not output-limit or internal errors), all within 10
+  minutes of the first, mark it down for 5 minutes. Its agent work moves to a fallback lane or
+  waits rather than failing there, and no work moves onto it. After the pause one turn at a time
+  tries it while other agent work keeps waiting (about 30 s at a time) or moves; that try failing
+  doubles the pause (up to an hour), a normal turn clears it. Long after a pause, failures count
+  from scratch. A person's own message is never held. Health is per provider, not per model or
+  machine. Settings: `outage_failures`, `outage_window_ms`, `outage_cooldown_ms`,
+  `outage_cooldown_max_ms` (at least `outage_cooldown_ms`).
+
+Stalled turns and the Director.
+
+- A running turn with no progress for 10 minutes (no new items, output or token use), or one
+  Cloudroom's idle watchdog fired on with nothing since, is stopped and queued again with
+  `threads.retry` through the checkpoint, its reason restating the thread's goal. If Cloudroom
+  won't queue it, the thread is sent a message to carry on instead.
+- A turn waiting on a person's answer, background agents or commands, or its machine is not
+  counted as stalled.
+- At most 2 restarts per thread in 24 hours, and retries and restarts share the hourly storm
+  limit per policy. Past them, or when the turn can't be stopped twice, a `stall_escalated` event
+  and the turn is left for a person.
+- The Director is always watched and restarted (P1 threads only with
+  `recovery_retry_interactive`); each of its stalls also gets a `director_stalled` event.
+
+Recovery replay.
+
+- A replay suite for recovery (`test/replay/recovery-replay.test.ts`, with `RecoveryWorld` in
+  `sim.ts`): a blip storm on 20 threads with repeated `turn.failed` events, a provider outage and
+  its recovery, stalled turns among quiet ones that are working, recovery paths that meet (a
+  restart and Cloudroom's own idle stop, a person's stop, a rate limit), and a seeded mixed day.
+  After every step it checks slots against caps, leases against running turns, the breaker, single
+  retries, the storm limit, and events against `recovery_attempts`.
+- Fix: a failed turn's retry now counts stall restarts, as well as retries, against the hourly
+  storm limit (the replay found the two together could pass it). Its escalation reads
+  "N retries and restarts on ... in the last hour".
+- A turn stopped on purpose (`manual-stop`) is no longer retried as a failure.
+- The stalled turn's slot is freed at the stop, so its restart goes through admission and gets a
+  lease and stall check of its own; the stopped turn's late idle no longer frees the restarted
+  turn's slot.
+- A turn with a tool call or command still open (an `item/started` with no `item/completed`) is
+  waiting on it: it counts as stalled only after `stall_open_item_ms` (60 min).
+- The restart names the stalled turn's own request (`turnRequestId`, from its
+  `client/turn/requested` event) and records the turn Cloudroom queued; without one, Cloudroom
+  picks and the attempt says so.
+- Cloudroom's watchdog only counts when it fired after the newest progress the governor saw.
+- Cloudroom's own idle stop (`provider-turn-idle`) is not retried when the governor restarted
+  that thread's stall in the last 5 minutes; otherwise it is retried as a `stall` failure.
+- A stall left `pending` for 5 minutes is handled again; a person's own stalled thread gets a
+  `stall_left` event.
+- Settings: `stall_enabled`, `stall_after_ms`, `stall_max_restarts`, `stall_open_item_ms`. Stalls
+  are recorded in `recovery_attempts` (no migration).
 
 ## 0.4.0 (unreleased)
 

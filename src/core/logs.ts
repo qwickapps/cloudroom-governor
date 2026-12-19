@@ -12,6 +12,8 @@ export const LOG_GROUPS: Record<string, { name: string; kinds: EventKind[] }> = 
   stops: { name: 'Stops', kinds: ['preempted', 'resumed', 'hard_stop', 'stop_failed', 'resume_failed'] },
   limits: { name: 'Limits', kinds: ['rate_limited', 'quota_unavailable'] },
   retries: { name: 'Retries', kinds: ['retry_scheduled', 'recovery_escalated'] },
+  stalls: { name: 'Stalls', kinds: ['stall_restarted', 'stall_escalated', 'stall_left', 'director_stalled'] },
+  outages: { name: 'Outages', kinds: ['provider_down', 'provider_up'] },
   changes: {
     name: 'Changes',
     kinds: [
