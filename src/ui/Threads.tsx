@@ -180,7 +180,7 @@ export function Threads({ go, selected }: { go: Go; selected: string | null }) {
           </ul>
         </Card>
         {current ? (
-          <WhyPanel key={current} threadId={current} listed={pick} presets={presets.data ?? []} go={go} onOpen={() => nav.toThread(current)} />
+          <WhyPanel key={current} threadId={current} listed={pick} presets={presets.data ?? []} go={go} onRemoved={() => { all.reload(); go('threads'); }} onOpen={() => nav.toThread(current)} />
         ) : (
           <Card>
             <p className="op-empty">Pick a thread to see what it is doing and change its preset or priority.</p>
@@ -224,13 +224,32 @@ function LiveFeed({ threadId }: { threadId: string }) {
   );
 }
 
-function WhyPanel({ threadId, listed, presets, go, onOpen }: { threadId: string; listed: ListedRow | null; presets: Preset[]; go: Go; onOpen: () => void }) {
+function WhyPanel({ threadId, listed, presets, go, onOpen, onRemoved }: { threadId: string; listed: ListedRow | null; presets: Preset[]; go: Go; onOpen: () => void; onRemoved: () => void }) {
   const rpc = useGov();
   const ex = useLive(async () => (await rpc.call('threads.explain', { threadId })) as Explanation, [rpc, threadId], 10_000);
   const ask = useAsk();
   const [busy, setBusy] = useState<string | null>(null);
   const [done, setDone] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  async function remove(action: 'archive' | 'delete') {
+    setBusy(action);
+    setError(null);
+    try {
+      if (action === 'archive') {
+        const result = await rpc.call('threads.archive', { threadId }) as { archivedThreadIds: string[] };
+        if (!result.archivedThreadIds.includes(threadId)) throw new Error('Cloudroom kept this thread live.');
+      } else {
+        await rpc.call('threads.delete', { threadId, confirmed: true });
+      }
+      onRemoved();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(null);
+      setConfirmDelete(false);
+    }
+  }
   const e = ex.data;
   if (!e) return <Card>{ex.error ? <ErrorNote error={ex.error} /> : <Loading lines={6} />}</Card>;
 
@@ -293,6 +312,14 @@ function WhyPanel({ threadId, listed, presets, go, onOpen }: { threadId: string;
           <button type="button" className="op-btn op-btn-primary op-btn-sm" onClick={onOpen}>
             Open thread
           </button>
+        </div>
+        <div className="op-options">
+          <button className="op-btn" disabled={!!busy} onClick={() => void remove('archive')}>Archive thread</button>
+          {confirmDelete ? <div role="group" aria-label="Confirm thread deletion">
+            <p>Permanently delete {name} and all its descendant threads?</p>
+            <button autoFocus className="op-btn" disabled={!!busy} onClick={() => setConfirmDelete(false)}>Cancel</button>
+            <button className="op-btn" disabled={!!busy} onClick={() => void remove('delete')}>Confirm delete</button>
+          </div> : <button className="op-btn" disabled={!!busy} onClick={() => setConfirmDelete(true)}>Delete thread</button>}
         </div>
         <LiveFeed threadId={threadId} />
         <p className="op-lead">{e.summary}</p>

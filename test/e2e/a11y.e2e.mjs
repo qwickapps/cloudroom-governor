@@ -22,7 +22,7 @@ if (!pages.length) {
 }
 const axePath = createRequire(import.meta.url).resolve('axe-core/axe.min.js');
 
-const browser = await chromium.launch();
+const browser = await chromium.launch(process.env.A11Y_BROWSER_CHANNEL ? { channel: process.env.A11Y_BROWSER_CHANNEL } : {});
 let failed = 0;
 for (const viewport of [
   { width: 1280, height: 900 },

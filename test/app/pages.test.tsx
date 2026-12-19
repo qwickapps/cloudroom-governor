@@ -17,7 +17,7 @@ afterEach(() => {
 });
 
 /** A real plugin backend in the SDK's fake host; the pages talk to it through rpc. */
-async function backend(opts: { complete?: Complete | null; harnesses?: boolean; hermes?: boolean; events?: Record<string, unknown[]>; listed?: Record<string, unknown>[] } = {}) {
+async function backend(opts: { actions?: unknown[]; complete?: Complete | null; harnesses?: boolean; hermes?: boolean; events?: Record<string, unknown[]>; listed?: Record<string, unknown>[] } = {}) {
   const clock = new FakeClock(Date.now());
   // Cloudroom's GET /threads: ThreadResponse-shaped entries plus the picked model (domain/thread.ts threadListEntrySchema).
   const listed: Record<string, unknown>[] = [...(opts.listed ?? [])];
@@ -26,6 +26,8 @@ async function backend(opts: { complete?: Complete | null; harnesses?: boolean; 
     sdk: {
       threads: {
         get: ({ threadId }) => makeThreadResponse({ id: threadId, status: 'active' }),
+        archive: (args) => { opts.actions?.push(['archive', args]); return { ok: true, archivedThreadIds: [args.threadId] }; },
+        delete: (args) => { opts.actions?.push(['delete', args]); return { ok: true }; },
         stop: () => ({ ok: true }),
         send: () => ({ ok: true }),
         getPluginMetadata: () => ({}),
@@ -300,6 +302,22 @@ describe("what failed on Raaj's install of 0.6.5 (Dec 19)", () => {
     cleanup();
     await open(cloudroomSubPath(call.options!.subPath!), b);
     await screen.findByTestId('optimus-logs');
+  });
+
+  it.each(['archive', 'delete'] as const)('asks Cloudroom to %s the selected thread', async action => {
+    const thread = makeThreadResponse({ id: 'target', title: 'Selected work', status: 'idle' });
+    const calls: unknown[] = [];
+    const b = await backend({ listed: [thread], actions: calls });
+    await open('threads/target', b);
+    fireEvent.click(await screen.findByRole('button', { name: action === 'archive' ? 'Archive thread' : 'Delete thread' }));
+    if (action === 'delete') {
+      expect(calls).toEqual([]);
+      fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+      expect(calls).toEqual([]);
+      fireEvent.click(screen.getByRole('button', { name: 'Delete thread' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Confirm delete' }));
+    }
+    await waitFor(() => expect(calls).toEqual([[action, action === 'delete' ? { threadId: 'target', childThreadsConfirmed: true } : { threadId: 'target' }]]));
   });
 
   it('groups a busy child under its idle parent and keeps the parent during search', async () => {
@@ -610,6 +628,10 @@ describe('accessibility (axe, WCAG 2.1 AA)', () => {
     ['overview', ''],
     ['threads', 'threads/d'],
     ['thread-live', 'threads/a'],
+    ['confirm-delete', 'threads/a', async () => {
+      fireEvent.click(await screen.findByRole('button', { name: 'Delete thread' }));
+      await screen.findByRole('button', { name: 'Confirm delete' });
+    }],
     ['presets', 'presets'],
     [
       'model-picker',

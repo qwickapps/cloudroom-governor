@@ -113,6 +113,8 @@ export const rpcContract = defineRpcContract({
   /** What each thread is doing now, in plain words, from its newest items. */
   'threads.live': { input: z.object({ threadIds: z.array(z.string().min(1)).max(40) }).strict(), output: z.any() },
   /** Every thread that isn't archived (Cloudroom's list), with its Optimus preset and priority. */
+  'threads.archive': { input: z.object({ threadId: z.string() }), output: z.any() },
+  'threads.delete': { input: z.object({ threadId: z.string(), confirmed: z.literal(true) }), output: z.any() },
   'threads.all': { input: z.null(), output: z.any() },
   // The change log: apply now, or preview, propose, apply a proposal, discard, undo.
   'changes.list': {
@@ -501,6 +503,8 @@ export const WRITE_RPCS: Record<string, string> = {
   'policies.upsert': 'Changing a lane',
   'policies.delete': 'Deleting a lane',
   'settings.update': 'Changing settings',
+  'threads.archive': 'Archiving a thread',
+  'threads.delete': 'Deleting a thread',
   'threads.setPriority': "Changing a thread's priority",
   'threads.setPreset': "Changing a thread's preset",
   'models.tag': 'Tagging a model',
@@ -768,6 +772,8 @@ export function createPlugin(options: PluginOptions = {}) {
         }
       },
       'threads.explain': ({ threadId }) => explain(core, threadId),
+      'threads.archive': ({ threadId }) => bb.sdk.threads.archive({ threadId }),
+      'threads.delete': ({ threadId }) => bb.sdk.threads.delete({ threadId, childThreadsConfirmed: true }),
       'threads.all': async () => {
         const listed = (await bb.sdk.threads.list({ archived: false, sort: 'updated', limit: 200 } as Parameters<typeof bb.sdk.threads.list>[0])) as unknown as ListedThread[];
         const classOf = db.prepare(`SELECT title, provider, model, priority, preset FROM thread_class WHERE thread_id = ?`);
