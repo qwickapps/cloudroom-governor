@@ -18,7 +18,18 @@
 - **Harnesses that aren't ready still show their models:** Optimus used to read model lists only
   from providers Cloudroom called ready, so a harness whose readiness Cloudroom couldn't confirm
   (a local Hermes, say) showed no models. It now reads every provider Cloudroom lists; a
-  not-ready one is dimmed in the picker with a note, and its models wait until it is ready.
+  not-ready one is marked in the picker with a note, and its models wait until it is ready.
+- **Readable provider logos:** Cloudroom draws each provider's mark, as in its own model picker: the
+  logo as a mask in the text colour, so dark logos read on a dark page. A harness that isn't ready
+  has a dashed outline instead of fading.
+- **No more Done button in the model picker:** "Manage agents in Settings" and a "+" (Connect agent)
+  open Cloudroom's Settings → Agents, where models come from.
+- **Contrast fix:** a style reset outranked the button styles, so primary buttons and the Ask button
+  drew body text on the accent colour (2.2:1 in dark mode). Inputs and switches now have borders
+  at 3:1.
+- **Accessibility checks:** theme contrast against WCAG AA in the unit tests, axe on every page in
+  light and dark, and axe in Chromium (contrast included) as its own CI job. See
+  docs/ACCESSIBILITY.md.
 
 ## 0.6.3 (unreleased)
 
