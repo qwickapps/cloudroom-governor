@@ -14,8 +14,9 @@ import { ask, type AskTurn, type Complete } from './src/core/ask.js';
 import { applyNew, applyProposed, ChangeError, describe, discard, forecast, listChanges, propose, undo, validateOps, type ChangeOp, type ChangeStatus, type NewChange } from './src/core/changes.js';
 import { explain, pools, simulate, type Change } from './src/core/insight.js';
 import { PRIORITY_NAMES } from './src/core/labels.js';
+import { listSources, SOURCE_KINDS, sourceLabel, sourceOf } from './src/core/upstreams.js';
 import { LOG_GROUPS, queryLogs } from './src/core/logs.js';
-import { deletePreset, EFFORTS, getPreset, listPresets, PresetError, tagModel, upsertPreset, type CatalogModel } from './src/core/presets.js';
+import { deletePreset, EFFORTS, getPreset, knownContext, listPresets, PresetError, tagModel, upsertPreset, type CatalogModel } from './src/core/presets.js';
 import { readingFromUsageLimits } from './src/core/quota.js';
 import type { FailedTurn } from './src/core/recovery.js';
 import {
@@ -84,6 +85,8 @@ export const rpcContract = defineRpcContract({
   'threads.setPreset': { input: z.object({ threadId: z.string().min(1), preset: z.string().nullable() }).strict(), output: resultSchema },
   'presets.list': { input: z.null(), output: z.any() },
   'models.list': { input: z.null(), output: z.any() },
+  'sources.list': { input: z.null(), output: z.any() },
+  'models.tag': { input: z.object({ provider: z.string().min(1), model: z.string().min(1), tags: z.array(z.string().max(40)).max(20) }).strict(), output: resultSchema },
   'presets.upsert': {
     input: z
       .object({
@@ -178,9 +181,10 @@ export function sdkPort(bb: RoomPluginApi): CloudroomPort {
       const cached = Math.max(num(t?.cachedInputTokens) ?? 0, num(t?.cacheReadInputTokens) ?? 0);
       return { total, cached };
     },
-    async usageLimits(hostId) {
+    async usageLimits(hostId, providerId) {
       // Without a host: the account the server's own machine is signed in to; with one, that machine's.
-      const all = (await bb.sdk.system.usageLimits(hostId ? { hostId } : undefined)) as Record<string, unknown>;
+      const args = { ...(hostId ? { hostId } : {}), ...(providerId ? { providerId } : {}) };
+      const all = (await bb.sdk.system.usageLimits(Object.keys(args).length ? args : undefined)) as Record<string, unknown>;
       return Object.fromEntries(Object.entries(all ?? {}).map(([id, entry]) => [id, readingFromUsageLimits(entry)]));
     },
     async providers() {
@@ -188,15 +192,19 @@ export function sdkPort(bb: RoomPluginApi): CloudroomPort {
       return (r.providers ?? []).filter((p) => p.status === 'ready').map((p) => p.providerId);
     },
     async updateThread(threadId, providerId, model, effort) {
-      await bb.sdk.threads.update({ threadId, providerId, ...(model ? { model } : {}), ...(effort ? { reasoningLevel: effort } : {}), idleSessionOnly: true } as Parameters<typeof bb.sdk.threads.update>[0]);
+      // An idle-session pick must name the harness and the model together, and must not resend.
+      if (!model) throw new Error(`no model to pick on ${providerId}`);
+      await bb.sdk.threads.update({ threadId, providerId, model, ...(effort ? { reasoningLevel: effort } : {}), idleSessionOnly: true, resend: false } as Parameters<typeof bb.sdk.threads.update>[0]);
     },
     async models(providerId) {
       const r = (await bb.sdk.providers.models({ providerId })) as {
-        models?: { model: string; modelInfo?: { vision?: boolean; contextWindow?: number }; localOnly?: boolean; supportedReasoningEfforts?: { reasoningEffort: string }[] }[];
+        models?: { model: string; displayName?: string; isDefault?: boolean; modelInfo?: { vision?: boolean; contextWindow?: number }; localOnly?: boolean; supportedReasoningEfforts?: { reasoningEffort: string }[] }[];
       };
       return (r.models ?? []).map(
         (m): CatalogModel => ({
           model: m.model,
+          displayName: m.displayName ?? null,
+          isDefault: m.isDefault ?? null,
           vision: m.modelInfo?.vision ?? null,
           contextWindow: m.modelInfo?.contextWindow ?? null,
           localOnly: m.localOnly ?? null,
@@ -461,8 +469,22 @@ export function createPlugin(options: PluginOptions = {}) {
         })),
       }),
       'models.list': () => ({
-        models: db.prepare(`SELECT provider, model, in_catalog, vision, context_window, tags FROM model_caps ORDER BY provider, model`).all(),
+        models: (
+          db.prepare(`SELECT provider, model, in_catalog, vision, context_window, tags, display_name, is_default FROM model_caps ORDER BY provider, model`).all() as { provider: string; model: string; context_window: number | null }[]
+        ).map((m) => ({ ...m, source: sourceOf(m.provider, m.model), context_window: m.context_window ?? knownContext(m.model) })),
+        ready: [...(core.readyProviderList() ?? [])],
       }),
+      'sources.list': () => ({
+        sources: listSources(db).map((u) => ({ ...u, label: sourceLabel(u.source.id) })),
+        kinds: SOURCE_KINDS,
+      }),
+      'models.tag': async ({ provider, model, tags }) => {
+        tagModel(db, provider, model, tags);
+        core.event('preset_updated', { detail: `tagged ${provider}:${model} ${tags.join(', ') || 'with no tags'}` });
+        await core.recheck();
+        changed();
+        return { ok: true, error: null };
+      },
       'presets.upsert': async (input) => {
         try {
           const existed = getPreset(db, input.id);
@@ -741,6 +763,38 @@ export function buildCli(bb: RoomPluginApi, core: GovernorCore, clock: Clock, ho
           const lines = page.events.map((e) => `#${e.id} ${new Date(e.at).toISOString()} ${e.kind}${e.title ? ` "${e.title}"` : e.thread_id ? ` ${e.thread_id}` : ''}${e.detail ? `: ${e.detail}` : ''}`);
           lines.push(`${page.total} match${page.nextBefore ? `; next page: --before ${page.nextBefore}` : ''}`);
           return { exitCode: 0, stdout: `${lines.join('\n')}\n` };
+        },
+      }),
+      sources: cliCommand({
+        summary: 'Where harness models are spent: each source (opencode-free, anthropic, custom:qwen4-think…) and the harnesses that use it',
+        options: { json: { type: 'boolean', description: 'Print JSON' } },
+        run({ options }) {
+          const list = listSources(db);
+          if (options.json) return json(list);
+          return {
+            exitCode: 0,
+            stdout: `${list.map((u) => `${u.source.id} · ${sourceLabel(u.source.id)} · ${u.source.kind}${u.source.quota_provider ? ` (${u.source.quota_provider})` : ''} · via ${u.routes.map((r) => `${r.provider} (${r.models})`).join(', ') || 'nothing yet'}`).join('\n') || 'no sources seen yet'}\n`,
+          };
+        },
+      }),
+      'source set': cliCommand({
+        summary: 'Say where a source is spent: account (with --account claude-code|codex), local, free, api or unknown',
+        positionals: [
+          { name: 'id', description: 'The source id from `sources`', required: true },
+          { name: 'kind', description: 'account, local, free, api or unknown', required: true },
+        ] as const,
+        options: { account: { type: 'string', description: 'For kind account: the provider whose usage is read' } },
+        async run({ positionals, options }, ctx) {
+          operatorOnly(ctx, 'Setting a source');
+          try {
+            const c = await applyNew(core, { title: `${sourceLabel(positionals.id)}: ${positionals.kind}`, ops: [{ kind: 'source', id: positionals.id, sourceKind: positionals.kind as never, quota_provider: options.account ?? null }], who: 'you', source: 'the CLI' });
+            await core.recheck();
+            bb.realtime.publish(CHANGED_CHANNEL, null);
+            return { exitCode: 0, stdout: `${c.lines.map((l) => `${l.label}: ${l.before} → ${l.after}`).join('\n')}\n` };
+          } catch (err) {
+            if (err instanceof ChangeError) throw new PluginCliError(err.message, { code: 'invalid_change' });
+            throw err;
+          }
         },
       }),
       changes: cliCommand({

@@ -1,5 +1,7 @@
 import { useState } from 'react';
-import { laneLabel, PRIORITY_HELP, PRIORITY_NAMES } from '../core/labels.js';
+import { modelLabel, PRIORITY_HELP, PRIORITY_NAMES, providerLabel } from '../core/labels.js';
+import { sourceLabel, sourceOf } from '../core/upstreams.js';
+import { ModelPicker, modelName, type CatalogRow } from './ModelPicker.js';
 import type { Preset } from '../core/presets.js';
 import type { GovernorSettings } from '../core/settings.js';
 import type { StatusSnapshot } from '../core/stats.js';
@@ -17,18 +19,33 @@ interface LaneDetail {
   room: boolean;
 }
 type PresetRow = Preset & { lanes_detail: LaneDetail[] };
-interface CatalogRow {
-  provider: string;
-  model: string;
-  in_catalog: number;
-}
 
 const EFFORTS = ['low', 'medium', 'high', 'xhigh'] as const;
 
 function laneState(d: LaneDetail): { text: string; tone: 'ok' | 'warn' | 'bad' | 'accent' } {
-  if (!d.usable) return { text: "Can't use", tone: 'bad' };
+  if (!d.usable) return /not ready/.test(d.why ?? '') ? { text: 'Not ready', tone: 'warn' } : { text: "Can't use", tone: 'bad' };
   if (d.kind === 'local') return { text: d.room ? 'Local, has room' : 'Local, busy', tone: 'accent' };
   return d.room ? { text: 'Has room', tone: 'ok' } : { text: 'Pacing', tone: 'warn' };
+}
+
+/** A lane's name from the catalog, and where it runs: the harness, or the source through it. */
+function laneWords(lane: { provider: string; model: string | null }, names: Map<string, CatalogRow>): { name: string; where: string } {
+  const row = lane.model ? names.get(`${lane.provider}:${lane.model}`) : undefined;
+  const name = row ? modelName(row) : lane.model ? modelLabel(lane.model) : `${providerLabel(lane.provider)}'s default model`;
+  const src = sourceOf(lane.provider, lane.model);
+  const where = src && src !== lane.provider ? `${sourceLabel(src)} via ${providerLabel(lane.provider)}` : providerLabel(lane.provider);
+  return { name, where };
+}
+
+/** Plain words for why a lane can't be used, and the need it lacks, if that is the reason. */
+function whyWords(why: string | null): { text: string; need: string | null } {
+  if (!why) return { text: '', need: null };
+  const need = why.match(/is not known to have (.+)$/)?.[1] ?? null;
+  if (need) return { text: `Its list doesn't say it has ${need.replace('long_context', 'a long context').replace('vision', 'image input')}.`, need: need.split(' and ')[0]!.trim() };
+  if (/not ready/.test(why)) return { text: `${why.replace(/ is not ready$/, '')} isn't ready on Cloudroom right now.`.replace(/^acp-/, ''), need: null };
+  if (/not in .*model list/.test(why)) return { text: "It isn't in its provider's model list any more.", need: null };
+  if (/account is unknown/.test(why)) return { text: "Where its models are spent isn't set. Set it in Settings, Model sources.", need: null };
+  return { text: why, need: null };
 }
 
 function parseLane(s: string): { provider: string; model: string | null } {
@@ -39,6 +56,16 @@ function parseLane(s: string): { provider: string; model: string | null } {
 export function Presets() {
   const rpc = useGov();
   const presets = useLive(async () => ((await rpc.call('presets.list', null)) as { presets: PresetRow[] }).presets, [rpc]);
+  const catalog = useLive(async () => ((await rpc.call('models.list', null)) as { models: CatalogRow[] }).models, [rpc], 60_000);
+  const names = new Map((catalog.data ?? []).map((m) => [`${m.provider}:${m.model}`, m]));
+  const tag = async (d: LaneDetail, need: string) => {
+    if (!d.lane.model) return;
+    const row = names.get(`${d.lane.provider}:${d.lane.model}`);
+    const tags = [...new Set([...(row?.tags ?? '').split(',').map((t) => t.trim()).filter(Boolean), need])];
+    await rpc.call('models.tag', { provider: d.lane.provider, model: d.lane.model, tags });
+    presets.reload();
+    catalog.reload();
+  };
   const status = useLive(async () => (await rpc.call('status', null)) as StatusSnapshot, [rpc], 30_000);
   const settings = useLive(async () => ((await rpc.call('settings.get', null)) as { settings: GovernorSettings }).settings, [rpc], 0);
   const [editing, setEditing] = useState<string | null>(null);
@@ -104,9 +131,20 @@ export function Presets() {
                   .filter((d) => !d.stepDown)
                   .map((d) => {
                     const st = laneState(d);
+                    const w = laneWords(d.lane, names);
+                    const why = d.usable ? null : whyWords(d.why);
                     return (
-                      <li key={`${d.lane.provider}:${d.lane.model}`} className="op-lane" title={d.why ?? undefined}>
-                        <span className="op-grow op-ellipsis">{laneLabel(d.lane)}</span>
+                      <li key={`${d.lane.provider}:${d.lane.model}`} className="op-lane">
+                        <span className="op-lane-name">
+                          <span className="op-strong">{w.name}</span>
+                          <span className="op-lane-why">{w.where}</span>
+                          {why?.text && <span className="op-lane-why op-tone-bad">{why.text}</span>}
+                          {why?.need && (
+                            <button type="button" className="op-link" style={{ fontSize: 12, alignSelf: 'flex-start', marginTop: 2 }} onClick={() => void tag(d, why.need!)}>
+                              It has {why.need === 'long_context' ? 'a long context' : why.need === 'vision' ? 'image input' : why.need}
+                            </button>
+                          )}
+                        </span>
                         <Pill tone={st.tone}>{st.text}</Pill>
                       </li>
                     );
@@ -147,6 +185,8 @@ export function Presets() {
 function PresetEditor({ preset, all, onClose, onSaved }: { preset: PresetRow | null; all: PresetRow[]; onClose: () => void; onSaved: () => void }) {
   const rpc = useGov();
   const catalog = useLive(async () => ((await rpc.call('models.list', null)) as { models: CatalogRow[] }).models, [rpc], 0);
+  const names = new Map((catalog.data ?? []).map((m) => [`${m.provider}:${m.model}`, m]));
+  const [picking, setPicking] = useState(false);
   const [name, setName] = useState(preset?.name ?? '');
   const [description, setDescription] = useState(preset?.description ?? '');
   const [lanes, setLanes] = useState<string[]>(
@@ -158,11 +198,9 @@ function PresetEditor({ preset, all, onClose, onSaved }: { preset: PresetRow | n
   const [effort, setEffort] = useState<string>(preset?.effort ?? '');
   const [needs, setNeeds] = useState(preset?.needs ?? '');
   const [stepDown, setStepDown] = useState(preset?.step_down ?? '');
-  const [add, setAdd] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const options = (catalog.data ?? []).map((m) => `${m.provider}:${m.model}`).filter((x) => !lanes.includes(x));
   const move = (i: number, d: number) =>
     setLanes((l) => {
       const n = [...l];
@@ -234,37 +272,42 @@ function PresetEditor({ preset, all, onClose, onSaved }: { preset: PresetRow | n
       <div className="op-stack">
         <span className="op-label">Models, best first</span>
         <ol className="op-lanes">
-          {lanes.map((l, i) => (
-            <li key={l} className="op-lane">
-              <span className="op-grow op-ellipsis">{laneLabel(parseLane(l))}</span>
-              <span className="op-inline" style={{ flexWrap: 'nowrap', gap: 4 }}>
-                <button type="button" className="op-btn op-btn-sm" aria-label={`Move ${l} up`} disabled={i === 0} onClick={() => move(i, -1)}>
-                  ↑
-                </button>
-                <button type="button" className="op-btn op-btn-sm" aria-label={`Move ${l} down`} disabled={i === lanes.length - 1} onClick={() => move(i, 1)}>
-                  ↓
-                </button>
-                <button type="button" className="op-btn op-btn-sm op-btn-danger" aria-label={`Remove ${l}`} onClick={() => setLanes((x) => x.filter((y) => y !== l))}>
-                  Remove
-                </button>
-              </span>
-            </li>
-          ))}
+          {lanes.map((l, i) => {
+            const w = laneWords(parseLane(l), names);
+            return (
+              <li key={l} className="op-lane">
+                <span className="op-lane-name">
+                  <span className="op-strong">{w.name}</span>
+                  <span className="op-lane-why">{w.where}</span>
+                </span>
+                <span className="op-inline" style={{ flexWrap: 'nowrap', gap: 4 }}>
+                  <button type="button" className="op-btn op-btn-sm" aria-label={`Move ${w.name} up`} disabled={i === 0} onClick={() => move(i, -1)}>
+                    ↑
+                  </button>
+                  <button type="button" className="op-btn op-btn-sm" aria-label={`Move ${w.name} down`} disabled={i === lanes.length - 1} onClick={() => move(i, 1)}>
+                    ↓
+                  </button>
+                  <button type="button" className="op-btn op-btn-sm op-btn-danger" aria-label={`Remove ${w.name}`} onClick={() => setLanes((x) => x.filter((y) => y !== l))}>
+                    Remove
+                  </button>
+                </span>
+              </li>
+            );
+          })}
           {lanes.length === 0 && <li className="op-small">No models yet.</li>}
         </ol>
-        <div className="op-inline">
-          <select className="op-select" aria-label="Model to add" value={add} onChange={(e) => setAdd(e.target.value)}>
-            <option value="">Add a model…</option>
-            {options.map((o) => (
-              <option key={o} value={o}>
-                {laneLabel(parseLane(o))}
-              </option>
-            ))}
-          </select>
-          <input className="op-input" aria-label="Or type provider:model" placeholder="or provider:model" value={add && options.includes(add) ? '' : add} onChange={(e) => setAdd(e.target.value.trim())} />
-          <button type="button" className="op-btn" disabled={!add || lanes.includes(add)} onClick={() => (setLanes((l) => [...l, add]), setAdd(''))}>
-            Add
+        <div className="op-picker-wrap">
+          <button type="button" className="op-btn" aria-expanded={picking} onClick={() => setPicking((v) => !v)}>
+            + Add models
           </button>
+          {picking && (
+            <ModelPicker
+              models={catalog.data ?? []}
+              selected={lanes}
+              onToggle={(l) => setLanes((x) => (x.includes(l) ? x.filter((y) => y !== l) : [...x, l]))}
+              onClose={() => setPicking(false)}
+            />
+          )}
         </div>
         {catalog.data && catalog.data.length === 0 && <p className="op-muted">No model lists read yet. They are read from each provider every few minutes.</p>}
       </div>

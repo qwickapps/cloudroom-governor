@@ -113,6 +113,10 @@ export interface CatalogModel {
   contextWindow?: number | null;
   localOnly?: boolean | null;
   efforts?: string[];
+  /** The provider's own name for it (6.3-Astra), when it gives one. */
+  displayName?: string | null;
+  /** The provider's default model. */
+  isDefault?: boolean | null;
 }
 
 export interface ModelCaps {
@@ -125,6 +129,8 @@ export interface ModelCaps {
   efforts: string | null;
   tags: string;
   observed_at: number | null;
+  display_name: string | null;
+  is_default: number | null;
 }
 
 /** Store a provider's catalog. Models it no longer lists stay, marked not in the catalog; tags you set stay. */
@@ -132,13 +138,14 @@ export function recordCatalog(db: DB, provider: string, models: CatalogModel[], 
   db.transaction(() => {
     db.prepare(`UPDATE model_caps SET in_catalog = 0 WHERE provider = ?`).run(provider);
     const put = db.prepare(
-      `INSERT INTO model_caps (provider, model, in_catalog, vision, context_window, local_only, efforts, observed_at)
-       VALUES (?, ?, 1, ?, ?, ?, ?, ?)
+      `INSERT INTO model_caps (provider, model, in_catalog, vision, context_window, local_only, efforts, observed_at, display_name, is_default)
+       VALUES (?, ?, 1, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(provider, model) DO UPDATE SET in_catalog = 1, vision = excluded.vision, context_window = excluded.context_window,
-         local_only = excluded.local_only, efforts = excluded.efforts, observed_at = excluded.observed_at`,
+         local_only = excluded.local_only, efforts = excluded.efforts, observed_at = excluded.observed_at,
+         display_name = excluded.display_name, is_default = excluded.is_default`,
     );
     const b = (v: boolean | null | undefined) => (v === true ? 1 : v === false ? 0 : null);
-    for (const m of models) put.run(provider, m.model, b(m.vision), m.contextWindow ?? null, b(m.localOnly), m.efforts?.length ? m.efforts.join(',') : null, now);
+    for (const m of models) put.run(provider, m.model, b(m.vision), m.contextWindow ?? null, b(m.localOnly), m.efforts?.length ? m.efforts.join(',') : null, now, m.displayName?.trim() || null, b(m.isDefault));
   })();
 }
 
@@ -174,8 +181,26 @@ export function laneFits(db: DB, lane: Lane, needs: string[]): { ok: boolean; wh
   const missing = needs.filter((n) => {
     if (tags.includes(n)) return false;
     if (n === 'vision') return caps?.vision !== 1;
-    if (n === 'long_context') return !(caps?.context_window && caps.context_window >= LONG_CONTEXT);
+    if (n === 'long_context') return (caps?.context_window ?? knownContext(lane.model!) ?? 0) < LONG_CONTEXT;
     return true;
   });
   return missing.length ? { ok: false, why: `${lane.model} is not known to have ${missing.join(' and ')}` } : { ok: true, why: null };
+}
+
+/** The model a provider-only lane runs: the provider's default, else the first it lists. Null when its list hasn't been read. */
+export function defaultModel(db: DB, provider: string): string | null {
+  const r = db.prepare(`SELECT model FROM model_caps WHERE provider = ? AND in_catalog = 1 ORDER BY COALESCE(is_default, 0) DESC, model LIMIT 1`).get(provider) as { model: string } | undefined;
+  return r?.model ?? null;
+}
+
+/**
+ * Context windows of well-known model families, for a catalog that doesn't give one: Claude Opus
+ * and Sonnet have at least 200k tokens, GPT-5 and later 400k, Gemini 1M. Anything else is unknown.
+ */
+export function knownContext(model: string): number | null {
+  const m = model.toLowerCase();
+  if (/claude[-_ ]?(opus|sonnet)|(^|[/:])(opus|sonnet)\b/.test(m)) return 200_000;
+  if (/gpt-?([5-9]|\d{2})/.test(m)) return 400_000;
+  if (/gemini/.test(m)) return 1_000_000;
+  return null;
 }

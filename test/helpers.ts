@@ -47,9 +47,10 @@ export class FakeCloudroom implements CloudroomPort {
   }
   /** Readings per machine (host id); a machine not listed reads like the server's own. */
   hostQuota = new Map<string, Map<string, QuotaReading>>();
-  async usageLimits(hostId?: string | null): Promise<Record<string, QuotaReading>> {
-    this.quotaReads.push(hostId ?? '*');
-    return Object.fromEntries(hostId ? (this.hostQuota.get(hostId) ?? this.quota) : this.quota);
+  async usageLimits(hostId?: string | null, providerId?: string): Promise<Record<string, QuotaReading>> {
+    this.quotaReads.push(providerId ? `${hostId ?? '*'}:${providerId}` : (hostId ?? '*'));
+    const all = Object.fromEntries(hostId ? (this.hostQuota.get(hostId) ?? this.quota) : this.quota);
+    return providerId ? (all[providerId] ? { [providerId]: all[providerId] } : {}) : all;
   }
   ready: string[] = ['claude-code', 'codex', 'opencode', 'acp-hermes-agent'];
   async providers(): Promise<string[]> {
@@ -61,11 +62,16 @@ export class FakeCloudroom implements CloudroomPort {
   failUpdate = false;
   async updateThread(threadId: string, providerId: string, model: string | null, effort?: string | null): Promise<void> {
     if (this.failUpdate) throw new Error('thread is busy');
+    // As Cloudroom does: an idle-session pick needs the harness and the model together.
+    if (!model) throw new Error('HTTP 400: An idle-session model pick needs a harness and model and cannot resend.');
     this.moved.push({ threadId, providerId, model });
     this.efforts.push(effort ?? null);
   }
   /** Model catalogs per provider. */
-  catalog = new Map<string, CatalogModel[]>();
+  catalog = new Map<string, CatalogModel[]>([
+    ['claude-code', [{ model: 'claude-sonnet-5-5', isDefault: true }]],
+    ['codex', [{ model: 'gpt-6-astra', isDefault: true }]],
+  ]);
   async models(providerId: string): Promise<CatalogModel[]> {
     return this.catalog.get(providerId) ?? [];
   }

@@ -45,6 +45,7 @@ room-cli usage-governor propose --title "Docs work on local Qwen first" \
   --why "Saves Claude's week; docs threads may wait a little when Qwen is busy"
                                           # a change that waits on the Optimus page for the user's OK
 room-cli usage-governor changes --status proposed                   # changes waiting for the OK
+room-cli usage-governor sources           # where each harness model is spent (account, local, free, api)
 room-cli usage-governor priority self 3   # mark this thread as background loop work
 room-cli usage-governor spawn --provider opencode --model <model> --priority 2 \
   --parent-self --title "Worker 1" --prompt "…"

@@ -54,6 +54,7 @@
 | `src/core/ask.ts` | Ask: the governor's state as text, one JSON completion from Cloudroom (`experimental_aiServices.complete`, model `ask_model`), and a requested change saved as a proposal. Without a model it answers from the state alone. |
 | `src/core/logs.ts` | The log query: filters by group, thread, lane, time and words; pages back by id; `after` for the live view. Each new event is published on the `event` realtime channel. |
 | `src/core/labels.ts` | Plain names for settings, lane fields, priorities, providers and models. |
+| `src/core/upstreams.ts` | Model sources. A harness (ACP provider) is a route; each model it runs is spent from a source read from the model id (`opencode/x-free` → `opencode-free`, `anthropic/…` → `anthropic`, `custom:qwen4-think:…` → `custom:qwen4-think`, no prefix → the harness's own provider). Each source is an account (with the provider whose usage is read), local, free, api or unknown. `GovernorCore.policiesFor` adds an account source's own policy to a harness lane's policies, so the account's budget and pace cover it; `laneKind` takes the source's kind. A harness's catch-all lane is a route, not a pool. |
 | `src/core/schema.ts` | Append-only migrations and seed policies. |
 | `src/ui/*`, `app.css` | The Optimus pages. Styles are scoped under `.op` and follow the host's light or dark background. |
 

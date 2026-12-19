@@ -122,7 +122,8 @@ export function providerLabel(provider: string): string {
 /** A model id in plain words: claude-sonnet-5-5 is Claude Sonnet 5.5, custom:qwen4-think:default_model is Qwen4 think. */
 export function modelLabel(model: string): string {
   const parts = model.split(':').filter((x) => x && x !== 'custom' && x !== 'default_model' && x !== 'default');
-  const core = parts[0] ?? model;
+  // opencode/flint-v1.1-free is "Flint V1.1 Free": the source is shown apart.
+  const core = (parts[0] ?? model).split('/').pop() || model;
   const words = core
     .replace(/(\d)-(\d)/g, '$1.$2')
     .split(/[-_\s]+/)

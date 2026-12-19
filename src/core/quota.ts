@@ -56,7 +56,14 @@ export interface QuotaView {
   paceReason: string | null;
   /** The tightest applying window's pace line (least slack). */
   tightest: (PaceLine & { label: string }) | null;
+  /** The last check was throttled by the provider: the last good reading is kept for longer. */
+  throttled: boolean;
 }
+
+/** A failed usage check that only means "not now": the provider throttled it, nothing is wrong with the account. */
+export const THROTTLED = /throttl|rate.?limit|too many requests|\b429\b|try again later|temporar/i;
+/** How long a good reading is kept while the provider throttles checks (a week's pace barely moves in this time). */
+export const THROTTLE_KEEP_MS = 4 * 3_600_000;
 
 interface WindowState {
   provider: string;
@@ -334,6 +341,7 @@ export function quotaView(db: DB, provider: string, now: number, s: GovernorSett
     paceMaxPriority: 3,
     paceReason: null,
     tightest: null,
+    throttled: !!state && state.status === 'unavailable' && THROTTLED.test(state.error ?? ''),
   };
   if (!state || state.observed_at <= 0) return view;
   const rows = db.prepare(`SELECT * FROM quota_window_state WHERE provider = ? ORDER BY label`).all(provider) as WindowState[];
@@ -359,8 +367,9 @@ export function quotaView(db: DB, provider: string, now: number, s: GovernorSett
         applies: !r.model || !policy || (policy.model_pattern !== '*' && globMatch(policy.model_pattern, r.model)),
       };
     });
-  // A failed read after a good one keeps using the good one until it is quota_stale_ms old.
-  view.state = now - state.observed_at <= s.quota_stale_ms ? 'ok' : 'stale';
+  // A failed read after a good one keeps using the good one until it is quota_stale_ms old, or
+  // for hours when the provider only throttled the check.
+  view.state = now - state.observed_at <= (view.throttled ? Math.max(s.quota_stale_ms, THROTTLE_KEEP_MS) : s.quota_stale_ms) ? 'ok' : 'stale';
   if (view.state !== 'ok') return view;
   view.utilization = view.windows.filter((w) => w.applies).reduce((m, w) => Math.max(m, w.used), 0);
   view.unpacedUtilization = view.windows.filter((w) => w.applies && !w.pace).reduce((m, w) => Math.max(m, w.used), 0);

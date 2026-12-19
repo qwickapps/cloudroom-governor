@@ -3,7 +3,8 @@ import type { ChangeRecord } from '../core/changes.js';
 import { modelLabel, providerLabel, PRIORITY_NAMES } from '../core/labels.js';
 import type { PolicyStats, StatusSnapshot, ThreadRow } from '../core/stats.js';
 import { ChangeCard } from './ChangeCard.js';
-import { at, count, pct0, when } from './format.js';
+import { ago, at, count, pct0, when } from './format.js';
+import { isRoute } from '../core/upstreams.js';
 import { Card, ErrorNote, Loading, UsageBar, useGov, useLive, type Go } from './shared.js';
 
 type Tone = 'ok' | 'warn' | 'bad' | 'quiet';
@@ -69,7 +70,7 @@ export function accountRows(snap: StatusSnapshot): AccountRow[] {
         const row: AccountRow = {
           key,
           name: `${providerLabel(q.provider)}${w.model ? ` ${modelLabel(w.model)}` : ''} ${wn.name}`,
-          sub: q.state === 'stale' ? 'Reading is out of date; using the token budget' : '',
+          sub: q.state === 'stale' ? 'Reading is out of date; using the token budget' : q.throttled ? `The provider paused usage checks; using the reading from ${q.observedAt ? ago(Date.now() - q.observedAt) : 'earlier'} ago` : '',
           kind: 'window',
           used: w.used,
           forecast: projected,
@@ -94,6 +95,8 @@ export function accountRows(snap: StatusSnapshot): AccountRow[] {
   rows.sort((a, b) => a.key.split('|')[0]!.localeCompare(b.key.split('|')[0]!) || a.order - b.order);
   for (const p of snap.policies) {
     if (!p.policy.enabled || (p.poolKind === 'account' && p.quota && p.quota.state !== 'unavailable' && p.quota.windows.length)) continue;
+    // A harness's catch-all lane is a route: its models count against their sources, set in Settings.
+    if (p.poolKind === 'unverified' && isRoute(p.policy)) continue;
     rows.push(laneRow(p));
   }
   return rows;
@@ -146,6 +149,7 @@ export function Overview({ go }: { go: Go }) {
   const rpc = useGov();
   const status = useLive(async () => (await rpc.call('status', null)) as StatusSnapshot, [rpc], 10_000);
   const pending = useLive(async () => (await rpc.call('changes.list', { status: ['proposed'], limit: 5 })) as { changes: ChangeRecord[] }, [rpc]);
+  const sources = useLive(async () => ((await rpc.call('sources.list', null)) as { sources: { source: { kind: string }; routes: unknown[]; label: string }[] }).sources, [rpc], 60_000);
   const [q, setQ] = useState('');
   const snap = status.data;
   if (!snap) return <main className="op-main">{status.error ? <ErrorNote error={`Couldn't load: ${status.error}`} /> : <Loading lines={5} />}</main>;
@@ -240,6 +244,20 @@ export function Overview({ go }: { go: Go }) {
           ))}
         </div>
       </Card>
+
+      {(() => {
+        const unset = (sources.data ?? []).filter((x) => x.source.kind === 'unknown' && x.routes.length);
+        return unset.length ? (
+          <div className="op-note op-between" style={{ alignItems: 'center' }} data-testid="sources-unset">
+            <span>
+              Where {unset.length === 1 ? `${unset[0]!.label}'s models are` : `${unset.length} model sources are`} spent isn't set yet, so those models run only when someone picks them.
+            </span>
+            <button type="button" className="op-btn op-btn-sm" onClick={() => go('settings')}>
+              Set them
+            </button>
+          </div>
+        ) : null;
+      })()}
 
       {snap.ungoverned.length > 0 && (
         <div className="op-note" data-testid="ungoverned">

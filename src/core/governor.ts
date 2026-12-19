@@ -10,12 +10,14 @@ import {
   recordQuota,
   stepBudgetLevel,
   threadDayBurn,
+  THROTTLED,
   type QuotaReading,
   type QuotaView,
 } from './quota.js';
 import type { DB } from './schema.js';
-import { getPreset, laneFits, presetLanes, presetNeeds, recordCatalog, type CatalogModel, type Preset } from './presets.js';
+import { defaultModel, getPreset, laneFits, presetLanes, presetNeeds, recordCatalog, type CatalogModel, type Preset } from './presets.js';
 import { getSettings, type GovernorSettings } from './settings.js';
+import { getSource, noteSource, noteSourcesFor, sourceOf } from './upstreams.js';
 import type { EventKind, GovernorEvent, LeaseRow, ModelPolicy, Priority, Role, ThreadClassRow, WaiterRow } from './types.js';
 
 export interface Clock {
@@ -40,7 +42,7 @@ export interface CloudroomPort {
    * Every provider account's usage windows (5h, weekly, model-only ...), keyed by provider id.
    * A provider that reports no usage is absent or unavailable.
    */
-  usageLimits(hostId?: string | null): Promise<Record<string, QuotaReading>>;
+  usageLimits(hostId?: string | null, providerId?: string): Promise<Record<string, QuotaReading>>;
   /** Providers configured on the host and ready to run. */
   providers(): Promise<string[]>;
   /**
@@ -166,7 +168,9 @@ export class GovernorCore {
   private async decideNow(input: DispatchInput): Promise<Decision> {
     const now = this.clock.now();
     const settings = this.settings();
-    const policies = matchPolicies(listPolicies(this.db, { enabledOnly: true }), input.providerId, input.model);
+    const src = sourceOf(input.providerId, input.model);
+    if (src) noteSource(this.db, src, now);
+    const policies = this.policiesFor(input.providerId, input.model);
     const primary = policies[0];
     const cls = this.classifyThread(input, primary?.id ?? null, settings, now);
     if (!primary) {
@@ -377,7 +381,7 @@ export class GovernorCore {
     const enabled = listPolicies(this.db, { enabledOnly: true });
     for (const w of candidates) {
       if (!w.c_provider) continue;
-      const theirs = matchPolicies(enabled, w.c_provider, w.c_model);
+      const theirs = this.policiesFor(w.c_provider, w.c_model, enabled);
       if (!theirs.some((p) => p.id === policy.id)) continue;
       if (theirs.every((p) => allows(admit(p, this.load(p, now, settings, w.c_host), now), w.priority))) return w;
     }
@@ -513,6 +517,12 @@ export class GovernorCore {
       why = 'its home lane has budget again';
     }
     if (!target || covers(target, current)) return null;
+    const pick = await this.concreteLane(target);
+    if (!pick) {
+      this.event('reroute_failed', { thread_id: input.threadId, priority, detail: `to ${laneName(target)}: its model list hasn't been read yet, so there is no model to pick` });
+      return null;
+    }
+    target = pick;
     try {
       await this.port.updateThread(input.threadId, target.provider, target.model);
     } catch (err) {
@@ -618,6 +628,12 @@ export class GovernorCore {
       }
     }
     if (!target || covers(target, current)) return null;
+    const pick = await this.concreteLane(target);
+    if (!pick) {
+      this.event('reroute_failed', { thread_id: input.threadId, priority, detail: `to ${laneName(target)}: its model list hasn't been read yet, so there is no model to pick` });
+      return null;
+    }
+    target = pick;
     try {
       await this.port.updateThread(input.threadId, target.provider, target.model, preset.effort);
     } catch (err) {
@@ -700,7 +716,7 @@ export class GovernorCore {
    */
   laneCapacity(lane: Lane, threadId: string, priority: Priority, now = this.clock.now(), s = this.settings(), host: string | null = null): { ok: boolean; score: number | null } {
     if (this.readyProviders && !this.readyProviders.has(lane.provider)) return { ok: false, score: null };
-    const policies = matchPolicies(listPolicies(this.db, { enabledOnly: true }), lane.provider, lane.model);
+    const policies = this.policiesFor(lane.provider, lane.model);
     const tier: Priority = priority === 0 ? 1 : priority;
     let score: number | null = null;
     for (const policy of policies) {
@@ -763,6 +779,10 @@ export class GovernorCore {
   /** Providers the host reported ready at the last check; null until the first check. */
   private readyProviders: Set<string> | null = null;
 
+  readyProviderList(): string[] | null {
+    return this.readyProviders ? [...this.readyProviders] : null;
+  }
+
   /**
    * Read which providers the host has ready, and give each one that no policy covers (and each
    * provider a thread has run on) a policy of its own, so nothing runs ungoverned. A provider is
@@ -781,7 +801,10 @@ export class GovernorCore {
       for (const provider of ready) {
         try {
           const models = await this.port.models(provider);
-          if (models.length) recordCatalog(this.db, provider, models, now);
+          if (models.length) {
+            recordCatalog(this.db, provider, models, now);
+            noteSourcesFor(this.db, provider, models.map((m) => m.model), now);
+          }
         } catch (err) {
           this.log('warn', `reading ${provider}'s models failed: ${msg(err)}`);
         }
@@ -1170,15 +1193,33 @@ export class GovernorCore {
     const defaultEmail = new Map<string, string>();
     for (const host of hosts) {
       if (host) this.knownHosts.add(host);
-      let all: Record<string, QuotaReading>;
+      const hostKey = host ?? '';
+      // A provider that throttled its usage check is left alone until its backoff ends: the
+      // others are read one by one, so a throttled check isn't asked again every minute.
+      const known = this.hostProviders.get(hostKey);
+      const resting = [...(known ?? [])].filter((p) => (this.throttle.get(`${hostKey}|${p}`)?.until ?? 0) > now);
+      let all: Record<string, QuotaReading> = {};
       try {
-        all = await this.port.usageLimits(host);
+        if (!resting.length) all = await this.port.usageLimits(host);
+        else
+          for (const p of known!) {
+            if (resting.includes(p)) continue;
+            const r = (await this.port.usageLimits(host, p))[p];
+            if (r) all[p] = r;
+          }
       } catch (err) {
-        all = {};
         this.log('warn', `reading account usage${host ? ` on ${host}` : ''} failed: ${msg(err)}`);
       }
-      const hostKey = host ?? '';
-      const seen = new Set<string>();
+      this.hostProviders.set(hostKey, new Set([...(known ?? []), ...Object.keys(all)]));
+      for (const [p, r] of Object.entries(all)) {
+        const key = `${hostKey}|${p}`;
+        if (r.status === 'ok') this.throttle.delete(key);
+        else if (THROTTLED.test(r.error)) {
+          const step = Math.min((this.throttle.get(key)?.step ?? 1) * 2, 32);
+          this.throttle.set(key, { step, until: now + Math.min(step * s.quota_poll_ms, 30 * 60_000) });
+        }
+      }
+      const seen = new Set<string>(resting);
       for (const [provider, reading] of Object.entries(all)) {
         const email = reading.status === 'ok' ? (reading.account ?? null) : null;
         let account: string;
@@ -1223,7 +1264,12 @@ export class GovernorCore {
       const { burn } = recordQuota(this.db, account, reading, now, s);
       if (reading.status === 'ok') this.learnRates(account, before, since, now);
       if (reading.status !== 'ok' && known && known.status !== 'unavailable') {
-        this.event('quota_unavailable', { detail: `${account}: ${reading.error}; new work follows the token budget and nothing running is stopped until it reads again` });
+        const t = this.throttle.get(`|${provider}`) ?? [...this.throttle.entries()].find(([k]) => k.endsWith(`|${provider}`))?.[1];
+        this.event('quota_unavailable', {
+          detail: THROTTLED.test(reading.error)
+            ? `${account}: the provider paused usage checks (${reading.error}). Optimus keeps using the last reading and checks again${t ? ` in ${Math.max(1, Math.round((t.until - now) / 60_000))} min` : ' later'}; nothing running is stopped`
+            : `${account}: ${reading.error}. Optimus keeps the last reading for ${Math.round(s.quota_stale_ms / 60_000)} min, then new work follows the token budget; nothing running is stopped`,
+        });
       }
       if (burn > 0) this.attributeBurn(account, burn, since, now);
     }
@@ -1237,6 +1283,11 @@ export class GovernorCore {
       if (view.state === 'ok' && use !== null) stepBudgetLevel(this.db, policy, use, s);
     }
   }
+
+  /** Providers each machine reported usage for (key: host id, '' for the server's own). */
+  private hostProviders = new Map<string, Set<string>>();
+  /** Usage checks a provider throttled, by host|provider: when to ask again, and the backoff step. */
+  private throttle = new Map<string, { until: number; step: number }>();
 
   /** Machines whose accounts have been read; a thread on a new one triggers a read on the next tick. */
   private knownHosts = new Set<string>();
@@ -1272,11 +1323,31 @@ export class GovernorCore {
    * local Qwen model is local); a lane no policy covers is unverified when it is an ACP lane.
    */
   laneKind(lane: Lane, host: string | null = null): PoolKind | 'ungoverned' {
-    const ps = matchPolicies(listPolicies(this.db, { enabledOnly: true }), lane.provider, lane.model);
-    if (!ps.length) return isAcp(lane.provider) ? 'unverified' : 'ungoverned';
-    const kinds = ps.map((p) => this.poolKind(p, host));
+    const ps = this.policiesFor(lane.provider, lane.model);
+    const kinds: PoolKind[] = ps.map((p) => this.poolKind(p, host));
+    // A harness lane is spent from its model's source: an account, a machine, a free tier or an API key.
+    const src = sourceOf(lane.provider, lane.model);
+    const row = src ? getSource(this.db, src) : undefined;
+    if (row) kinds.push(row.kind === 'account' ? 'account' : row.kind === 'local' || row.kind === 'free' ? 'local' : row.kind === 'api' ? 'tokens' : 'unverified');
+    if (!ps.length && !row) return isAcp(lane.provider) ? 'unverified' : 'ungoverned';
     for (const k of ['account', 'local', 'tokens'] as const) if (kinds.includes(k)) return k;
     return 'unverified';
+  }
+
+  /**
+   * Every enabled policy a thread on this lane counts against: those that match its provider and
+   * model, and, for a harness model whose source is a subscription account, that account's own
+   * policy, so the account's budget and pace cover work that reaches it through any harness.
+   */
+  policiesFor(provider: string, model: string | null, enabled = listPolicies(this.db, { enabledOnly: true })): ModelPolicy[] {
+    const base = matchPolicies(enabled, provider, model);
+    const src = sourceOf(provider, model);
+    if (!src) return base;
+    const row = getSource(this.db, src);
+    if (row?.kind === 'account' && row.quota_provider) {
+      for (const p of enabled) if (p.provider === row.quota_provider && p.model_pattern === '*' && !base.some((b) => b.id === p.id)) base.push(p);
+    }
+    return base;
   }
 
   /** Threads that ran on an account: running now, and charged tokens since a time, with their weights. */
@@ -1601,6 +1672,9 @@ export class GovernorCore {
     if (!row?.provider) throw new Error('the governor has not seen this thread start yet');
     const current: Lane = { provider: row.provider, model: row.model };
     if (sameLane(current, target)) return;
+    const pick = await this.concreteLane(target);
+    if (!pick) throw new Error(`${target.provider}'s model list hasn't been read yet, so there is no model to pick`);
+    target = pick;
     await this.port.updateThread(threadId, target.provider, target.model);
     const now = this.clock.now();
     const lane = this.laneRow(threadId);
@@ -1619,6 +1693,26 @@ export class GovernorCore {
           .run(threadId, home.provider, home.model, target.provider, target.model, now);
     })();
     this.event('moved_by_hand', { thread_id: threadId, detail: `${laneName(current)} → ${laneName(target)} (${by})` });
+  }
+
+  /**
+   * A lane with its model named: Cloudroom picks a model for an idle session only with the
+   * harness and the model together. A provider-only lane (a fallback like "codex") runs the
+   * provider's default model, read from its model list.
+   */
+  async concreteLane(lane: Lane): Promise<Lane | null> {
+    if (lane.model) return lane;
+    let m = defaultModel(this.db, lane.provider);
+    if (!m && this.port.models) {
+      try {
+        const models = await this.port.models(lane.provider);
+        if (models.length) recordCatalog(this.db, lane.provider, models, this.clock.now());
+        m = defaultModel(this.db, lane.provider);
+      } catch (err) {
+        this.log('warn', `reading ${lane.provider}'s models failed: ${msg(err)}`);
+      }
+    }
+    return m ? { provider: lane.provider, model: m } : null;
   }
 
   /** A thread's lane as last seen, or null. */

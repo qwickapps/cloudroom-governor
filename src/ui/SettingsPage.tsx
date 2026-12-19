@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import type { ChangeOp } from '../core/changes.js';
 import type { PoolInfo } from '../core/insight.js';
-import { laneLabel } from '../core/labels.js';
+import { laneLabel, providerLabel } from '../core/labels.js';
 import type { GovernorSettings } from '../core/settings.js';
 import type { ModelPolicy } from '../core/types.js';
 import { poolName } from './ChangeCard.js';
@@ -53,7 +53,7 @@ export function SettingsPage() {
   const target = TARGETS.find((t) => t.reserve === s.pace_reserve_pct);
 
   const accounts = pools.data.filter((p) => p.kind !== 'unverified');
-  const unknown = pools.data.filter((p) => p.kind === 'unverified');
+  const accountProviders = [...new Set(['claude-code', 'codex', ...pools.data.filter((p) => p.kind === 'account' && p.provider).map((p) => p.provider!)])];
 
   return (
     <main className="op-main" data-testid="optimus-settings">
@@ -91,12 +91,11 @@ export function SettingsPage() {
               )}
             </div>
           ))}
-          {unknown.map((p) => (
-            <UnknownLane key={p.key} pool={p} onPick={(title, ops) => void apply(title, ops, `${p.lanes[0]?.name ?? 'That lane'} now counts against the account you picked, and can be used as a fallback.`)} />
-          ))}
           {pools.data.length === 0 && <p className="op-empty">No accounts yet. They appear once a thread runs.</p>}
         </div>
       </Card>
+
+      <Sources accountProviders={accountProviders} onSet={(title, ops, done) => void apply(title, ops, done)} />
 
       <Card className="op-stack-lg" label="op-push-h">
         <div className="op-stack">
@@ -190,28 +189,74 @@ export function SettingsPage() {
   );
 }
 
-function UnknownLane({ pool, onPick }: { pool: PoolInfo; onPick: (title: string, ops: ChangeOp[]) => void }) {
-  const lane = pool.lanes[0];
-  const [pick, setPick] = useState('');
-  if (!lane) return null;
-  const choose = (v: string) => {
-    setPick(v);
-    if (!v) return;
-    const input = v === 'local' ? { id: lane.id, upstream: 'local' as const, quota_provider: null } : { id: lane.id, quota_provider: v, upstream: null };
-    onPick(`${lane.name}: ${v === 'local' ? 'runs on your machine' : `spends ${poolName(v)}`}`, [{ kind: 'policy', input }]);
+interface SourceRow {
+  source: { id: string; kind: 'account' | 'local' | 'free' | 'api' | 'unknown'; quota_provider: string | null };
+  routes: { provider: string; models: number }[];
+  models: string[];
+  label: string;
+}
+
+const KIND_HELP: Record<string, string> = {
+  account: 'Counts against that account, its week and its 5-hour window, whichever harness reaches it.',
+  local: 'Runs on a machine of yours: no quota, limited by slots. Fine as a fallback.',
+  free: 'A free tier: no budget to keep, but the provider may slow it down. Fine as a fallback.',
+  api: 'Pay per use with an API key: kept to its own token budget.',
+  unknown: 'Not set: its models run only when someone picks them, and are never a fallback.',
+};
+
+/**
+ * Where harness models are spent. OpenCode, Hermes and other harnesses are routes that reach many
+ * providers, so the question is asked once per source (OpenCode's free models, Anthropic,
+ * a custom endpoint…), and the answer covers every harness and machine that uses it.
+ */
+function Sources({ accountProviders, onSet }: { accountProviders: string[]; onSet: (title: string, ops: ChangeOp[], done: string) => void }) {
+  const rpc = useGov();
+  const list = useLive(async () => ((await rpc.call('sources.list', null)) as { sources: SourceRow[] }).sources, [rpc], 60_000);
+  const rows = list.data ?? [];
+  const value = (r: SourceRow) => (r.source.kind === 'account' ? `account:${r.source.quota_provider ?? ''}` : r.source.kind);
+  const set = (r: SourceRow, v: string) => {
+    const [kind, quota] = v.split(':') as [SourceRow['source']['kind'], string | undefined];
+    const words = kind === 'account' ? `your ${poolName(quota ?? '')} account` : kind === 'local' ? 'your own machine' : kind === 'free' ? 'a free tier' : kind === 'api' ? 'pay per use' : 'not set';
+    onSet(`${r.label}: spent from ${words}`, [{ kind: 'source', id: r.source.id, sourceKind: kind, quota_provider: quota ?? null }], `${r.label} now counts as ${words}, for every harness that uses it.`);
   };
   return (
-    <div className="op-list-row" style={{ flexWrap: 'wrap' }}>
-      <div className="op-grow" style={{ minWidth: 240 }}>
-        <div className="op-h3">{lane.name}</div>
-        <div className="op-small">Its account isn't known yet, so it runs only when someone picks it and is never used as a fallback.</div>
+    <Card className="op-stack" label="op-src-h">
+      <div className="op-stack" style={{ gap: 6 }}>
+        <h2 id="op-src-h" className="op-h2">
+          Model sources
+        </h2>
+        <p className="op-small">
+          OpenCode, Hermes and other harnesses can reach many providers, so Optimus asks where each source's models are spent, once, and it holds for every harness and machine that uses that source.
+        </p>
       </div>
-      <select className="op-select" aria-label={`Which account ${lane.name} spends`} value={pick} onChange={(e) => choose(e.target.value)}>
-        <option value="">Say which account…</option>
-        <option value="claude-code">Claude Code account</option>
-        <option value="codex">Codex account</option>
-        <option value="local">A machine of mine (no quota)</option>
-      </select>
-    </div>
+      <ErrorNote error={list.error} />
+      {!list.data && <Loading lines={3} />}
+      {list.data && rows.length === 0 && <p className="op-empty">No harness models seen yet. Sources appear once a harness lists its models or runs a thread.</p>}
+      <div>
+        {rows.map((r) => (
+          <div key={r.source.id} className="op-list-row" style={{ flexWrap: 'wrap', alignItems: 'flex-start' }}>
+            <div className="op-grow" style={{ minWidth: 240 }}>
+              <div className="op-h3">{r.label}</div>
+              <div className="op-small">
+                {r.routes.length ? `Through ${r.routes.map((x) => providerLabel(x.provider)).join(', ')}` : 'Not used yet'}
+                {r.models.length ? ` · ${r.models.length} ${r.models.length === 1 ? 'model' : 'models'}` : ''}
+              </div>
+              <div className="op-muted">{KIND_HELP[r.source.kind]}</div>
+            </div>
+            <select className="op-select" aria-label={`Where ${r.label} is spent`} value={value(r)} onChange={(e) => set(r, e.target.value)}>
+              {accountProviders.map((p) => (
+                <option key={p} value={`account:${p}`}>
+                  Your {poolName(p)} account
+                </option>
+              ))}
+              <option value="local">Your own machine</option>
+              <option value="free">A free tier</option>
+              <option value="api">Pay per use (API key)</option>
+              <option value="unknown">Not set</option>
+            </select>
+          </div>
+        ))}
+      </div>
+    </Card>
   );
 }

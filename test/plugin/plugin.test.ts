@@ -274,7 +274,7 @@ describe('room-cli usage-governor', () => {
     const ps = await harness.runCli(['pools']);
     expect(ps.exitCode).toBe(0);
     expect(ps.stdout).toContain('local:local-qwen · local');
-    expect(ps.stdout).toContain('unverified:hermes · unverified');
+    expect(ps.stdout).not.toContain('unverified:hermes');
     const ex = await harness.runCli(['explain', 't1']);
     expect(ex.exitCode).toBe(0);
     expect(ex.stdout).toContain('Running on');

@@ -298,6 +298,15 @@ export const MIGRATIONS: string[] = [
   )`,
   `CREATE INDEX IF NOT EXISTS idx_changes_at ON changes(at)`,
   `CREATE INDEX IF NOT EXISTS idx_events_thread_at ON governor_events(thread_id, at)`,
+  // 0.6.0 — model sources: where a harness model is really spent (an account, a machine, a free tier, an API key).
+  `CREATE TABLE IF NOT EXISTS upstreams (
+    id TEXT PRIMARY KEY,
+    kind TEXT NOT NULL,
+    quota_provider TEXT,
+    updated_at INTEGER NOT NULL
+  )`,
+  `ALTER TABLE model_caps ADD COLUMN display_name TEXT`,
+  `ALTER TABLE model_caps ADD COLUMN is_default INTEGER`,
 ];
 
 /** Default policies, from the spec's Section 4, mapped to Cloudroom provider ids. Seeded once. */

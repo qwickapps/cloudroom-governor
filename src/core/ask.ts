@@ -10,6 +10,7 @@ import { listPolicies } from './policies.js';
 import { listPresets } from './presets.js';
 import { snapshot } from './stats.js';
 import type { GovernorSettings } from './settings.js';
+import { listSources, sourceLabel } from './upstreams.js';
 
 type Json = string | number | boolean | null | Json[] | { [k: string]: Json };
 
@@ -53,7 +54,7 @@ export const ASK_SCHEMA: { [k: string]: Json } = {
             additionalProperties: false,
             required: ['kind', 'json'],
             properties: {
-              kind: { type: 'string', enum: ['settings', 'policy', 'policyDelete', 'preset', 'presetDelete', 'threadPriority', 'threadPreset', 'threadMove'] },
+              kind: { type: 'string', enum: ['settings', 'policy', 'policyDelete', 'preset', 'presetDelete', 'threadPriority', 'threadPreset', 'threadMove', 'source'] },
               json: { type: 'string', description: 'The operation fields as a JSON object string (see the operations list).' },
             },
           },
@@ -72,6 +73,7 @@ const OPS_HELP = `Operations (json is the object without "kind"):
 - threadPriority: {"threadId": "<id>", "priority": 0|1|2|3, "reason": "<why>"}  (0 Urgent, 1 Normal, 2 Background, 3 Low)
 - threadPreset: {"threadId": "<id>", "preset": "<preset id>"|null}
 - threadMove: {"threadId": "<id>", "provider": "<provider>", "model": "<model>"}  (moves its next start to that model; it goes back home later)
+- source: {"id": "<source id>", "sourceKind": "account"|"local"|"free"|"api"|"unknown", "quota_provider": "claude-code"|"codex"|null}  (where a source's models are spent, for every harness that uses it)
 "How hard to use each account" is the setting pace_reserve_pct: 25 Careful (ends near 75%), 10 Balanced (ends near 90%), 2 Use it all (ends near 98%).`;
 
 const pctText = (x: number | null | undefined) => (x === null || x === undefined ? 'unknown' : `${Math.round(x * 100)}%`);
@@ -92,6 +94,8 @@ export function context(core: GovernorCore): string {
   }
   lines.push('', 'Pools (what each lane spends):');
   for (const pool of pools(core)) lines.push(`- ${pool.key}: ${pool.note}; lanes ${pool.lanes.map((l) => l.id).join(', ')}; ${pool.running} running`);
+  lines.push('', 'Model sources (where harness models are spent; a harness like OpenCode or Hermes is only a route):');
+  for (const u of listSources(core.db)) lines.push(`- ${u.source.id} "${sourceLabel(u.source.id)}": ${u.source.kind}${u.source.quota_provider ? ` (${u.source.quota_provider} account)` : ''}; used through ${u.routes.map((r) => r.provider).join(', ') || 'nothing yet'}`);
   lines.push('', 'Presets (lanes best first):');
   for (const p of listPresets(core.db)) lines.push(`- ${p.id} "${p.name}": ${p.lanes}${p.effort ? `, effort ${p.effort}` : ''}${p.needs ? `, needs ${p.needs}` : ''}${p.step_down ? `, may step down to ${p.step_down}` : ''}. ${p.description}`);
   lines.push('', 'Threads running now:');

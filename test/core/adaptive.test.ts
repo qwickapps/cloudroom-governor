@@ -11,7 +11,7 @@ import { input, setup } from '../helpers.js';
 const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
 const cl = (id: string, o = {}) => input(id, { providerId: 'claude-code', model: 'claude-x', initiator: 'agent', ...o });
-const cx = (id: string, o = {}) => input(id, { providerId: 'codex', model: 'gpt-5', initiator: 'agent', ...o });
+const cx = (id: string, o = {}) => input(id, { providerId: 'codex', model: 'gpt-6-astra', initiator: 'agent', ...o });
 const P0 = { originPluginId: 'director' };
 const P2 = { parentThreadId: 'lead' };
 const week = (used: number, resetsAt: number, label = '7d'): QuotaReading => ({ status: 'ok', windows: [{ label, usedPercent: used, resetsAt }] });
@@ -157,12 +157,12 @@ describe('lanes: held work keeps moving on an eligible alternative', () => {
     const d = await core.decide(cl('w', P2));
     expect(d).toMatchObject({ action: 'wait', reason: expect.stringContaining('moved to codex') });
     expect((d as { sendAt: number }).sendAt).toBe(clock.t + 1000);
-    expect(cloud.moved).toEqual([{ threadId: 'w', providerId: 'codex', model: null }]);
-    expect(events(core, 'rerouted')[0]!.detail).toMatch(/claude-code \(claude-x\) → codex: this lane has no budget to spare/);
+    expect(cloud.moved).toEqual([{ threadId: 'w', providerId: 'codex', model: 'gpt-6-astra' }]);
+    expect(events(core, 'rerouted')[0]!.detail).toMatch(/claude-code \(claude-x\) → codex \(gpt-6-astra\): this lane has no budget to spare/);
     // Its retry arrives on Codex (Cloudroom takes the provider from the thread) and runs.
     expect((await core.decide(cx('w', P2))).action).toBe('proceed');
     const snap = snapshot(core);
-    expect(snap.lanes).toMatchObject([{ thread_id: 'w', home: 'claude-code (claude-x)', current: 'codex (gpt-5)', returnTicks: 0 }]);
+    expect(snap.lanes).toMatchObject([{ thread_id: 'w', home: 'claude-code (claude-x)', current: 'codex (gpt-6-astra)', returnTicks: 0 }]);
     expect(snap.policies.find((p) => p.policy.id === 'claude-code')!.pace).toMatchObject({ label: 'claude-code 7d', used: 40 });
   });
 
@@ -264,7 +264,7 @@ describe('lanes: held work keeps moving on an eligible alternative', () => {
     await core.pollQuotas(clock.t, undefined, true);
     await core.threadEnded('hog', 'idle');
     expect(await core.decide(cl('hog', P2))).toMatchObject({ reason: expect.stringContaining('its daily share of this account is used') });
-    expect(cloud.moved).toEqual([{ threadId: 'hog', providerId: 'codex', model: null }]);
+    expect(cloud.moved).toEqual([{ threadId: 'hog', providerId: 'codex', model: 'gpt-6-astra' }]);
   });
 });
 
@@ -274,7 +274,7 @@ describe('the Director is governed too', () => {
     cloud.quota.set('claude-code', week(98.5, clock.t + 2 * HOUR, '5h')); // past the 98% hard stop
     cloud.quota.set('codex', week(10, clock.t + 3 * DAY));
     await core.pollQuotas(clock.t, undefined, true);
-    expect(await core.decide(cl('boss', P0))).toMatchObject({ reason: expect.stringContaining('moved to codex because this lane is down to its P0 reserve') });
+    expect(await core.decide(cl('boss', P0))).toMatchObject({ reason: expect.stringContaining('moved to codex (gpt-6-astra) because this lane is down to its P0 reserve') });
     expect((await core.decide(cx('boss', P0))).action).toBe('proceed');
   });
 

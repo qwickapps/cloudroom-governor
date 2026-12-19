@@ -28,6 +28,28 @@ The redesigned Optimus page, from the approved mockups, with the change engine b
   `ask`.
 - Every change from the page now goes through the change log, so each can be undone.
 
+Fixes from the first install:
+
+- **Model moves:** Cloudroom refused every move with HTTP 400, because a move to a lane that
+  names only a provider (a fallback like "codex") sent no model. A move now always names the
+  harness and the model together (the provider's default model from its list) and never asks
+  Cloudroom to resend. With no model list yet, it doesn't call Cloudroom and says why.
+- **Model sources:** a harness like OpenCode or Hermes is a route that reaches many providers,
+  so Settings no longer asks "which account" per harness. It asks once per source, read from the
+  model id (OpenCode's free models, Anthropic, a custom endpoint…): an account, your machine, a
+  free tier or pay per use. A source set to an account counts against that account's budget and
+  pace through every harness. OpenCode's free models start as a free tier.
+- **Not governed:** a harness covered by its lane is no longer listed as not governed because of
+  threads seen before the lane was added.
+- **Throttled usage checks:** when a provider throttles its usage check, Optimus keeps the last
+  good reading for up to 4 hours instead of falling back to the token budget, asks that provider
+  again only after a backoff (2 minutes, doubling to 30), and keeps reading the others.
+- **Presets:** each model shows why it can't be used, in words, with a one-tap fix where its list
+  only lacks a capability. Claude Opus and Sonnet, GPT-5 and later, and Gemini count as long
+  context when their list doesn't say. A model that isn't ready shows as Not ready.
+- **Model picker:** adding models works like Cloudroom's own picker: a tab per provider, search
+  across all of them, harness models grouped by source, and the provider's own model names.
+
 ## 0.5.0 (unreleased)
 
 Presets and priority: the governor picks a thread's model from what it needs, separately from

@@ -8,6 +8,7 @@ import Database from 'better-sqlite3';
 import { GovernorCore, type CloudroomPort, type TokenCounters } from '../../src/core/governor.js';
 import { upsertPolicy } from '../../src/core/policies.js';
 import type { QuotaReading } from '../../src/core/quota.js';
+import type { CatalogModel } from '../../src/core/presets.js';
 import { runMigrations, seedPolicies } from '../../src/core/schema.js';
 import { updateSettings } from '../../src/core/settings.js';
 
@@ -136,8 +137,14 @@ class SimCloud implements CloudroomPort {
   async updateThread(threadId: string, providerId: string, model: string | null): Promise<void> {
     const t = this.threads.get(threadId)!;
     if (t.state === 'running') throw new Error('thread is busy');
+    // As Cloudroom does: an idle-session pick needs the harness and the model together.
+    if (!model) throw new Error('HTTP 400: An idle-session model pick needs a harness and model and cannot resend.');
     t.provider = providerId;
-    t.model = model ?? this.scenario.providers.find((p) => p.id === providerId)!.defaultModel;
+    t.model = model;
+  }
+  async models(providerId: string): Promise<CatalogModel[]> {
+    const p = this.scenario.providers.find((x) => x.id === providerId);
+    return p ? [{ model: p.defaultModel, isDefault: true }] : [];
   }
   async recheck(): Promise<void> {}
   async retryTurn(): Promise<void> {}

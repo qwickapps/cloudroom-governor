@@ -1,6 +1,7 @@
 import { admit, allows, holdKindFor, type HoldKind } from './admission.js';
 import { type GovernorCore, type PoolKind } from './governor.js';
 import { getPreset } from './presets.js';
+import { isRoute } from './upstreams.js';
 import { deletePolicy, getPolicy, listPolicies, matchPolicies, parseLanes, upsertPolicy, PolicyError, type Lane } from './policies.js';
 import { quotaView } from './quota.js';
 import { SettingsError, updateSettings, type GovernorSettings } from './settings.js';
@@ -51,6 +52,8 @@ export function pools(core: GovernorCore, now = core.clock.now()): PoolInfo[] {
   for (const p of policies) {
     for (const host of hosts) {
       const kind = core.poolKind(p, host);
+      // A harness's catch-all lane is a route, not a pool: its models are spent from their sources.
+      if (kind === 'unverified' && isRoute(p)) continue;
       const account = core.accountOf(p, host);
       // Lanes with no account are one pool per policy, whatever the machine.
       if (kind !== 'account' && host !== null) continue;
@@ -130,7 +133,7 @@ export interface Explanation {
 
 /** How each policy a thread on this lane counts against judges a start at this tier now. */
 export function checkLane(core: GovernorCore, lane: Lane, priority: Priority, host: string | null, now = core.clock.now(), s = core.settings()): PolicyCheck[] {
-  return matchPolicies(listPolicies(core.db, { enabledOnly: true }), lane.provider, lane.model).map((p) => {
+  return core.policiesFor(lane.provider, lane.model).map((p) => {
     const adm = admit(p, core.load(p, now, s, host), now);
     const ok = allows(adm, priority);
     return {

@@ -24,6 +24,10 @@ async function backend(opts: { complete?: Complete | null } = {}) {
         getPluginMetadata: () => ({}),
         events: { list: () => [] },
       },
+      providers: {
+        models: ({ providerId }: { providerId: string }) =>
+          providerId === 'codex' ? { models: [{ model: 'gpt-6-astra', displayName: '6.3-Astra', isDefault: true }, { model: 'codex-mini', displayName: 'Codex Mini' }] } : { models: [] },
+      } as never,
       system: {
         providerStates: () => ({ providers: [{ providerId: 'pi', status: 'ready' }, { providerId: 'codex', status: 'ready' }] }),
         usageLimits: () => ({
@@ -203,7 +207,43 @@ describe('presets', () => {
   });
 });
 
+describe('model picker', () => {
+  it('adds a model from a provider tab and by search, like Cloudroom\'s own picker', async () => {
+    const b = await backend();
+    await readQuota(b.host);
+    await open('presets', b);
+    await screen.findByTestId('optimus-presets');
+    await waitFor(() => expect(screen.getByRole('heading', { level: 2, name: 'Average' })).toBeTruthy());
+    fireEvent.click(within(screen.getByRole('heading', { level: 2, name: 'Average' }).closest('article')!).getByText('Edit'));
+    fireEvent.click(screen.getByRole('button', { name: '+ Add models' }));
+    const picker = await screen.findByRole('dialog', { name: 'Pick models' });
+    expect(within(picker).getAllByRole('tab').map((t) => t.textContent)).toContain('Codex');
+    fireEvent.change(within(picker).getByLabelText('Search models'), { target: { value: 'codex-mini' } });
+    fireEvent.click(await within(picker).findByRole('option', { name: /Codex Mini/ }));
+    fireEvent.click(within(picker).getByRole('button', { name: 'Done' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Save preset' }));
+    await waitFor(async () => {
+      const list = (await b.host.harness.callRpc('presets.list')) as { presets: { id: string; lanes: string }[] };
+      expect(list.presets.find((p) => p.id === 'average')!.lanes).toContain('codex:codex-mini');
+    });
+  });
+});
+
 describe('settings', () => {
+  it('asks where each model source is spent, not which account a harness uses', async () => {
+    const b = await backend();
+    await b.host.harness.callRpc('changes.apply', { title: 'x', ops: [{ kind: 'source', id: 'anthropic', sourceKind: 'unknown' }] });
+    await open('settings', b);
+    await screen.findByTestId('optimus-settings');
+    expect(screen.queryByText(/Say which account/)).toBeNull();
+    const select = await screen.findByLabelText('Where Anthropic is spent');
+    fireEvent.change(select, { target: { value: 'account:claude-code' } });
+    await waitFor(async () => {
+      const r = (await b.host.harness.callRpc('sources.list')) as { sources: { source: { id: string; kind: string; quota_provider: string | null } }[] };
+      expect(r.sources.find((x) => x.source.id === 'anthropic')!.source).toMatchObject({ kind: 'account', quota_provider: 'claude-code' });
+    });
+  });
+
   it('sets how hard to use each account', async () => {
     const b = await backend();
     await open('settings', b);

@@ -199,9 +199,11 @@ export function snapshot(gov: GovernorCore, opts: { eventsLimit?: number; hostPr
   const sum = (f: (p: PolicyStats) => number) => policies.reduce((a, p) => a + f(p), 0);
 
   const enabled = listPolicies(db, { enabledOnly: true });
-  const seen = db
-    .prepare(`SELECT DISTINCT provider, model FROM thread_class WHERE policy_id IS NULL AND provider IS NOT NULL AND first_seen_at >= ?`)
-    .all(now - DAY) as { provider: string; model: string | null }[];
+  // Threads seen in the last day on a lane no policy covers now (one first seen before its lane
+  // was added is covered now, and is not listed).
+  const seen = (
+    db.prepare(`SELECT DISTINCT provider, model FROM thread_class WHERE provider IS NOT NULL AND first_seen_at >= ?`).all(now - DAY) as { provider: string; model: string | null }[]
+  ).filter((r) => gov.policiesFor(r.provider, r.model, enabled).length === 0);
   const byProvider = new Map<string, Set<string>>();
   for (const p of opts.hostProviders ?? []) if (!governsProvider(enabled, p)) byProvider.set(p, new Set());
   for (const r of seen) {

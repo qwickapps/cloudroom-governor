@@ -12,7 +12,7 @@ const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
 const P2 = { parentThreadId: 'lead', initiator: 'agent' as const };
 const cl = (id: string, o = {}) => input(id, { providerId: 'claude-code', model: 'claude-x', initiator: 'agent', ...o });
-const cx = (id: string, o = {}) => input(id, { providerId: 'codex', model: 'gpt-5', initiator: 'agent', ...o });
+const cx = (id: string, o = {}) => input(id, { providerId: 'codex', model: 'gpt-6-astra', initiator: 'agent', ...o });
 const week = (used: number, resetsAt: number, account?: string, label = '7d'): QuotaReading => ({ status: 'ok', windows: [{ label, usedPercent: used, resetsAt }], account: account ?? null });
 const events = (core: GovernorCore, kind: string) => core.db.prepare(`SELECT thread_id, detail FROM governor_events WHERE kind = ? ORDER BY id`).all(kind) as { thread_id: string; detail: string }[];
 
@@ -79,7 +79,7 @@ describe('2. a model switched by hand is never undone', () => {
       expect((await core.decide(hermes())).action).toBe('proceed');
       await core.threadEnded('w', 'idle');
     }
-    expect(cloud.moved).toEqual([{ threadId: 'w', providerId: 'codex', model: null }]);
+    expect(cloud.moved).toEqual([{ threadId: 'w', providerId: 'codex', model: 'gpt-6-astra' }]);
   });
 
   it('a switch to another model of the same provider counts as a switch by hand', async () => {
@@ -153,7 +153,7 @@ describe('4. a missing or stale reading never stops running work', () => {
     const b = core.budget(listClaude(core));
     expect(b.source).toBe('tokens');
     expect(b.fallbackReason).toMatch(/nothing running is stopped/);
-    expect(events(core, 'quota_unavailable')[0]!.detail).toMatch(/usage endpoint timed out; new work follows the token budget/);
+    expect(events(core, 'quota_unavailable')[0]!.detail).toMatch(/usage endpoint timed out\. Optimus keeps the last reading for 15 min, then new work follows the token budget/);
     expect(await core.decide(cl('new', P2))).toMatchObject({ action: 'wait', reason: expect.stringContaining('nothing running is stopped') });
     // A real reading at the hard stop still stops P2 as before.
     cloud.quota.set('claude-code', week(99, reset, undefined, 'spend'));

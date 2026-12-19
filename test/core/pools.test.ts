@@ -151,7 +151,7 @@ describe('unverified ACP lanes', () => {
 });
 
 describe('the pool registry', () => {
-  it('lists each account with every lane that draws on it, and lanes with no account on their own', async () => {
+  it('lists each account with every lane that draws on it, local lanes on their own, and no harness routes', async () => {
     const { core, db, clock, cloud } = setup();
     upsertPolicy(db, { id: 'hermes-claude', display_name: 'Hermes on Claude', provider: 'acp-hermes-agent', model_pattern: '*claude*', quota_provider: 'claude-code' }, clock.t);
     cloud.quota.set('claude-code', week(30, clock.t + DAY, 'me@example.com'));
@@ -161,7 +161,8 @@ describe('the pool registry', () => {
     expect(claude).toMatchObject({ kind: 'account', email: 'me@example.com', reading: { state: 'ok' } });
     expect(claude.lanes.map((l) => l.id).sort()).toEqual(['claude-code', 'hermes-claude']);
     expect(ps.find((p) => p.key === 'local:local-qwen')).toMatchObject({ kind: 'local' });
-    expect(ps.find((p) => p.key === 'unverified:hermes')).toMatchObject({ kind: 'unverified' });
+    // A harness's catch-all lane is a route to many sources, not a pool of its own.
+    expect(ps.find((p) => p.key === 'unverified:hermes')).toBeUndefined();
   });
 
   it('a machine signed in to another account is a pool of its own', async () => {

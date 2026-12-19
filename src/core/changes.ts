@@ -9,6 +9,7 @@ import { deletePolicy, getPolicy, PolicyError, upsertPolicy, type Lane } from '.
 import { deletePreset, getPreset, PresetError, upsertPreset, type PresetInput } from './presets.js';
 import { SettingsError, updateSettings, type GovernorSettings } from './settings.js';
 import type { PolicyInput, Priority } from './types.js';
+import { getSource, setSource, SOURCE_KINDS, sourceLabel, SourceError, type SourceKind } from './upstreams.js';
 
 export type ChangeOp =
   | { kind: 'settings'; patch: Record<string, unknown> }
@@ -18,7 +19,8 @@ export type ChangeOp =
   | { kind: 'presetDelete'; id: string }
   | { kind: 'threadPriority'; threadId: string; priority: Priority; reason?: string | null }
   | { kind: 'threadPreset'; threadId: string; preset: string | null }
-  | { kind: 'threadMove'; threadId: string; provider: string; model: string | null };
+  | { kind: 'threadMove'; threadId: string; provider: string; model: string | null }
+  | { kind: 'source'; id: string; sourceKind: SourceKind; quota_provider?: string | null };
 
 export type ChangeStatus = 'proposed' | 'applied' | 'undone' | 'discarded';
 export type ChangeWho = 'you' | 'agent' | 'optimus';
@@ -169,9 +171,27 @@ export function describe(core: GovernorCore, ops: ChangeOp[]): ChangeLine[] {
         lines.push({ label: `${title(op.threadId)}: model`, before: before ? laneLabel(before) : 'unknown', after: laneLabel({ provider: op.provider, model: op.model }) });
         break;
       }
+      case 'source': {
+        const before = getSource(db, op.id);
+        lines.push({ label: `${sourceLabel(op.id)}: spent from`, before: before ? sourceKindWords(before.kind, before.quota_provider) : 'not set', after: sourceKindWords(op.sourceKind, op.quota_provider ?? null) });
+        break;
+      }
     }
   }
   return lines;
+}
+
+/** Where a source's models are spent, in plain words. */
+export function sourceKindWords(kind: SourceKind, quota: string | null): string {
+  if (kind === 'account') return `your ${quota ? providerLabelFor(quota) : 'subscription'} account`;
+  if (kind === 'local') return 'your own machine';
+  if (kind === 'free') return 'a free tier';
+  if (kind === 'api') return 'pay per use';
+  return 'not set';
+}
+
+function providerLabelFor(p: string): string {
+  return laneLabel({ provider: p, model: null });
 }
 
 function lanesText(lanes: string): string {
@@ -243,6 +263,11 @@ export function validateOps(core: GovernorCore, ops: unknown): ChangeOp[] {
         if (typeof raw.provider !== 'string' || !raw.provider) throw new ChangeError('a move needs a provider');
         out.push({ kind, threadId: raw.threadId as string, provider: raw.provider, model: typeof raw.model === 'string' && raw.model ? raw.model : null });
         break;
+      case 'source':
+        if (typeof raw.id !== 'string' || !raw.id) throw new ChangeError('a source change needs its id');
+        if (!SOURCE_KINDS.includes(raw.sourceKind as SourceKind)) throw new ChangeError(`a source is one of ${SOURCE_KINDS.join(', ')}`);
+        out.push({ kind, id: raw.id, sourceKind: raw.sourceKind as SourceKind, quota_provider: typeof raw.quota_provider === 'string' ? raw.quota_provider : null });
+        break;
       default:
         throw new ChangeError(`unknown operation ${String(kind)}`);
     }
@@ -298,6 +323,10 @@ function inverseOf(core: GovernorCore, op: ChangeOp): ChangeOp | null {
       const l = core.threadLane(op.threadId);
       return l ? { kind: 'threadMove', threadId: op.threadId, provider: l.provider, model: l.model } : null;
     }
+    case 'source': {
+      const prev = getSource(db, op.id);
+      return { kind: 'source', id: op.id, sourceKind: prev?.kind ?? 'unknown', quota_provider: prev?.quota_provider ?? null };
+    }
   }
 }
 
@@ -330,12 +359,15 @@ function applySync(core: GovernorCore, op: ChangeOp, by: string): void {
       break;
     case 'threadMove':
       break; // async, after the rest
+    case 'source':
+      setSource(db, { id: op.id, kind: op.sourceKind, quota_provider: op.quota_provider ?? null }, now);
+      break;
   }
 }
 
 function wrap(err: unknown): never {
   if (err instanceof ChangeError) throw err;
-  if (err instanceof PolicyError || err instanceof PresetError || err instanceof SettingsError || (err instanceof Error && /^no preset named/.test(err.message))) throw new ChangeError(err.message);
+  if (err instanceof PolicyError || err instanceof PresetError || err instanceof SettingsError || err instanceof SourceError || (err instanceof Error && /^no preset named/.test(err.message))) throw new ChangeError(err.message);
   throw err;
 }
 
