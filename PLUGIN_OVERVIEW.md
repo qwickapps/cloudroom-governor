@@ -1,35 +1,36 @@
-Keep each model's thread count, launch rate and usage under control, pace every provider account so it lasts until it resets, and keep work moving on other models when one account is at its limit. Every thread start passes through the governor, so no agent, the Director included, has to opt in.
+Optimus sits in front of every thread start in Cloudroom. It spreads work across your provider accounts so each one lasts until it resets, keeps slots free for the Director and emergency work, and moves waiting work to a model with room. No agent has to opt in.
 
 ## What you get
 
-- A cap on concurrent threads per model, with slots kept free for P0 (Director and emergency) work.
-- Four tiers: P0 director/emergency, P1 interactive, P2 subagents, P3 loops and automations.
-- Pacing between launches on the same model.
-- A budget per model from the provider account's own 5h and weekly usage where it is reported, otherwise a rolling token budget. P3 pauses first, then P2, then all non-P0 work; at the hard stop only P0 starts.
-- A pace line for each account window (day N of the week may use about N/7 of it), with a forecast of running work: background work waits when an account is at its line and starts again by itself when the line opens. Starts slow down as an account nears its line.
-- Daily caps per account and per agent thread.
-- Held agent work moves to another model with room (for example Claude Code to Codex) and back home later. A model you picked is never changed.
-- The Director is governed too: it moves to a model with room rather than spend the reserve.
-- Providers no policy covers get a policy by themselves.
-- A pace forecast that holds P3, then P2, when a usage window would run out before it resets.
-- When a P0 thread finds every slot taken, the newest P2 or P3 thread is stopped and asked to carry on once a slot frees.
-- A hold on the whole model after a provider rate limit, until the provider's reset time.
-- A dashboard of slots, budgets, burn rate, running and held threads, and recent events.
-- A settings page for policies and global options.
+- **An account view that reads at a glance.** Each account's week and 5-hour window, with use so far, a forecast and the pace line (day N of the week may use about N/7 of it).
+- **Pacing that holds the right work.** Background loops wait first, then subagents, then everything but urgent work. Held work starts again by itself when its account has room.
+- **Moves to a model with room.** Held agent work moves to another model (for example Claude Code to Codex) and comes back later. A model you picked yourself is never changed.
+- **Model sources.** Optimus works out which account each model is spent on, including models reached through ACP harnesses, local models and free models, so one account's limit never stops the rest.
+- **Ask Optimus on every page.** A side panel that answers questions about your accounts and threads, and turns plain requests into changes. Each change waits for your OK and shows its forecast first.
+- **Presets and priority.** Four tiers from urgent to low, and presets that pick a lane by what the work needs.
+- **History with Undo, and live logs** with filters and paging.
 
 ## How it works
 
-The plugin answers Cloudroom's message dispatch checkpoint, so it decides when a turn may start; it does not cut short a running turn except at a hard stop. A message that starts a turn either proceeds or waits, and a waiting message shows the reason on its queued card. The plugin asks Cloudroom to re-check held messages whenever a slot frees. Providers no policy covers get one added automatically, unless you turn that off. If the governor itself fails, the message proceeds.
+Optimus answers Cloudroom's dispatch checkpoint, so it decides when a turn may start. It never cuts short a running turn except at a hard stop. A waiting message shows its reason on its queued card. Usage comes from each provider's own 5-hour and weekly readings where the provider reports them, and from a rolling token budget otherwise. If Optimus itself fails, the message goes ahead.
+
+## Requirements
+
+Cloudroom with plugin SDK 0.6 or later. The Ask panel uses a model of your choice through Cloudroom, which counts against that model's account. Optimus calls no outside service of its own.
 
 ## Settings
 
-Open the Usage governor page and choose Settings, or the Usage governor section in Cloudroom's settings.
+Open the Optimus page in the sidebar and choose Settings, or the Optimus section in Cloudroom's settings.
 
-## CLI
+## For agents
 
-- `room-cli usage-governor status [--json]`: slots, held threads and budget use per model.
-- `room-cli usage-governor policy list|show|set|delete`: manage model policies.
-- `room-cli usage-governor settings get|set`: global settings.
-- `room-cli usage-governor priority <thread|self> <0-3>`: change a thread's tier from its next start.
+- `room-cli usage-governor status [--json]`: slots, held threads and usage per account.
+- `room-cli usage-governor ask "…"`: ask Optimus a question.
+- `room-cli usage-governor propose …` and `undo <id>`: suggest a change, or take one back.
+- `room-cli usage-governor logs`, `changes` and `sources`: read the record.
+- `room-cli usage-governor priority <thread|self> <0-3>`: change a thread's tier.
 - `room-cli usage-governor spawn --provider … --priority … --prompt …`: start a thread at a chosen tier.
-- `room-cli usage-governor cleanup --tag …`: stop and archive threads started with `spawn --tag`.
+
+## About
+
+Optimus is made by QwickApps, which builds AI-first software with human governance. It is closed source, under a private licence. Its terms of use and privacy policy come with it: Terms and Privacy, in the footer of every Optimus page. Questions: https://qwickapps.com/pages/contact.

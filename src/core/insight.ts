@@ -1,5 +1,7 @@
 import { admit, allows, holdKindFor, type HoldKind } from './admission.js';
 import { type GovernorCore, type PoolKind } from './governor.js';
+import { getPreset } from './presets.js';
+import { isRoute } from './upstreams.js';
 import { deletePolicy, getPolicy, listPolicies, matchPolicies, parseLanes, upsertPolicy, PolicyError, type Lane } from './policies.js';
 import { quotaView } from './quota.js';
 import { SettingsError, updateSettings, type GovernorSettings } from './settings.js';
@@ -50,6 +52,8 @@ export function pools(core: GovernorCore, now = core.clock.now()): PoolInfo[] {
   for (const p of policies) {
     for (const host of hosts) {
       const kind = core.poolKind(p, host);
+      // A harness's catch-all lane is a route, not a pool: its models are spent from their sources.
+      if (kind === 'unverified' && isRoute(p)) continue;
       const account = core.accountOf(p, host);
       // Lanes with no account are one pool per policy, whatever the machine.
       if (kind !== 'account' && host !== null) continue;
@@ -111,6 +115,10 @@ export interface Explanation {
   state: 'running' | 'waiting' | 'idle' | 'ungoverned' | 'unknown';
   priority: Priority | null;
   prioritySource: string | null;
+  /** Why the priority was set by hand, when it was. */
+  priorityReason: string | null;
+  /** The thread's preset: the governor picks its model from these lanes, best first. */
+  preset: { id: string; name: string; lanes: { lane: Lane; stepDown: boolean; usable: boolean; why: string | null }[] } | null;
   pinned: boolean;
   lane: Lane | null;
   /** Where the governor moved it from, when it is away from home. */
@@ -125,7 +133,7 @@ export interface Explanation {
 
 /** How each policy a thread on this lane counts against judges a start at this tier now. */
 export function checkLane(core: GovernorCore, lane: Lane, priority: Priority, host: string | null, now = core.clock.now(), s = core.settings()): PolicyCheck[] {
-  return matchPolicies(listPolicies(core.db, { enabledOnly: true }), lane.provider, lane.model).map((p) => {
+  return core.policiesFor(lane.provider, lane.model).map((p) => {
     const adm = admit(p, core.load(p, now, s, host), now);
     const ok = allows(adm, priority);
     return {
@@ -156,8 +164,22 @@ export function explain(core: GovernorCore, threadId: string, now = core.clock.n
   const pinned = c?.pinned === 1;
   const home: Lane | null = laneRow ? { provider: laneRow.home_provider, model: laneRow.home_model } : null;
 
+  const presetRow = c?.preset ? getPreset(db, c.preset) : undefined;
+  const presetView: Explanation['preset'] = presetRow
+    ? { id: presetRow.id, name: presetRow.name, lanes: core.presetCandidates(presetRow, host).map((x) => ({ lane: x.lane, stepDown: x.stepDown, usable: x.usable, why: x.why })) }
+    : null;
   const alternatives: Explanation['alternatives'] = [];
-  if (lane && priority !== null && !pinned) {
+  if (lane && priority !== null && !pinned && presetRow) {
+    for (const x of core.presetCandidates(presetRow, host)) {
+      if (x.lane.provider === lane.provider && (x.lane.model ?? null) === (lane.model ?? null)) continue;
+      if (!x.usable) {
+        alternatives.push({ lane: x.lane, kind: core.laneKind(x.lane, host), ok: false, why: x.why ?? 'not usable' });
+        continue;
+      }
+      const cap = core.laneCapacity(x.lane, threadId, priority, now, s, host);
+      alternatives.push({ lane: x.lane, kind: core.laneKind(x.lane, host), ok: cap.ok, why: `${x.stepDown ? `step-down to ${x.preset}; ` : ''}${cap.ok ? 'has room now' : 'has no room for this tier now'}` });
+    }
+  } else if (lane && priority !== null && !pinned) {
     const homeLane = home ?? lane;
     const hp = matchPolicies(listPolicies(db, { enabledOnly: true }), homeLane.provider, homeLane.model)[0];
     const lanes = [...(home ? [home] : []), ...parseLanes(hp?.fallbacks ?? '')].filter((l) => !(l.provider === lane.provider && (l.model ?? null) === (lane.model ?? null)));
@@ -181,7 +203,7 @@ export function explain(core: GovernorCore, threadId: string, now = core.clock.n
   else if (state === 'waiting') {
     const blocked = policies.filter((p) => !p.admits);
     const when = w!.send_at ? ` It is asked again at ${new Date(w!.send_at).toISOString().slice(11, 16)} UTC.` : blocked.length ? ' It starts when capacity frees.' : ' It can start on its next check.';
-    summary = `Waiting: ${w!.reason}.${when}${pinned ? ' Its model was picked, so it is never moved.' : ''}`;
+    summary = `Waiting: ${w!.reason}.${when}${pinned ? ' Its model was picked, so it is never moved.' : presetRow ? ` Its preset is ${presetRow.name}: it runs on the first of its models with room.` : ''}`;
   } else summary = `Idle on ${name}; its next turn ${policies.every((p) => p.admits) ? 'could start now' : `would wait (${policies.find((p) => !p.admits)?.reason ?? 'held'})`}.`;
   if (policies.some((p) => p.kind === 'unverified') && policies.every((p) => p.kind === 'unverified')) {
     summary += ' Its account is unknown: it runs only where it was picked.';
@@ -193,6 +215,8 @@ export function explain(core: GovernorCore, threadId: string, now = core.clock.n
     state,
     priority,
     prioritySource: c?.source ?? null,
+    priorityReason: c?.priority_reason ?? null,
+    preset: presetView,
     pinned,
     lane,
     home,

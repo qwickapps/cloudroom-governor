@@ -49,7 +49,7 @@ export interface ModelPolicy {
   upstream: 'local' | null;
   /**
    * Alternative lanes, in order, for P2/P3/P0 work this policy can't admit: comma-separated
-   * `provider` or `provider:model` (e.g. `codex, acp-hermes-lead:custom:qwen4-think:default_model`).
+   * `provider` or `provider:model` (e.g. `codex, acp-hermes-agent:custom:qwen4-think:default_model`).
    * Empty: no alternatives; the work waits.
    */
   fallbacks: string;
@@ -86,6 +86,8 @@ export interface ThreadClassRow {
   first_seen_at: number;
   pinned: number;
   host_id: string | null;
+  preset: string | null;
+  priority_reason: string | null;
 }
 
 export interface WaiterRow {
@@ -114,13 +116,23 @@ export type EventKind =
   | 'resume_failed'
   | 'hard_stop'
   | 'quota_unavailable'
+  | 'quota_paused'
   | 'rerouted'
   | 'returned'
   | 'reroute_failed'
   | 'auto_policy'
   | 'lane_manual'
+  | 'preset_set'
+  | 'preset_updated'
+  | 'reserved'
+  | 'reserve_released'
   | 'retry_scheduled'
   | 'recovery_escalated'
+  | 'change_proposed'
+  | 'change_applied'
+  | 'change_undone'
+  | 'change_discarded'
+  | 'moved_by_hand'
   | 'stall_restarted'
   | 'stall_escalated'
   | 'stall_left'

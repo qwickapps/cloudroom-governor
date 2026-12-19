@@ -1,5 +1,150 @@
 # Changelog
 
+## 0.6.0 (unreleased)
+
+The redesigned Optimus page, from the approved mockups, with the change engine behind it.
+
+- **Overview:** one sentence on what's running and waiting, each account's week and 5-hour
+  window with use, forecast to the reset and the pace line, local lanes by slot, changes
+  waiting for your OK, threads waiting now and the latest events.
+- **Threads:** every running and waiting thread; for one, why it runs where it does, step by
+  step, and what you can do: keep waiting, start it on another model that has room this time,
+  start it now as Urgent, or change its preset or priority.
+- **Ask Optimus, on every page:** not a tab but a panel beside every page (a sheet on a phone),
+  opened by the floating button, Cmd/Ctrl+K, a box on the overview or "Ask about this thread".
+  It knows which page and thread you are looking at. A question or a change in your own words. A model (one cheap call, yours to pick in
+  Settings) answers from the governor's state; a requested change comes back as a proposal with
+  its forecast and nothing applies until you press Apply. Without a model it answers from the
+  governor alone.
+- **Presets:** each preset's models in order with whether each has room now, an editor (order,
+  effort, needs, step down), the preset for new threads, and how priority differs.
+- **Settings:** the accounts Optimus found, saying which account an unknown lane spends, how hard
+  to use each account (Careful, Balanced, Use it all), what to keep back for urgent threads, Ask's
+  model, and every lane and setting under Advanced.
+- **History:** every change, from the page, Ask, the terminal or an agent, with who made it and
+  Undo. Agents' proposals wait here for Apply or Discard.
+- **Logs:** every event, filtered by kind, thread, lane, time and words, paged, and live: new
+  events appear as they happen.
+- **Settings inside Cloudroom:** the Optimus section in Cloudroom's settings is the same modern
+  page (accounts, model sources, targets), with a product header, and Advanced lanes and settings
+  as grouped cards with switches instead of a long form.
+- **Branding:** an Optimus icon (sidebar and menus), light and dark store tiles, a 1280×640
+  banner, and a QwickApps footer on every page: version, tagline, copyright, terms, privacy,
+  contact and qwickapps.com (no source link: the plugin is closed source). The Ask panel and brand pieces are built to be reused by
+  Wall-E (docs/REUSABLE_UI.md).
+- **Store settings, not published:** a short store description, PLUGIN_OVERVIEW.md rewritten,
+  the store category and publisher in package.json, a private licence (LICENSE) and an
+  .npmignore that keeps tests and docs out of the package (docs/MARKETPLACE.md says how to
+  publish when you choose to).
+- **Terms and privacy inside the plugin:** Terms and Privacy in the footer open Optimus's own
+  pages (shared pieces in src/ui/brand/legal.ts and LegalPage.tsx, with each plugin's own facts),
+  not pages on qwickapps.com.
+- The page follows Cloudroom's light or dark theme and fits a phone.
+- CLI: `logs`, `changes`, `propose` (from a thread it only proposes), `undo` (operator only) and
+  `ask`.
+- Every change from the page now goes through the change log, so each can be undone.
+
+Usage checks (Raaj, Dec 19):
+
+- **Why Claude usage couldn't be read:** Optimus asked Anthropic every minute, and twice for the
+  same account (once for the server, once for the machine signed in to it), so Anthropic kept
+  pausing the check. A good reading then started the backoff over at 2 minutes. Now each account
+  is asked once a round, every 5 minutes by default, not at all while paused, and a check that
+  keeps getting paused is asked less and less often. One account keeps one name ("claude-code"),
+  where a paused server read used to make the machine's reading a second account. A pause is
+  logged once an hour, not at every pause.
+- **Settings head like Wall-E's:** an Open Optimus button and a status line in Cloudroom's
+  settings section. docs/SHARED_LAYOUT.md lists the layout both plugins share.
+
+Fixes from the Wall-E review:
+
+- **Footer** no longer shrinks to a narrow column in Cloudroom's settings: it takes its panel's
+  full width.
+- **Terms and privacy** ship inside the plugin (see above).
+
+Fixes from Wall-E's review of the shared pieces:
+
+- **Other plugins can't change Optimus:** every rpc that changes settings, lanes, presets,
+  threads, tags or changes, and Ask, refuses a call from another installed plugin. Reads stay open;
+  Optimus's own page and Cloudroom's CLI work as before.
+- **Ask links only fill the box:** an old `ask?q=` link opens Ask with the question typed in, not
+  sent.
+- **Ask panel sized to Optimus's own panel, not the window:** docked beside the page only when the
+  panel is wide, over its right side when it's mid-size, and a modal sheet on a phone-sized panel
+  (Tab stays inside, Esc and the backdrop close it). Focus goes back where it was on close. ⌘K and
+  Esc work only while you're in Optimus. Suggested questions wait while an answer is coming.
+- **Ask in Cloudroom's settings section** too, without ⌘K there.
+- Phone layouts, the model picker and the footer follow the panel's measured width, not the
+  window's.
+
+Fixes from the second install:
+
+- **Closed source:** no source link anywhere; a private licence (LICENSE), no repository in
+  package.json, and tests and docs kept out of the published package. Contact goes to
+  qwickapps.com/pages/contact; terms and privacy are pages inside Optimus.
+- **Paused usage checks** show as "Usage check paused", say when the reading in use was taken,
+  and give the wait of the machine that was paused (it gave another machine's before).
+- **Fable** (and Haiku, and any "[1m]" model) counts as long context when its list is silent, so
+  Super Smart can use it.
+- **Removed harnesses:** a preset or fallback that names a harness Cloudroom no longer has (Hermes
+  lead) moves to the sibling harness that offers the same model (Hermes agent), as a change in
+  History you can undo. Lanes on a removed harness say so instead of "Not ready".
+- **Upgrades:** build 2e84aa4 edited a shipped migration (the seeded presets), and Cloudroom
+  refuses a plugin whose recorded migration changed. The statement is back as it shipped, and a
+  test now upgrades over every installed build the way Cloudroom migrates.
+- **Preset cards:** wider columns; each model shows its name on its own line, then where it runs
+  and its state, so names no longer wrap word by word. Free models say "Free, has room", not
+  "Local". Brand names keep their spelling (OpenCode).
+
+Fixes from the first install:
+
+- **Model moves:** Cloudroom refused every move with HTTP 400, because a move to a lane that
+  names only a provider (a fallback like "codex") sent no model. A move now always names the
+  harness and the model together (the provider's default model from its list) and never asks
+  Cloudroom to resend. With no model list yet, it doesn't call Cloudroom and says why.
+- **Model sources:** a harness like OpenCode or Hermes is a route that reaches many providers,
+  so Settings no longer asks "which account" per harness. It asks once per source, read from the
+  model id (OpenCode's free models, Anthropic, a custom endpoint…): an account, your machine, a
+  free tier or pay per use. A source set to an account counts against that account's budget and
+  pace through every harness. OpenCode's free models start as a free tier.
+- **Not governed:** a harness covered by its lane is no longer listed as not governed because of
+  threads seen before the lane was added.
+- **Throttled usage checks:** when a provider throttles its usage check, Optimus keeps the last
+  good reading for up to 4 hours instead of falling back to the token budget, asks that provider
+  again only after a backoff (2 minutes, doubling to 30), and keeps reading the others.
+- **Presets:** each model shows why it can't be used, in words, with a one-tap fix where its list
+  only lacks a capability. Claude Opus and Sonnet, GPT-5 and later, and Gemini count as long
+  context when their list doesn't say. A model that isn't ready shows as Not ready.
+- **Model picker:** adding models works like Cloudroom's own picker: a tab per provider, search
+  across all of them, harness models grouped by source, and the provider's own model names.
+
+## 0.5.0 (unreleased)
+
+Presets and priority: the governor picks a thread's model from what it needs, separately from
+who goes first.
+
+- The plugin is now called Optimus on its page, in the sidebar and in held-message reasons
+  ("Optimus: <reason>"). Its plugin id, `room-cli usage-governor` commands, skill and data are
+  unchanged, so an existing install keeps its policies and history.
+- Presets: Super Smart, Smart, Average and Lightweight to start with (examples to edit), each an
+  ordered list of models, a reasoning effort and needs (vision, long_context, or your own tags).
+  `default_preset` gives new threads one; it is off until you set it.
+- Model catalogs: each ready provider's model list is read with its context window and vision,
+  and you can tag models yourself (`model tag`). A model with an unknown capability is never
+  chosen for a preset that needs it, and one missing from its provider's list is never chosen.
+- The resolver: a model someone picked is used as is. Otherwise a thread with a preset runs on
+  the first model of the preset with room, in the preset's order, moving at a turn boundary at
+  the preset's effort; it stays while that model has room and goes back to the first after the
+  return checks. It steps down to another preset only when its own says so. With no usable model
+  in the preset it runs where it is. Giving a thread a preset hands the choice to the governor.
+- Priority stays separate: changing one never changes the other. A priority set by hand keeps
+  its reason (`priority --reason`, the rpc), shown by `explain`.
+- Hermes: the governor picks the model of Hermes threads that have a preset (option A), and
+  `reserve` / `release` let Hermes child calls take account budget in the same queue as thread
+  starts (option C). See docs/HERMES.md.
+- A thread moved to another lane stops counting as waiting on the old one.
+- CLI: `preset list|set|delete`, `thread-preset`, `models`, `model tag`, `reserve`, `release`,
+  `spawn --preset`; rpcs for presets and a thread's preset. The dashboard shows each thread's preset.
 ## Unreleased
 
 Recovery from failed turns.

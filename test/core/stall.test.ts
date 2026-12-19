@@ -184,7 +184,7 @@ describe('stall restart', () => {
     clock.advance(10 * MIN);
     await core.tick();
     expect(cloud.restarts).toEqual([
-      { threadId: 't1', turnRequestId: 'req-t1', sendAt: clock.t, reason: 'Usage governor: restart 1 of 2 after no progress for 10 min; goal: Ship the parser fix and open a PR' },
+      { threadId: 't1', turnRequestId: 'req-t1', sendAt: clock.t, reason: 'Optimus: restart 1 of 2 after no progress for 10 min; goal: Ship the parser fix and open a PR' },
     ]);
     expect(events(core, 'stall_restarted')).toEqual([
       { thread_id: 't1', priority: 2, detail: 'no progress for 10 min; stopped it and queued restart 1 of 2, restating its goal' },

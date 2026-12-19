@@ -3,6 +3,7 @@ import {
   cliCommand,
   defineCli,
   defineRpcContract,
+  type ExperimentalPluginRpcHandlersWithContext,
   type MessageDispatchHookContext,
   type MessageDispatchHookDecision,
   type PluginTurnFailedEvent,
@@ -10,7 +11,13 @@ import {
 } from '@cloudroom-dev/plugin-sdk';
 import { z } from 'zod';
 import { GovernorCore, msg, systemClock, type Clock, type CloudroomPort, type DispatchInput } from './src/core/governor.js';
+import { ask, type AskTurn, type Complete } from './src/core/ask.js';
+import { applyNew, applyProposed, ChangeError, describe, discard, forecast, listChanges, propose, undo, validateOps, type ChangeOp, type ChangeStatus, type NewChange } from './src/core/changes.js';
 import { explain, pools, simulate, type Change } from './src/core/insight.js';
+import { PRIORITY_NAMES } from './src/core/labels.js';
+import { listSources, SOURCE_KINDS, sourceLabel, sourceOf } from './src/core/upstreams.js';
+import { LOG_GROUPS, queryLogs } from './src/core/logs.js';
+import { deletePreset, EFFORTS, getPreset, knownContext, listPresets, PresetError, tagModel, upsertPreset, type CatalogModel } from './src/core/presets.js';
 import { readingFromUsageLimits } from './src/core/quota.js';
 import type { FailedTurn } from './src/core/recovery.js';
 import type { OpenItem, TurnActivity } from './src/core/stall.js';
@@ -29,6 +36,8 @@ import { PRIORITY_LABELS, ROLES, type Priority, type Role } from './src/core/typ
 
 /** Realtime channel the pages listen on; the payload is only a nudge to refetch. */
 export const CHANGED_CHANNEL = 'changed';
+/** A new log event: `{ id, kind }`. The page asks for what came after its newest row. */
+export const EVENT_CHANNEL = 'event';
 
 // ------------------------------------------------------------------ RPC contract
 
@@ -72,13 +81,72 @@ export const rpcContract = defineRpcContract({
   'settings.get': { input: z.null(), output: z.object({ settings: settingsSchema, defaults: settingsSchema }) },
   'settings.update': { input: settingsSchema.partial().strict(), output: resultSchema.extend({ settings: settingsSchema }) },
   'threads.setPriority': {
-    input: z.object({ threadId: z.string().min(1), priority: z.number().int().min(0).max(3), role: z.enum(ROLES).optional() }).strict(),
+    input: z.object({ threadId: z.string().min(1), priority: z.number().int().min(0).max(3), role: z.enum(ROLES).optional(), reason: z.string().max(300).optional() }).strict(),
     output: resultSchema,
   },
+  'threads.setPreset': { input: z.object({ threadId: z.string().min(1), preset: z.string().nullable() }).strict(), output: resultSchema },
+  'presets.list': { input: z.null(), output: z.any() },
+  'models.list': { input: z.null(), output: z.any() },
+  'sources.list': { input: z.null(), output: z.any() },
+  'models.tag': { input: z.object({ provider: z.string().min(1), model: z.string().min(1), tags: z.array(z.string().max(40)).max(20) }).strict(), output: resultSchema },
+  'presets.upsert': {
+    input: z
+      .object({
+        id: z.string().min(1).max(64),
+        name: z.string().optional(),
+        description: z.string().optional(),
+        lanes: z.string().optional(),
+        effort: z.enum(EFFORTS).nullable().optional(),
+        needs: z.string().optional(),
+        step_down: z.string().nullable().optional(),
+        position: z.number().int().optional(),
+      })
+      .strict(),
+    output: z.any(),
+  },
+  'presets.delete': { input: z.object({ id: z.string() }).strict(), output: resultSchema },
   recheck: { input: z.null(), output: resultSchema },
   // Read-only: the account pools, why a thread waits, and what a change would do (nothing applies).
   pools: { input: z.null(), output: z.any() },
   'threads.explain': { input: z.object({ threadId: z.string().min(1) }).strict(), output: z.any() },
+  // The change log: apply now, or preview, propose, apply a proposal, discard, undo.
+  'changes.list': {
+    input: z.object({ status: z.array(z.enum(['proposed', 'applied', 'undone', 'discarded'])).optional(), before: z.number().int().optional(), limit: z.number().int().optional() }).strict(),
+    output: z.any(),
+  },
+  'changes.preview': { input: z.object({ ops: z.array(z.any()).min(1).max(30) }).strict(), output: z.any() },
+  'changes.apply': {
+    input: z.union([z.object({ id: z.number().int() }).strict(), z.object({ title: z.string().min(1).max(200), ops: z.array(z.any()).min(1).max(30), note: z.string().max(500).optional() }).strict()]),
+    output: z.any(),
+  },
+  'changes.discard': { input: z.object({ id: z.number().int() }).strict(), output: z.any() },
+  'changes.undo': { input: z.object({ id: z.number().int() }).strict(), output: z.any() },
+  'logs.query': {
+    input: z
+      .object({
+        groups: z.array(z.string()).max(20).optional(),
+        threadId: z.string().optional(),
+        policyId: z.string().optional(),
+        text: z.string().max(200).optional(),
+        since: z.number().optional(),
+        before: z.number().int().optional(),
+        after: z.number().int().optional(),
+        limit: z.number().int().optional(),
+      })
+      .strict(),
+    output: z.any(),
+  },
+  ask: {
+    input: z
+      .object({
+        text: z.string().min(1).max(2000),
+        history: z.array(z.object({ role: z.enum(['you', 'optimus']), text: z.string().max(4000) })).max(12).optional(),
+        /** What the page shows, e.g. "the Threads page, thread t1 (Docs cleanup)". */
+        looking: z.string().max(300).optional(),
+      })
+      .strict(),
+    output: z.any(),
+  },
   simulate: {
     input: z
       .object({
@@ -122,17 +190,40 @@ export function sdkPort(bb: RoomPluginApi): CloudroomPort {
       const cached = Math.max(num(t?.cachedInputTokens) ?? 0, num(t?.cacheReadInputTokens) ?? 0);
       return { total, cached };
     },
-    async usageLimits(hostId) {
+    async usageLimits(hostId, providerId) {
       // Without a host: the account the server's own machine is signed in to; with one, that machine's.
-      const all = (await bb.sdk.system.usageLimits(hostId ? { hostId } : undefined)) as Record<string, unknown>;
+      const args = { ...(hostId ? { hostId } : {}), ...(providerId ? { providerId } : {}) };
+      const all = (await bb.sdk.system.usageLimits(Object.keys(args).length ? args : undefined)) as Record<string, unknown>;
       return Object.fromEntries(Object.entries(all ?? {}).map(([id, entry]) => [id, readingFromUsageLimits(entry)]));
     },
     async providers() {
       const r = (await bb.sdk.system.providerStates()) as { providers?: { providerId: string; status: string }[] };
       return (r.providers ?? []).filter((p) => p.status === 'ready').map((p) => p.providerId);
     },
-    async updateThread(threadId, providerId, model) {
-      await bb.sdk.threads.update({ threadId, providerId, ...(model ? { model } : {}), idleSessionOnly: true } as Parameters<typeof bb.sdk.threads.update>[0]);
+    async allProviders() {
+      const r = (await bb.sdk.system.providerStates()) as { providers?: { providerId: string; status: string }[] };
+      return (r.providers ?? []).map((p) => p.providerId);
+    },
+    async updateThread(threadId, providerId, model, effort) {
+      // An idle-session pick must name the harness and the model together, and must not resend.
+      if (!model) throw new Error(`no model to pick on ${providerId}`);
+      await bb.sdk.threads.update({ threadId, providerId, model, ...(effort ? { reasoningLevel: effort } : {}), idleSessionOnly: true, resend: false } as Parameters<typeof bb.sdk.threads.update>[0]);
+    },
+    async models(providerId) {
+      const r = (await bb.sdk.providers.models({ providerId })) as {
+        models?: { model: string; displayName?: string; isDefault?: boolean; modelInfo?: { vision?: boolean; contextWindow?: number }; localOnly?: boolean; supportedReasoningEfforts?: { reasoningEffort: string }[] }[];
+      };
+      return (r.models ?? []).map(
+        (m): CatalogModel => ({
+          model: m.model,
+          displayName: m.displayName ?? null,
+          isDefault: m.isDefault ?? null,
+          vision: m.modelInfo?.vision ?? null,
+          contextWindow: m.modelInfo?.contextWindow ?? null,
+          localOnly: m.localOnly ?? null,
+          efforts: (m.supportedReasoningEfforts ?? []).map((e) => e.reasoningEffort),
+        }),
+      );
     },
     async recheck() {
       await bb.experimental_hooks.recheck('message.dispatch');
@@ -335,6 +426,56 @@ export function toDispatchInput(ctx: MessageDispatchHookContext, metadata: Recor
 export interface PluginOptions {
   clock?: Clock;
   port?: (bb: RoomPluginApi) => CloudroomPort;
+  /** The model call Ask uses (tests pass a fake). Default: Cloudroom's completion service, when the host has it. */
+  complete?: Complete | null;
+}
+
+/** Cloudroom's one-shot JSON completion, when this host offers it. */
+function hostComplete(bb: RoomPluginApi): Complete | null {
+  const ai = (bb as { experimental_aiServices?: { complete?: unknown } }).experimental_aiServices;
+  if (!ai || typeof ai.complete !== 'function') return null;
+  return (args) => (ai.complete as Complete)(args);
+}
+
+/**
+ * What another installed plugin may not do through Optimus's rpc: change settings, policies,
+ * presets, threads or tags, apply or undo changes, or use Ask. Those answer Optimus's own pages,
+ * and Cloudroom's CLI and agents through the CLI. The host names a plugin caller with a per-load
+ * token only it knows. Reads stay open.
+ */
+export const WRITE_RPCS: Record<string, string> = {
+  'policies.upsert': 'Changing a lane',
+  'policies.delete': 'Deleting a lane',
+  'settings.update': 'Changing settings',
+  'threads.setPriority': "Changing a thread's priority",
+  'threads.setPreset': "Changing a thread's preset",
+  'models.tag': 'Tagging a model',
+  'presets.upsert': 'Changing a preset',
+  'presets.delete': 'Deleting a preset',
+  'changes.apply': 'A change',
+  'changes.discard': 'Discarding a change',
+  'changes.undo': 'Undoing a change',
+  ask: 'Ask',
+};
+
+export function refusePluginCaller(ctx: { readonly experimental_caller?: { readonly kind: string } } | undefined, what: string): void {
+  if (ctx?.experimental_caller?.kind === 'plugin') throw new Error(`${what} is only for Optimus's own pages and Cloudroom, not for other plugins`);
+}
+
+type AnyHandler = (input: unknown, ctx?: { readonly experimental_caller?: { readonly kind: string } }) => unknown;
+
+function guardWrites<H extends object>(handlers: H): H {
+  const all = handlers as unknown as Record<string, AnyHandler>;
+  const out: Record<string, AnyHandler> = { ...all };
+  for (const [name, what] of Object.entries(WRITE_RPCS)) {
+    const h = all[name];
+    if (!h) continue;
+    out[name] = (input, ctx) => {
+      refusePluginCaller(ctx, what);
+      return h(input, ctx);
+    };
+  }
+  return out as H;
 }
 
 export function createPlugin(options: PluginOptions = {}) {
@@ -350,6 +491,33 @@ export function createPlugin(options: PluginOptions = {}) {
         bb.realtime.publish(CHANGED_CHANNEL, null);
       } catch {
         // no clients connected
+      }
+    };
+    core.onEvent = (e) => {
+      try {
+        bb.realtime.publish(EVENT_CHANNEL, { id: e.id, kind: e.kind });
+      } catch {
+        // no clients connected
+      }
+    };
+    const complete = options.complete !== undefined ? options.complete : hostComplete(bb);
+    /** Apply a change from the page now, and record it so History can undo it. */
+    const fromPage = async (title: string, ops: ChangeOp[]) => {
+      const c = await applyNew(core, { title, ops, who: 'you', source: 'page' });
+      await core.recheck();
+      changed();
+      return c;
+    };
+    const threadTitle = (id: string) => (db.prepare(`SELECT title FROM thread_class WHERE thread_id = ?`).get(id) as { title: string | null } | undefined)?.title ?? 'A thread';
+    const changeResult = async <T>(f: () => Promise<T> | T) => {
+      try {
+        const change = await f();
+        await core.recheck();
+        changed();
+        return { ok: true, error: null, change };
+      } catch (err) {
+        if (err instanceof ChangeError) return { ok: false, error: err.message, change: null };
+        throw err;
       }
     };
 
@@ -430,61 +598,148 @@ export function createPlugin(options: PluginOptions = {}) {
       },
     });
 
-    bb.rpc.register(rpcContract, {
+    const handlers: ExperimentalPluginRpcHandlersWithContext<typeof rpcContract> = {
       status: async () => snapshot(core, { hostProviders: await hostProviders() }),
       'policies.list': () => ({ policies: listPolicies(db) }),
       'policies.upsert': async (input) => {
         try {
-          const policy = upsertPolicy(db, input, clock.now());
+          const existed = !!getPolicy(db, input.id);
+          await fromPage(`${existed ? 'Changed' : 'Added'} lane ${input.display_name ?? getPolicy(db, input.id)?.display_name ?? input.id}`, [{ kind: 'policy', input }]);
+          const policy = getPolicy(db, input.id)!;
           core.event('policy_updated', { policy_id: policy.id, detail: JSON.stringify(input).slice(0, 1000) });
-          await core.recheck();
-          changed();
           return { ok: true, error: null, policy };
         } catch (err) {
-          if (err instanceof PolicyError) return { ok: false, error: err.message, policy: null };
+          if (err instanceof PolicyError || err instanceof ChangeError) return { ok: false, error: err.message, policy: null };
           throw err;
         }
       },
-      'policies.delete': ({ id }) => {
+      'policies.delete': async ({ id }) => {
         try {
-          deletePolicy(db, id);
+          if (!getPolicy(db, id)) throw new PolicyError(`no policy named ${id}`);
+          await fromPage(`Deleted lane ${getPolicy(db, id)?.display_name ?? id}`, [{ kind: 'policyDelete', id }]);
           core.event('policy_deleted', { policy_id: id });
-          changed();
           return { ok: true, error: null };
         } catch (err) {
-          if (err instanceof PolicyError) return { ok: false, error: err.message };
+          if (err instanceof PolicyError || err instanceof ChangeError) return { ok: false, error: err.message };
           throw err;
         }
       },
       'settings.get': () => ({ settings: getSettings(db), defaults: DEFAULT_SETTINGS }),
       'settings.update': async (patch) => {
         try {
-          const settings = updateSettings(db, patch);
+          if (!Object.keys(patch).length) return { ok: true, error: null, settings: getSettings(db) };
+          const lines = describe(core, [{ kind: 'settings', patch }]);
+          await fromPage(lines.length === 1 ? `${lines[0]!.label}: ${lines[0]!.after}` : `Changed ${lines.length} settings`, [{ kind: 'settings', patch }]);
           core.event('settings_updated', { detail: JSON.stringify(patch).slice(0, 1000) });
-          await core.recheck();
-          changed();
-          return { ok: true, error: null, settings };
+          return { ok: true, error: null, settings: getSettings(db) };
         } catch (err) {
-          if (err instanceof SettingsError) return { ok: false, error: err.message, settings: getSettings(db) };
+          if (err instanceof SettingsError || err instanceof ChangeError) return { ok: false, error: err.message, settings: getSettings(db) };
           throw err;
         }
       },
-      'threads.setPriority': async ({ threadId, priority, role }) => {
-        core.setThreadPriority(threadId, priority as Priority, role as Role | undefined);
-        await core.recheck();
-        changed();
-        return { ok: true, error: null };
+      'threads.setPriority': async ({ threadId, priority, role, reason }) => {
+        if (role !== undefined || !core.threadLane(threadId)) {
+          // A role, or a thread the governor hasn't seen start: set directly (nothing to undo to).
+          core.setThreadPriority(threadId, priority as Priority, role as Role | undefined, reason ?? null);
+          await core.recheck();
+          changed();
+          return { ok: true, error: null };
+        }
+        const r = await changeResult(() =>
+          fromPage(`${threadTitle(threadId)}: priority ${PRIORITY_NAMES[priority as Priority]}`, [{ kind: 'threadPriority', threadId, priority: priority as Priority, reason: reason ?? null }]),
+        );
+        return { ok: r.ok, error: r.error };
       },
       recheck: async () => {
         await core.recheck();
         return { ok: true, error: null };
       },
       pools: () => ({ pools: pools(core) }),
+      'threads.setPreset': async ({ threadId, preset }) => {
+        if (preset !== null && !getPreset(db, preset)) return { ok: false, error: `no preset named ${preset}` };
+        if (!core.threadLane(threadId) && !db.prepare(`SELECT 1 FROM thread_class WHERE thread_id = ?`).get(threadId)) {
+          core.setThreadPreset(threadId, preset, 'from the page');
+          await core.recheck();
+          changed();
+          return { ok: true, error: null };
+        }
+        const r = await changeResult(() => fromPage(`${threadTitle(threadId)}: preset ${preset ? (getPreset(db, preset)?.name ?? preset) : 'none'}`, [{ kind: 'threadPreset', threadId, preset }]));
+        return { ok: r.ok, error: r.error };
+      },
+      'presets.list': () => ({
+        presets: listPresets(db).map((p) => ({
+          ...p,
+          lanes_detail: core.presetCandidates(p).map((c) => ({ ...c, kind: core.laneKind(c.lane), room: c.usable && core.laneCapacity(c.lane, '', 1).ok })),
+        })),
+      }),
+      'models.list': () => ({
+        models: (
+          db.prepare(`SELECT provider, model, in_catalog, vision, context_window, tags, display_name, is_default FROM model_caps ORDER BY provider, model`).all() as { provider: string; model: string; context_window: number | null }[]
+        ).map((m) => ({ ...m, source: sourceOf(m.provider, m.model), context_window: m.context_window ?? knownContext(m.model) })),
+        ready: [...(core.readyProviderList() ?? [])],
+      }),
+      'sources.list': () => ({
+        sources: listSources(db).map((u) => ({ ...u, label: sourceLabel(u.source.id) })),
+        kinds: SOURCE_KINDS,
+      }),
+      'models.tag': async ({ provider, model, tags }) => {
+        tagModel(db, provider, model, tags);
+        core.event('preset_updated', { detail: `tagged ${provider}:${model} ${tags.join(', ') || 'with no tags'}` });
+        await core.recheck();
+        changed();
+        return { ok: true, error: null };
+      },
+      'presets.upsert': async (input) => {
+        try {
+          const existed = getPreset(db, input.id);
+          await fromPage(`${existed ? 'Changed' : 'Added'} preset ${input.name ?? existed?.name ?? input.id}`, [{ kind: 'preset', input }]);
+          core.event('preset_updated', { detail: JSON.stringify(input).slice(0, 1000) });
+          return { ok: true, error: null, preset: getPreset(db, input.id)! };
+        } catch (err) {
+          if (err instanceof PresetError || err instanceof ChangeError) return { ok: false, error: err.message, preset: null };
+          throw err;
+        }
+      },
+      'presets.delete': async ({ id }) => {
+        try {
+          const p = getPreset(db, id);
+          if (!p) throw new PresetError(`no preset named ${id}`);
+          await fromPage(`Deleted preset ${p.name}`, [{ kind: 'presetDelete', id }]);
+          core.event('preset_updated', { detail: `deleted ${id}` });
+          return { ok: true, error: null };
+        } catch (err) {
+          if (err instanceof PresetError || err instanceof ChangeError) return { ok: false, error: err.message };
+          throw err;
+        }
+      },
       'threads.explain': ({ threadId }) => explain(core, threadId),
+      'changes.list': (q) => listChanges(core, { status: q.status as ChangeStatus[] | undefined, before: q.before, limit: q.limit }),
+      'changes.preview': ({ ops }) => {
+        try {
+          const valid = validateOps(core, ops);
+          return { ok: true, error: null, lines: describe(core, valid), forecast: forecast(core, valid) };
+        } catch (err) {
+          if (err instanceof ChangeError) return { ok: false, error: err.message, lines: [], forecast: null };
+          throw err;
+        }
+      },
+      'changes.apply': (input) =>
+        changeResult(() =>
+          'id' in input ? applyProposed(core, input.id) : applyNew(core, { title: input.title, ops: input.ops as ChangeOp[], note: input.note ?? null, who: 'you', source: 'page' } satisfies NewChange),
+        ),
+      'changes.discard': ({ id }) => changeResult(() => discard(core, id)),
+      'changes.undo': ({ id }) => changeResult(() => undo(core, id)),
+      'logs.query': (q) => ({ ...queryLogs(db, q), groups: Object.entries(LOG_GROUPS).map(([id, g]) => ({ id, name: g.name })) }),
+      ask: async ({ text, history, looking }) => {
+        const answer = await ask(core, complete, text, (history ?? []) as AskTurn[], { by: 'you' }, looking ?? null);
+        if (answer.change) changed();
+        return answer;
+      },
       simulate: (change) => simulate(core, change as Change),
-    });
+    };
+    bb.rpc.register(rpcContract, guardWrites(handlers));
 
-    bb.cli.register(buildCli(bb, core, clock, hostProviders));
+    bb.cli.register(buildCli(bb, core, clock, hostProviders, complete));
   };
 }
 
@@ -531,13 +786,13 @@ function json(v: unknown) {
  */
 function operatorOnly(ctx: { threadId?: string }, what: string): void {
   if (ctx.threadId) {
-    throw new PluginCliError(`${what} is not allowed from inside a thread; ask the user to do it from the Usage governor page or a terminal`, {
+    throw new PluginCliError(`${what} is not allowed from inside a thread; ask the user to do it from the Optimus page or a terminal`, {
       code: 'operator_only',
     });
   }
 }
 
-export function buildCli(bb: RoomPluginApi, core: GovernorCore, clock: Clock, hostProviders: () => Promise<string[]> = async () => []) {
+export function buildCli(bb: RoomPluginApi, core: GovernorCore, clock: Clock, hostProviders: () => Promise<string[]> = async () => [], complete: Complete | null = null) {
   const db = core.db;
   return defineCli({
     name: 'usage-governor',
@@ -688,6 +943,134 @@ export function buildCli(bb: RoomPluginApi, core: GovernorCore, clock: Clock, ho
           return { exitCode: 0, stdout: `${lines.join('\n')}\n` };
         },
       }),
+      logs: cliCommand({
+        summary: "The governor's log, newest first, with filters and paging",
+        options: {
+          group: { type: 'string', description: `Comma-separated groups: ${Object.keys(LOG_GROUPS).join(', ')}` },
+          thread: { type: 'string', description: 'Only this thread ("self" for the calling thread)' },
+          lane: { type: 'string', description: 'Only this lane (policy id)' },
+          find: { type: 'string', description: 'Words to find in the detail or the thread title' },
+          before: { type: 'string', description: 'Only events older than this id (the next page)' },
+          limit: { type: 'string', description: 'Rows per page (default 30, at most 200)' },
+          json: { type: 'boolean', description: 'Print JSON' },
+        },
+        run({ options }, ctx) {
+          const threadId = options.thread === 'self' ? ctx.threadId : options.thread;
+          const page = queryLogs(db, {
+            groups: options.group ? options.group.split(',').map((x) => x.trim()).filter(Boolean) : undefined,
+            threadId: threadId || undefined,
+            policyId: options.lane || undefined,
+            text: options.find || undefined,
+            before: options.before ? Number(options.before) : undefined,
+            limit: options.limit ? Number(options.limit) : 30,
+          });
+          if (options.json) return json(page);
+          const lines = page.events.map((e) => `#${e.id} ${new Date(e.at).toISOString()} ${e.kind}${e.title ? ` "${e.title}"` : e.thread_id ? ` ${e.thread_id}` : ''}${e.detail ? `: ${e.detail}` : ''}`);
+          lines.push(`${page.total} match${page.nextBefore ? `; next page: --before ${page.nextBefore}` : ''}`);
+          return { exitCode: 0, stdout: `${lines.join('\n')}\n` };
+        },
+      }),
+      sources: cliCommand({
+        summary: 'Where harness models are spent: each source (opencode-free, anthropic, custom:qwen4-think…) and the harnesses that use it',
+        options: { json: { type: 'boolean', description: 'Print JSON' } },
+        run({ options }) {
+          const list = listSources(db);
+          if (options.json) return json(list);
+          return {
+            exitCode: 0,
+            stdout: `${list.map((u) => `${u.source.id} · ${sourceLabel(u.source.id)} · ${u.source.kind}${u.source.quota_provider ? ` (${u.source.quota_provider})` : ''} · via ${u.routes.map((r) => `${r.provider} (${r.models})`).join(', ') || 'nothing yet'}`).join('\n') || 'no sources seen yet'}\n`,
+          };
+        },
+      }),
+      'source set': cliCommand({
+        summary: 'Say where a source is spent: account (with --account claude-code|codex), local, free, api or unknown',
+        positionals: [
+          { name: 'id', description: 'The source id from `sources`', required: true },
+          { name: 'kind', description: 'account, local, free, api or unknown', required: true },
+        ] as const,
+        options: { account: { type: 'string', description: 'For kind account: the provider whose usage is read' } },
+        async run({ positionals, options }, ctx) {
+          operatorOnly(ctx, 'Setting a source');
+          try {
+            const c = await applyNew(core, { title: `${sourceLabel(positionals.id)}: ${positionals.kind}`, ops: [{ kind: 'source', id: positionals.id, sourceKind: positionals.kind as never, quota_provider: options.account ?? null }], who: 'you', source: 'the CLI' });
+            await core.recheck();
+            bb.realtime.publish(CHANGED_CHANNEL, null);
+            return { exitCode: 0, stdout: `${c.lines.map((l) => `${l.label}: ${l.before} → ${l.after}`).join('\n')}\n` };
+          } catch (err) {
+            if (err instanceof ChangeError) throw new PluginCliError(err.message, { code: 'invalid_change' });
+            throw err;
+          }
+        },
+      }),
+      changes: cliCommand({
+        summary: 'Changes to the governor: proposed, applied, undone',
+        options: {
+          status: { type: 'string', description: 'Comma-separated: proposed, applied, undone, discarded' },
+          json: { type: 'boolean', description: 'Print JSON' },
+        },
+        run({ options }) {
+          const r = listChanges(core, { status: options.status ? (options.status.split(',').map((x) => x.trim()) as ChangeStatus[]) : undefined, limit: 30 });
+          if (options.json) return json(r);
+          const lines = r.changes.map((c) => `#${c.id} ${c.status} ${new Date(c.at).toISOString()} ${c.title} (${c.who}, ${c.source})${c.lines.map((l) => `\n    ${l.label}: ${l.before} → ${l.after}`).join('')}`);
+          return { exitCode: 0, stdout: `${lines.join('\n') || 'no changes yet'}\n` };
+        },
+      }),
+      propose: cliCommand({
+        summary: 'Propose a change; it waits on the Optimus page until someone applies it',
+        options: {
+          title: { type: 'string', description: 'The change in a few plain words', required: true },
+          ops: { type: 'string', description: 'JSON array of operations, e.g. [{"kind":"threadPriority","threadId":"...","priority":2,"reason":"..."}]', required: true },
+          why: { type: 'string', description: 'One sentence: why, and what it costs' },
+          json: { type: 'boolean', description: 'Print JSON' },
+        },
+        run({ options }, ctx) {
+          let ops: unknown;
+          try {
+            ops = JSON.parse(options.ops);
+          } catch {
+            throw new PluginCliError('--ops must be a JSON array', { code: 'invalid_change' });
+          }
+          try {
+            const c = propose(core, { title: options.title, ops: ops as ChangeOp[], who: ctx.threadId ? 'agent' : 'you', source: ctx.threadId ? 'an agent' : 'the CLI', threadId: ctx.threadId ?? null, note: options.why ?? null });
+            bb.realtime.publish(CHANGED_CHANNEL, null);
+            if (options.json) return json(c);
+            return { exitCode: 0, stdout: `Proposed #${c.id}: ${c.title}. It waits on the Optimus page for someone to apply it.\n${c.lines.map((l) => `  ${l.label}: ${l.before} → ${l.after}`).join('\n')}\n` };
+          } catch (err) {
+            if (err instanceof ChangeError) throw new PluginCliError(err.message, { code: 'invalid_change' });
+            throw err;
+          }
+        },
+      }),
+      undo: cliCommand({
+        summary: 'Undo an applied change by its number',
+        positionals: [{ name: 'id', description: 'The change number from `changes`', required: true }] as const,
+        async run({ positionals }, ctx) {
+          operatorOnly(ctx, 'Undoing a change');
+          try {
+            const c = await undo(core, Number(positionals.id));
+            await core.recheck();
+            bb.realtime.publish(CHANGED_CHANNEL, null);
+            return { exitCode: 0, stdout: `Undid #${c.id}: ${c.title}\n` };
+          } catch (err) {
+            if (err instanceof ChangeError) throw new PluginCliError(err.message, { code: 'invalid_change' });
+            throw err;
+          }
+        },
+      }),
+      ask: cliCommand({
+        summary: 'Ask Optimus a question, or describe a change in your own words (a change waits on the page)',
+        positionals: [{ name: 'text', description: 'Your question or change, in quotes', required: true }] as const,
+        options: { json: { type: 'boolean', description: 'Print JSON' } },
+        async run({ positionals, options }, ctx) {
+          const a = await ask(core, complete, positionals.text, [], { by: ctx.threadId ? 'agent' : 'you', threadId: ctx.threadId ?? null });
+          if (a.change) bb.realtime.publish(CHANGED_CHANNEL, null);
+          if (options.json) return json(a);
+          const lines = [a.reply];
+          if (a.change) lines.push(`Proposed #${a.change.id}: ${a.change.title}. It waits on the Optimus page.`, ...a.change.lines.map((l) => `  ${l.label}: ${l.before} → ${l.after}`));
+          if (a.fallback) lines.push(`(${a.fallback})`);
+          return { exitCode: 0, stdout: `${lines.join('\n')}\n` };
+        },
+      }),
       explain: cliCommand({
         summary: 'Why a thread is running, waiting or idle, and where it could run instead',
         positionals: [{ name: 'thread', description: 'Thread id, or "self" for the calling thread', required: true }] as const,
@@ -728,13 +1111,157 @@ export function buildCli(bb: RoomPluginApi, core: GovernorCore, clock: Clock, ho
           return { exitCode: 0, stdout: `${lines.join('\n')}\n` };
         },
       }),
+      'preset list': cliCommand({
+        summary: 'Presets: the models each allows, best first, and which can be used now',
+        options: { json: { type: 'boolean', description: 'Print JSON' } },
+        run({ options }) {
+          const ps = listPresets(db);
+          if (options.json) return json(ps.map((p) => ({ ...p, lanes_detail: core.presetCandidates(p) })));
+          const lines: string[] = [];
+          for (const p of ps) {
+            lines.push(`${p.id} · ${p.name}${p.effort ? ` · effort ${p.effort}` : ''}${p.needs ? ` · needs ${p.needs}` : ''}${p.step_down ? ` · may step down to ${p.step_down}` : ''}`);
+            for (const c of core.presetCandidates(p)) {
+              const name = c.lane.model ? `${c.lane.provider}:${c.lane.model}` : c.lane.provider;
+              lines.push(`  ${c.usable ? 'ok ' : 'no '} ${c.stepDown ? `(${c.preset}) ` : ''}${name}${c.why ? `: ${c.why}` : ''}`);
+            }
+          }
+          return { exitCode: 0, stdout: `${lines.join('\n')}\n` };
+        },
+      }),
+      'preset set': cliCommand({
+        summary: 'Create or change a preset',
+        positionals: [{ name: 'id', description: 'Preset id, e.g. smart', required: true }] as const,
+        options: {
+          name: { type: 'string', description: 'Display name' },
+          description: { type: 'string', description: 'What it is for' },
+          lanes: { type: 'string', description: 'Models best first: provider or provider:model, comma separated' },
+          effort: { type: 'string', description: `Reasoning effort when moving a thread onto it (${EFFORTS.join(', ')}), or empty` },
+          needs: { type: 'string', description: 'What each model must have: vision, long_context or your tags, comma separated' },
+          'step-down': { type: 'string', description: 'Preset it may step down to when none of its models has room, or empty' },
+        },
+        run({ positionals, options }, ctx) {
+          operatorOnly(ctx, 'Changing a preset');
+          try {
+            const p = upsertPreset(
+              db,
+              {
+                id: positionals.id,
+                name: options.name,
+                description: options.description,
+                lanes: options.lanes,
+                effort: options.effort === undefined ? undefined : ((options.effort || null) as never),
+                needs: options.needs,
+                step_down: options['step-down'] === undefined ? undefined : options['step-down'] || null,
+              },
+              clock.now(),
+            );
+            core.event('preset_updated', { detail: `${p.id}: ${p.lanes}` });
+            return json(p);
+          } catch (err) {
+            if (err instanceof PresetError) throw new PluginCliError(err.message, { code: 'invalid_preset' });
+            throw err;
+          }
+        },
+      }),
+      'preset delete': cliCommand({
+        summary: 'Delete a preset (refused while threads use it)',
+        positionals: [{ name: 'id', description: 'Preset id', required: true }] as const,
+        run({ positionals }, ctx) {
+          operatorOnly(ctx, 'Deleting a preset');
+          try {
+            deletePreset(db, positionals.id);
+          } catch (err) {
+            if (err instanceof PresetError) throw new PluginCliError(err.message, { code: 'preset_busy' });
+            throw err;
+          }
+          return { exitCode: 0, stdout: `deleted ${positionals.id}\n` };
+        },
+      }),
+      'thread-preset': cliCommand({
+        summary: "Set a thread's preset (or none); the governor then picks its model from it on its next start",
+        positionals: [
+          { name: 'thread', description: 'Thread id, or "self" for the calling thread', required: true },
+          { name: 'preset', description: 'Preset id, or none', required: true },
+        ] as const,
+        async run({ positionals }, ctx) {
+          const threadId = positionals.thread === 'self' ? ctx.threadId : positionals.thread;
+          if (!threadId) throw new PluginCliError('"self" only works from inside a thread', { code: 'no_thread' });
+          const target = positionals.preset === 'none' ? null : positionals.preset;
+          const next = target ? getPreset(db, target) : null;
+          if (target && !next) throw new PluginCliError(`no preset named ${target}`, { code: 'invalid_preset' });
+          if (ctx.threadId) {
+            // From inside a thread: only the thread itself, and only to a preset no more capable than its own.
+            if (threadId !== ctx.threadId) operatorOnly(ctx, "Changing another thread's preset");
+            const cur = core.threadPreset(threadId);
+            const curP = cur ? getPreset(db, cur) : undefined;
+            if (!next || !curP || next.position < curP.position) operatorOnly(ctx, 'Moving a thread to a more capable preset (or off its preset)');
+          }
+          core.setThreadPreset(threadId, target, ctx.threadId ? 'by the thread' : 'by hand');
+          await core.recheck();
+          return { exitCode: 0, stdout: `${threadId}: preset ${target ?? 'none'}\n` };
+        },
+      }),
+      models: cliCommand({
+        summary: "What each provider's catalog says of its models, and your tags",
+        options: { provider: { type: 'string', description: 'Only this provider' }, json: { type: 'boolean', description: 'Print JSON' } },
+        run({ options }) {
+          const rows = (options.provider
+            ? db.prepare(`SELECT * FROM model_caps WHERE provider = ? ORDER BY provider, model`).all(options.provider)
+            : db.prepare(`SELECT * FROM model_caps ORDER BY provider, model`).all()) as { provider: string; model: string; in_catalog: number; vision: number | null; context_window: number | null; tags: string }[];
+          if (options.json) return json(rows);
+          return {
+            exitCode: 0,
+            stdout: `${rows.map((r) => `${r.provider}:${r.model}${r.in_catalog ? '' : ' (not listed now)'}${r.vision ? ' · vision' : ''}${r.context_window ? ` · ${Math.round(r.context_window / 1000)}k context` : ''}${r.tags ? ` · tags ${r.tags}` : ''}`).join('\n') || 'no models read yet'}\n`,
+          };
+        },
+      }),
+      'model tag': cliCommand({
+        summary: 'Set your tags on a model (vision, long_context, or any word a preset needs)',
+        positionals: [
+          { name: 'lane', description: 'provider:model', required: true },
+          { name: 'tags', description: 'Comma separated; empty to clear', required: true },
+        ] as const,
+        run({ positionals }, ctx) {
+          operatorOnly(ctx, "Tagging a model");
+          const i = positionals.lane.indexOf(':');
+          if (i < 1) throw new PluginCliError('lane must be provider:model', { code: 'invalid_lane' });
+          tagModel(db, positionals.lane.slice(0, i), positionals.lane.slice(i + 1), positionals.tags.split(','));
+          return { exitCode: 0, stdout: `${positionals.lane}: ${positionals.tags || 'no tags'}\n` };
+        },
+      }),
+      reserve: cliCommand({
+        summary: 'Reserve account budget for work that runs outside a thread (a Hermes child call); release it when done',
+        options: {
+          pool: { type: 'string', description: 'Account, as `pools` lists it (e.g. claude-code)', required: true },
+          minutes: { type: 'integer', min: 1, max: 600, description: 'Expected length; it lapses after twice this', required: true },
+          holder: { type: 'string', description: 'Who holds it, e.g. hermes:coder', required: true },
+          priority: { type: 'integer', min: 0, max: 3, description: 'Tier (default 2)' },
+        },
+        async run({ options }, ctx) {
+          if (options.priority === 0) operatorOnly(ctx, 'A P0 reservation');
+          const r = await core.reserve({ pool: options.pool, minutes: options.minutes, holder: options.holder, priority: (options.priority ?? 2) as Priority });
+          if (!r.ok) return { exitCode: 75, stdout: `${JSON.stringify(r)}\n` };
+          return json(r);
+        },
+      }),
+      release: cliCommand({
+        summary: 'Release a reservation made with reserve',
+        positionals: [{ name: 'id', description: 'The id reserve printed', required: true }] as const,
+        run({ positionals }) {
+          const had = core.releaseReservation(positionals.id);
+          return { exitCode: 0, stdout: had ? `released ${positionals.id}\n` : `${positionals.id} was not held (released or lapsed)\n` };
+        },
+      }),
       priority: cliCommand({
         summary: "Set a thread's tier (0-3); applies from its next start",
         positionals: [
           { name: 'thread', description: 'Thread id, or "self" for the calling thread', required: true },
           { name: 'priority', description: '0 director/emergency, 1 interactive, 2 subagent, 3 loop', required: true },
         ] as const,
-        options: { role: { type: 'enum', values: ROLES, description: 'Role to record (director or emergency for P0)' } },
+        options: {
+          role: { type: 'enum', values: ROLES, description: 'Role to record (director or emergency for P0)' },
+          reason: { type: 'string', description: 'Why, shown with the thread' },
+        },
         async run({ positionals, options }, ctx) {
           const threadId = positionals.thread === 'self' ? ctx.threadId : positionals.thread;
           if (!threadId) throw new PluginCliError('"self" only works from inside a thread', { code: 'no_thread' });
@@ -746,7 +1273,7 @@ export function buildCli(bb: RoomPluginApi, core: GovernorCore, clock: Clock, ho
             const current = core.threadPriority(threadId);
             if (p === 0 || (current !== null && p < current)) operatorOnly(ctx, `Raising a thread to P${p}`);
           }
-          core.setThreadPriority(threadId, p as Priority, options.role as Role | undefined);
+          core.setThreadPriority(threadId, p as Priority, options.role as Role | undefined, options.reason ?? null);
           await core.recheck();
           return { exitCode: 0, stdout: `${threadId} is now ${PRIORITY_LABELS[p as Priority]}\n` };
         },
@@ -763,6 +1290,7 @@ export function buildCli(bb: RoomPluginApi, core: GovernorCore, clock: Clock, ho
           prompt: { type: 'string', description: 'The task', required: true },
           'parent-self': { type: 'boolean', description: 'Make the calling thread its parent' },
           tag: { type: 'string', description: 'Label to find the thread later (cleanup --tag)' },
+          preset: { type: 'string', description: 'Preset: the governor picks the model from it (leave out --model to let it)' },
           hidden: { type: 'boolean', description: 'Start as a hidden background thread' },
           json: { type: 'boolean', description: 'Print JSON' },
         },
@@ -773,6 +1301,10 @@ export function buildCli(bb: RoomPluginApi, core: GovernorCore, clock: Clock, ho
           const metadata: Record<string, string | number> = { priority: options.priority };
           if (options.role) metadata.role = options.role;
           if (options.tag) metadata.tag = options.tag;
+          if (options.preset) {
+            if (!getPreset(db, options.preset)) throw new PluginCliError(`no preset named ${options.preset}`, { code: 'invalid_preset' });
+            metadata.preset = options.preset;
+          }
           const thread = await bb.sdk.threads.spawn({
             projectId,
             environment: { type: 'project-default' },

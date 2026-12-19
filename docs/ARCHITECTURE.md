@@ -29,7 +29,7 @@
        - at a policy's hard stop, stops its running P2/P3 threads (they resume later)
        - drops held entries Cloudroom stopped asking about; rechecks while anything waits
 
-     Pages (app.tsx): navPanel "governor" (Dashboard | Settings) + a settings section
+     Pages (app.tsx): navPanel "governor" (Overview | Threads | Presets | Settings | History | Logs, with the Ask panel beside every page) + a settings section
        └── useRpc → rpc contract in server.ts → snapshot / policies / settings / setPriority
        └── useRealtime("changed") → refresh
 ```
@@ -45,12 +45,21 @@
 | `src/core/classify.ts` | Picks a thread's tier. |
 | `src/core/governor.ts` | `GovernorCore`: decide, preempt, release, resume, rate-limit holds, tick, pools and reservations. Talks to Cloudroom only through `CloudroomPort`. |
 | `src/core/insight.ts` | Read-only views: the pool registry, `explain` and `simulate`. |
+| `src/core/presets.ts` | Presets, model catalogs and tags, and whether a lane fits a preset's needs. |
 | `src/core/policies.ts`, `settings.ts` | Validation and storage. |
 | `src/core/recovery.ts` | Failed turns: what kind of failure, whether to retry, and the backoff (pure). |
 | `src/core/quota.ts` | Account usage windows: reading checks, storage, staleness, projection, pace line per window, daily burn. |
-| `src/core/stats.ts` | The dashboard snapshot, including providers no policy covers. |
+| `src/core/stats.ts` | The status snapshot the pages read, including providers no policy covers. |
+| `src/core/changes.ts` | The change log: operations (settings, lanes, presets, a thread's priority, preset or model), applied in one transaction with their inverse recorded for Undo; proposals with a forecast that waits for Apply. Every change from the page goes through it. |
+| `src/core/ask.ts` | Ask: the governor's state as text, one JSON completion from Cloudroom (`experimental_aiServices.complete`, model `ask_model`), and a requested change saved as a proposal. Without a model it answers from the state alone. |
+| `src/core/logs.ts` | The log query: filters by group, thread, lane, time and words; pages back by id; `after` for the live view. Each new event is published on the `event` realtime channel. |
+| `src/core/labels.ts` | Plain names for settings, lane fields, priorities, providers and models. |
+| `src/core/upstreams.ts` | Model sources. A harness (ACP provider) is a route; each model it runs is spent from a source read from the model id (`opencode/x-free` → `opencode-free`, `anthropic/…` → `anthropic`, `custom:qwen4-think:…` → `custom:qwen4-think`, no prefix → the harness's own provider). Each source is an account (with the provider whose usage is read), local, free, api or unknown. `GovernorCore.policiesFor` adds an account source's own policy to a harness lane's policies, so the account's budget and pace cover it; `laneKind` takes the source's kind. A harness's catch-all lane is a route, not a pool. |
 | `src/core/schema.ts` | Append-only migrations and seed policies. |
-| `src/ui/*` | Dashboard and settings pages. |
+| `src/ui/*`, `app.css` | The Optimus pages. Styles are scoped under `.op` and follow the host's light or dark background. |
+| `src/ui/ask/` | The reusable Ask panel (AskDock, AskLauncher) and its styles. `src/ui/OptimusAsk.tsx` wires it to Optimus. |
+| `src/ui/brand/`, `src/ui/product.tsx`, `src/version.ts` | Reusable QwickApps brand pieces (mark, product header, footer) and Optimus's product info. |
+| `assets/`, `scripts/make-banner.py` | Icon, store tiles and banner. See docs/MARKETPLACE.md. |
 
 ## Decisions in `decide`
 
@@ -126,6 +135,37 @@ reservation on the pool still holds + one turn for the start being decided), so 
 any lane sees the others. Starts since the last reading also add `inflight_reserve` each to the
 utilization, pool-wide. Reservations are released with the lease, stored in SQLite (a restart
 keeps them), and any left without a lease are cleared on the next tick.
+
+## Presets and the resolver
+
+A preset (`presets` table) is an ordered list of lanes, an optional reasoning effort, needs, and
+an optional preset it may step down to. A thread gets one from its metadata (`preset`), from
+`default_preset`, or with `thread-preset`; giving one clears an earlier pin, because it hands the
+choice of model to the governor. Priority is untouched by any of this.
+
+Each lane of a preset is usable when its provider is ready, its account is known (not an
+unverified ACP lane), it is in its provider's catalog when that has been read, and the catalog
+or your tags show every need (`vision`; `long_context` is a context window of 200k or more; any
+other need must be a tag). Catalogs come from `bb.sdk.providers.models` on every provider sync
+(`model_caps`).
+
+On a start, when the thread is not pinned, the resolver (`routePreset`) runs before admission:
+
+1. On a lane the preset doesn't list: move to its first usable lane with room (else its first usable lane, to wait there).
+2. Held for budget (pace line, used-up window, day cap): move to the next usable lane of the same preset with room, in order; then to the step-down preset's lanes only if the preset names one. Otherwise it waits with the reason.
+3. On a later lane it was moved to: back to the first once that has had room for `return_ticks` checks and `min_dwell_ms`. On a later lane it was not moved to (a new thread): to the earliest lane with room.
+
+A move is `threads.update` at a turn boundary with the preset's `reasoningLevel`; the message is
+held a second and starts on the new lane. With no usable lane in the preset, nothing is moved.
+Threads without a preset keep the 0.3 behaviour (agent work moves to its policy's fallbacks).
+
+## Reservations outside threads
+
+`reserve` judges a request like a start at its tier on every enabled policy that reads the
+account (budget, pace line, day cap; slots aside), in the same serialized queue as thread starts,
+and writes a reservation with a holder and an expiry (twice its length). `release` deletes it;
+the tick drops expired ones. Hermes uses this for child calls, which never pass Cloudroom's
+checkpoint.
 
 ## Explain and simulate
 
@@ -388,7 +428,7 @@ then runs there.
 
 ## Who can change what
 
-Policies, settings, P0 and other threads' tiers can be changed from the Usage governor page, or
+Policies, settings, P0 and other threads' tiers can be changed from the Optimus page, or
 with `room-cli usage-governor` from a terminal. From inside a thread these commands are refused,
 and a thread may only lower its own tier. Cloudroom tells the plugin which thread a command runs
 in; on a single-user install the app, a terminal and an agent share the same sign-in, so an agent
@@ -404,8 +444,10 @@ per thread), `usage_ledger` (token deltas per policy), `quota_samples` and `quot
 usage readings), `quota_window_state` (per window: accepted reading, projection, latches),
 `budget_levels`, `window_rates` (learned use per running thread), `quota_day_burn` and
 `thread_day_burn` (daily caps), `thread_lanes` (threads moved off their home lane),
-`auto_policy_seen`, `recovery_attempts` (each failed or stalled turn and what was done), `provider_health` (failures in a row, pauses and the trial turn per provider), `reservations` (forecast turns per running thread and account pool),
-`host_accounts` (which account each provider is signed in to per machine), `governor_events`,
+`auto_policy_seen`, `recovery_attempts` (each failed or stalled turn and what was done), `provider_health` (failures in a row, pauses and the trial turn per provider), `reservations`
+(forecast turns per running thread and account pool), `host_accounts` (which account each
+provider is signed in to per machine), `presets`, `model_caps` (catalogs and your tags),
+`governor_events`,
 `governor_settings`. Events and the ledger are pruned after
 `retention_days`.
 

@@ -1,0 +1,15 @@
+# Left out of the published plugin package (room-cli plugin publish). The plugin ships under a
+# private licence; tests, docs, build scripts and CI stay in this private repository.
+node_modules/
+coverage/
+.state/
+*.db
+*.db-wal
+*.db-shm
+.e2e-tmp/
+.github/
+test/
+docs/
+scripts/
+eslint.config.js
+vitest.config.ts

@@ -1,5 +1,6 @@
 import Database from 'better-sqlite3';
 import { GovernorCore, type CloudroomPort, type DispatchInput, type TokenCounters } from '../src/core/governor.js';
+import type { CatalogModel } from '../src/core/presets.js';
 import type { QuotaReading } from '../src/core/quota.js';
 import { runMigrations, seedPolicies, type DB } from '../src/core/schema.js';
 import type { TurnActivity } from '../src/core/stall.js';
@@ -49,19 +50,35 @@ export class FakeCloudroom implements CloudroomPort {
   }
   /** Readings per machine (host id); a machine not listed reads like the server's own. */
   hostQuota = new Map<string, Map<string, QuotaReading>>();
-  async usageLimits(hostId?: string | null): Promise<Record<string, QuotaReading>> {
-    this.quotaReads.push(hostId ?? '*');
-    return Object.fromEntries(hostId ? (this.hostQuota.get(hostId) ?? this.quota) : this.quota);
+  async usageLimits(hostId?: string | null, providerId?: string): Promise<Record<string, QuotaReading>> {
+    this.quotaReads.push(providerId ? `${hostId ?? '*'}:${providerId}` : (hostId ?? '*'));
+    const all = Object.fromEntries(hostId ? (this.hostQuota.get(hostId) ?? this.quota) : this.quota);
+    return providerId ? (all[providerId] ? { [providerId]: all[providerId] } : {}) : all;
   }
   ready: string[] = ['claude-code', 'codex', 'opencode', 'acp-hermes-agent'];
+  /** Set to list every provider the host knows (ready or not); unset, removed harnesses aren't detected. */
+  allProviders?: () => Promise<string[]>;
   async providers(): Promise<string[]> {
     return this.ready;
   }
   moved: { threadId: string; providerId: string; model: string | null }[] = [];
+  /** Reasoning effort asked for with each move (same order as moved). */
+  efforts: (string | null)[] = [];
   failUpdate = false;
-  async updateThread(threadId: string, providerId: string, model: string | null): Promise<void> {
+  async updateThread(threadId: string, providerId: string, model: string | null, effort?: string | null): Promise<void> {
     if (this.failUpdate) throw new Error('thread is busy');
+    // As Cloudroom does: an idle-session pick needs the harness and the model together.
+    if (!model) throw new Error('HTTP 400: An idle-session model pick needs a harness and model and cannot resend.');
     this.moved.push({ threadId, providerId, model });
+    this.efforts.push(effort ?? null);
+  }
+  /** Model catalogs per provider. */
+  catalog = new Map<string, CatalogModel[]>([
+    ['claude-code', [{ model: 'claude-sonnet-5-5', isDefault: true }]],
+    ['codex', [{ model: 'gpt-6-astra', isDefault: true }]],
+  ]);
+  async models(providerId: string): Promise<CatalogModel[]> {
+    return this.catalog.get(providerId) ?? [];
   }
   async recheck(): Promise<void> {
     this.rechecks++;

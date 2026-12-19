@@ -1,0 +1,89 @@
+// Reusable QwickApps brand pieces for Cloudroom plugins: the product mark, a small product
+// header for settings sections, and the footer with version, copyright and links. Styles are
+// in brand.css, themed by --brand-* variables that fall back to the plugin's own (--op-*), so
+// Wall-E can use them by setting its own variables.
+
+import type { ReactNode } from 'react';
+import { brandLinks, copyright, QWICKAPPS, type LegalDoc, type ProductInfo } from './brand-info.js';
+
+/** The rounded product tile. Pass the glyph (paths on a 24×24 grid, drawn in white). */
+export function ProductMark({ size = 28, children, label }: { size?: number; children: ReactNode; label?: string }) {
+  return (
+    <span
+      className="qa-mark"
+      style={{ width: size, height: size, borderRadius: Math.round(size * 0.24) }}
+      role={label ? 'img' : undefined}
+      aria-label={label}
+      aria-hidden={label ? undefined : true}
+    >
+      <svg
+        width={Math.round(size * 0.7)}
+        height={Math.round(size * 0.7)}
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="#fff"
+        strokeWidth="2.2"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      >
+        {children}
+      </svg>
+    </span>
+  );
+}
+
+/** A short header for a plugin's section in Cloudroom's settings: mark, name, version, tagline. */
+export function ProductHeader({ product, mark, children }: { product: ProductInfo; mark: ReactNode; children?: ReactNode }) {
+  return (
+    <div className="qa-product">
+      {mark}
+      <div className="qa-product-text">
+        <div className="qa-product-name">
+          {product.name}
+          <span className="qa-version" title={`Version ${product.version}`}>
+            v{product.version}
+          </span>
+          <span className="qa-by">by {QWICKAPPS.name}</span>
+        </div>
+        <div className="qa-product-tagline">{product.tagline}</div>
+        {children}
+      </div>
+    </div>
+  );
+}
+
+/**
+ * The footer every QwickApps plugin page ends with. Terms and Privacy open the plugin's own pages
+ * (onLegal); Contact and qwickapps.com open in the browser.
+ */
+export function BrandFooter({ product, compact = false, onLegal }: { product: ProductInfo; compact?: boolean; onLegal: (doc: LegalDoc) => void }) {
+  return (
+    <footer className={`qa-footer${compact ? ' qa-footer-compact' : ''}`} aria-label={`About ${product.name}`}>
+      <div className="qa-footer-row">
+        <span className="qa-footer-product">
+          <strong>{product.name}</strong> <span className="qa-version">v{product.version}</span>
+          {!compact && <span className="qa-footer-tagline"> · {product.tagline}</span>}
+        </span>
+        <nav className="qa-footer-links" aria-label={`${product.name} and QwickApps links`}>
+          <button type="button" className="qa-link-btn" onClick={() => onLegal('terms')}>
+            Terms
+          </button>
+          <button type="button" className="qa-link-btn" onClick={() => onLegal('privacy')}>
+            Privacy
+          </button>
+          {brandLinks().map((l) => (
+            <a key={l.label} href={l.href} target="_blank" rel="noopener noreferrer">
+              {l.label}
+            </a>
+          ))}
+        </nav>
+      </div>
+      <div className="qa-footer-row qa-footer-legal">
+        <span>{copyright()}</span>
+        <a className="qa-footer-made" href={QWICKAPPS.site} target="_blank" rel="noopener noreferrer">
+          Made by {QWICKAPPS.name}, {QWICKAPPS.tagline.charAt(0).toLowerCase() + QWICKAPPS.tagline.slice(1)}
+        </a>
+      </div>
+    </footer>
+  );
+}

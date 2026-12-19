@@ -100,6 +100,10 @@ export interface GovernorSettings {
    * fallback lane can take it.
    */
   p0_stop_pct: number;
+  /** Preset for a thread the governor sees for the first time (empty: none, models stay as picked). */
+  default_preset: string;
+  /** The model Ask uses, as `<provider>/<model>` (e.g. claude-code/claude-haiku-5-5); empty: Cloudroom's inference model. */
+  ask_model: string;
   /** Try failed turns again by themselves (network, provider and restart failures). */
   recovery_enabled: boolean;
   /** Most retries of one turn; some failure kinds allow fewer (context full, unknown: 1). */
@@ -148,7 +152,8 @@ export const DEFAULT_SETTINGS: GovernorSettings = {
   rate_limit_hold_ms: 1_800_000,
   waiter_stale_ms: 10 * 60_000,
   retention_days: 14,
-  quota_poll_ms: 60_000,
+  // Anthropic pauses its usage check when it is asked often; 5 minutes is plenty for 5-hour and weekly windows.
+  quota_poll_ms: 300_000,
   quota_stale_ms: 15 * 60_000,
   pace_lookback_ms: 30 * 60_000,
   cache_read_weight: 0.1,
@@ -176,6 +181,8 @@ export const DEFAULT_SETTINGS: GovernorSettings = {
   auto_policies: true,
   auto_max_concurrent: 4,
   p0_stop_pct: 0.99,
+  default_preset: '',
+  ask_model: '',
   recovery_enabled: true,
   recovery_max_attempts: 3,
   recovery_backoff_ms: 30_000,
@@ -247,6 +254,8 @@ const VALIDATORS: Record<keyof GovernorSettings, Validator> = {
   auto_policies: isBool,
   auto_max_concurrent: isInt(1, 100),
   p0_stop_pct: isFrac,
+  ask_model: (v) => (typeof v === 'string' && (v === '' || /^[a-z0-9][a-z0-9._-]*\/\S+$/i.test(v)) ? null : 'must be provider/model, or empty for the default'),
+  default_preset: (v) => (typeof v === 'string' && (v === '' || /^[a-z0-9][a-z0-9._-]*$/.test(v)) ? null : 'must be a preset id, or empty for none'),
   recovery_enabled: isBool,
   recovery_max_attempts: isInt(0, 10),
   recovery_backoff_ms: isInt(1000, 3_600_000),

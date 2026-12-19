@@ -57,6 +57,14 @@ port (`test/helpers.ts`):
   settings and event log as they were; an invalid change is refused; and the upgrade from 0.3
   marks only the seeded local Qwen policy local.
 
+- `presets.test.ts` (0.5.0): seeded presets and validation; catalogs, needs and tags; the
+  resolver moving a thread onto its preset at its effort, onto an earlier model with room, past a
+  model on the same short account in the preset's order, never stepping down unless allowed,
+  keeping a pick, going back to the first model after the return checks, resolving a person's
+  message, running where it is when no preset model can be used, and the default preset;
+  priority and preset changed independently with the reason kept; `explain` listing a preset's
+  models; and reservations from outside a thread (granted, refused with the reason, released,
+  lapsing, and never taking the last room together with a thread start).
 - `stall.test.ts`: stalled turns: no reading before a minute and at most one a minute, the
   stall threshold and `stall_after_ms`, a new progress event or token growth starting the clock
   again (also with an event clock behind ours), Cloudroom's idle watchdog (and one from an
@@ -166,10 +174,14 @@ intended provider and model. This is a fixture: it has not been shown on a live 
 
 ## Pages (`test/app`)
 
-Renders the Usage governor page with the SDK's app harness (jsdom), backed by a real plugin
-backend in the fake host, so the pages and the rpc contract are tested together: slots and the
-P0 reserve, running/held tables, changing a tier, opening a thread, realtime refresh, saving and
-rejecting a policy, adding and deleting one, saving global settings.
+Renders the Optimus page with the SDK's app harness (jsdom), backed by a real plugin
+backend in the fake host, so the pages and the rpc contract are tested together: the overview's
+headline, account windows and local slots, realtime refresh, sending a question to Ask; why a
+thread waits and changing its priority, then undoing it; a proposed change from Ask (with a fake
+model) applied and undone from History, and Ask's answer when the model fails; editing a preset;
+how hard to use each account; logs filtered by kind and new events added live; and the advanced
+lane and settings forms. `test/core/changes.test.ts` covers the change log, undo, proposals,
+forecasts, the log query and Ask without the pages.
 
 ## Spec 7.6 scenario
 
@@ -188,3 +200,13 @@ Runs the same scenario on a real Cloudroom install (see [INSTALL.md](INSTALL.md#
 It uses `room-cli usage-governor spawn --tag` to start tagged threads, polls `status --json`, and
 always runs `cleanup --tag` and restores `trust_metadata_p0` at the end. Exit code 0 means every
 check passed.
+- `repoint.test.ts`: a harness removed from Cloudroom: presets and fallbacks moved to the sibling
+  harness offering the same model, as one undoable change, once; a harness that is only not ready
+  left alone; a removed harness with no replacement named as removed; no move to a non-sibling or
+  between two equal siblings.
+- `migrations.test.ts`: migrations run twice without change, a deleted seed preset isn't
+  re-seeded, and, migrating as Cloudroom does (each statement's hash recorded by index), every
+  installed build in `test/fixtures/shipped-migrations.json` upgrades with its data kept, while an
+  edited shipped statement is refused. Append to that fixture when a build ships; never edit it.
+- `test/plugin/branding.test.tsx`: store listing rules, the private licence and package contents,
+  the footer's links (no source link) and version.

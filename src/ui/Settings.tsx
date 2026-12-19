@@ -3,104 +3,7 @@ import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import type { rpcContract } from '../../server.js';
 import type { GovernorSettings } from '../core/settings.js';
 import type { ModelPolicy } from '../core/types.js';
-
-type FieldType = 'text' | 'opt' | 'int' | 'pct';
-const POLICY_FIELDS: [keyof ModelPolicy, string, FieldType, string?][] = [
-  ['display_name', 'Name', 'text'],
-  ['provider', 'Provider', 'text', 'Provider id (claude-code, codex, opencode, acp-hermes-agent…) or *'],
-  ['model_pattern', 'Model', 'text', 'Model id, a pattern like *qwen*, or * for all'],
-  ['max_concurrent', 'Max running threads', 'int'],
-  ['reserved_slots', 'Slots kept for P0', 'int'],
-  ['min_launch_interval_ms', 'Min time between starts (ms)', 'int', 'P0 skips this'],
-  ['fallbacks', 'Fallback models', 'opt', 'In order: provider or provider:model, comma separated (e.g. codex). Held agent work moves here when it can run now'],
-  ['quota_provider', 'Budget from account usage of', 'opt', 'Provider id (claude-code, codex) whose 5h and weekly usage sets the budget. For an ACP lane, the account it really spends (e.g. claude-code for Hermes on Claude). Empty = token budget'],
-  ['upstream', 'Runs on your own machine', 'opt', "local: a model on a machine of yours, with no account quota. Empty otherwise. An ACP lane with no account and not local is unverified: it runs only when picked and is never a fallback"],
-  ['window_seconds', 'Token budget window (seconds)', 'int', '18000 = 5 h; used when there is no account usage'],
-  ['window_token_budget', 'Token budget per window', 'int', 'cached input counts at the cache weight below'],
-  ['reserved_budget_pct', 'Budget kept for P0', 'pct'],
-  ['p3_pause_pct', 'Hold P3 at', 'pct'],
-  ['p2_pause_pct', 'Hold P2 at', 'pct'],
-  ['hard_stop_pct', 'Hard stop at', 'pct', 'Only P0 starts; running P2/P3 are stopped and resume later'],
-];
-
-const NEW_POLICY: Partial<ModelPolicy> = {
-  provider: '*',
-  model_pattern: '*',
-  max_concurrent: 4,
-  reserved_slots: 1,
-  min_launch_interval_ms: 3000,
-  window_seconds: 18000,
-  window_token_budget: 1_000_000,
-  reserved_budget_pct: 0.2,
-  p3_pause_pct: 0.55,
-  p2_pause_pct: 0.7,
-  hard_stop_pct: 0.98,
-  quota_provider: null,
-  upstream: null,
-  fallbacks: '',
-  enabled: 1,
-};
-
-const SETTING_LABELS: Record<keyof GovernorSettings, [string, string?]> = {
-  tick_interval_ms: ['Check every (ms)', 'How often slots are reconciled and held threads re-asked'],
-  missing_grace_ms: ['Free a vanished thread after (ms)'],
-  preemption_enabled: ['Let P0 stop lower-tier threads on a full model'],
-  preemptible_min_priority: ['Lowest tier P0 may stop', '2 = P2 and P3, 3 = P3 only'],
-  preempt_timeout_ms: ['Ask a stopping thread again after (ms)', 'its slot stays counted until it has stopped'],
-  resume_after_preemption: ['Ask a stopped thread to carry on afterwards'],
-  resume_message: ['Message sent to a stopped thread'],
-  p0_origin_plugins: ['Plugins whose threads are P0', 'comma separated plugin ids'],
-  p3_origin_plugins: ['Plugins whose threads are P3', 'comma separated plugin ids'],
-  subagent_priority: ['Tier for subagents (threads with a parent)'],
-  default_priority: ['Tier for other threads'],
-  composer_priority: ['A message you send from the app is at least tier'],
-  trust_metadata_p0: ['Allow P0 from thread metadata', 'any agent can write metadata'],
-  rate_limit_hold_ms: ['Hold after a rate limit with no reset time (ms)'],
-  waiter_stale_ms: ['Forget a held thread not re-asked for (ms)'],
-  retention_days: ['Keep history for (days)'],
-  quota_poll_ms: ['Read account usage every (ms)'],
-  quota_stale_ms: ['Account usage older than this is not used (ms)', 'the token budget is used instead'],
-  pace_lookback_ms: ['Work out the usage pace over (ms)'],
-  cache_read_weight: ['Weight of cached input in token budgets', '0 = not counted, 1 = counted fully'],
-  stop_at_hard_stop: ['At a hard stop, stop running P2/P3 threads', 'they are asked to carry on later'],
-  pace_alpha: ['Pace smoothing (0 to 1)', 'weight of the newest step in the usage rate'],
-  pace_p3_at_pct: ['Hold P3 when use at reset is projected at (%)'],
-  pace_p2_at_pct: ['Hold P2 too when projected at (%)'],
-  pace_release_reads: ['Lift a pace hold after this many readings under 90% of it'],
-  pace_floor: ['Ignore the pace until the window is this used (0 to 1)'],
-  level_resume_reads: ['Drop a budget level after this many readings below it'],
-  level_resume_gap: ['…and this far below its threshold (0 to 1)'],
-  drop_confirm_points: ['Believe a drop of more than this many points after 3 matching readings'],
-  inflight_reserve: ['Account usage reserved per thread started since the last reading (0 to 1)', '0.02 = 2 points each'],
-  pace_reserve_pct: ['Points of each window kept back from the pace line', 'for P0 and you, until the window ends'],
-  min_slack_pct: ['P2/P3 need this many points of slack below the pace line'],
-  account_day_cap_pct: ['Most P2/P3 work may use of an account per day (points)'],
-  thread_day_cap_pct: ['Most one P2/P3 thread may use of an account per day (points)'],
-  reroute_enabled: ['Move held work to a policy\'s fallback models', 'only messages from agents, never a model you picked'],
-  return_ticks: ['Move back home after this many checks with home eligible'],
-  return_tick_gap_ms: ['…counting at most one check per (ms)'],
-  min_dwell_ms: ['…and not before this long on the fallback (ms)'],
-  hold_new_work: ['Hold all new non-P0 work', 'running turns finish; held work starts when you turn this off'],
-  auto_policies: ['Add a policy by itself for each provider nothing covers'],
-  auto_max_concurrent: ['Slots for an automatically added policy'],
-  turn_estimate_ms: ['Expected length of a turn until some are seen', 'ms; used to forecast what running work will still use'],
-  pace_line_enabled: ['Hold P2/P3 to each window\'s pace line', 'day N of a week allows N/7 of it, less the reserve; starts slow down near the line'],
-  p0_stop_pct: ['Account usage at which even P0 waits', '0 to 1; the provider would refuse it past this'],
-  recovery_enabled: ['Try failed turns again by themselves', 'network, provider and app-restart failures; each retry still waits for budget'],
-  recovery_max_attempts: ['Most retries of one turn'],
-  recovery_backoff_ms: ['Wait before the first retry (ms)', 'doubles for each further retry'],
-  recovery_backoff_max_ms: ['Longest wait between retries (ms)'],
-  recovery_storm_limit: ['Most retries per policy in an hour', 'past this, failures are left for you'],
-  recovery_retry_interactive: ['Also retry your own (P1) threads', 'off: you see the failure and decide'],
-  outage_failures: ['Mark a provider down after this many failures in a row', 'network and provider errors; its agent work moves to fallbacks or waits'],
-  outage_window_ms: ['…all within this long of the first (ms)', 'after a pause, a failure this soon sends it back down'],
-  outage_cooldown_ms: ['Avoid a down provider for (ms)', 'then one turn tries it; doubles each time that try fails'],
-  outage_cooldown_max_ms: ['Longest a provider is avoided in one go (ms)', 'at least the pause above'],
-  stall_enabled: ['Restart turns that stop making progress', 'stopped, then resumed through the same checkpoint; the Director always, your own (P1) threads only if retried above'],
-  stall_after_ms: ['A turn is stalled after this long with no progress (ms)', 'no new items, output or token use; Cloudroom\'s own idle watchdog counts too'],
-  stall_max_restarts: ['Most restarts of one thread in 24 hours', 'past this, the stall is left for you'],
-  stall_open_item_ms: ['While a tool call or command is still running, stalled only after (ms)', 'long builds and test runs are quiet without being stuck'],
-};
+import { laneLabel, NEW_POLICY, POLICY_FIELDS, providerLabel, SETTING_LABELS, type FieldType } from '../core/labels.js';
 
 export function SettingsView() {
   const rpc = useRpc<typeof rpcContract>();
@@ -121,40 +24,55 @@ export function SettingsView() {
   useEffect(() => void load(), [load]);
   useRealtime('changed', () => {
     // Policies only change through this page or the CLI; refetch the list but keep open forms.
-    void rpc.call('policies.list', null).then((p) => setPolicies(p.policies as ModelPolicy[])).catch(() => undefined);
+    void rpc
+      .call('policies.list', null)
+      .then((p) => setPolicies(p.policies as ModelPolicy[]))
+      .catch(() => undefined);
   });
 
-  if (loadError) return <div className="p-5 text-sm text-destructive">Couldn't load settings: {loadError}</div>;
-  if (!policies || !settings) return <div className="p-5 text-sm text-muted-foreground">Loading…</div>;
+  if (loadError) return <div className="op-error">Couldn't load settings: {loadError}</div>;
+  if (!policies || !settings) return <div className="op-muted">Loading…</div>;
   return (
-    <div className="flex flex-col gap-4 p-5" data-testid="governor-settings">
-      <section>
-        <h2 className="text-sm font-semibold text-foreground">Model policies</h2>
-        <p className="mb-3 text-xs text-muted-foreground">
-          Each thread start is matched to the most specific policy by provider and model. Threads no policy matches run without limits. Changes apply to the next
-          start; nothing running is stopped.
-        </p>
-        <div className="flex flex-col gap-2">
+    <div className="op-stack-lg" data-testid="governor-settings">
+      <section className="op-stack">
+        <div className="op-stack" style={{ gap: 4 }}>
+          <h2 className="op-h2">Lanes</h2>
+          <p className="op-small">
+            A lane covers a provider and its models. Each start counts against every lane that covers it. Changes apply from the next start; nothing running is stopped.
+          </p>
+        </div>
+        <div className="op-lane-cards">
           {policies.map((p) => (
-            <details key={p.id} className="rounded-lg border border-border bg-card p-3" data-policy={p.id}>
-              <summary className="cursor-pointer text-sm">
-                <span className="font-semibold text-foreground">{p.display_name}</span>{' '}
-                <span className="text-xs text-muted-foreground">
-                  {p.provider}/{p.model_pattern} · {p.max_concurrent} slots ({p.reserved_slots} for P0) · {p.window_token_budget.toLocaleString()} tokens per{' '}
-                  {Math.round(p.window_seconds / 360) / 10} h{p.enabled ? '' : ' · disabled'}
+            <details key={p.id} className="op-card op-card-tight op-lane-card" data-policy={p.id}>
+              <summary>
+                <span className="op-lane-card-head">
+                  <span className="op-strong">{p.display_name}</span>
+                  {!p.enabled && <span className="op-pill">Off</span>}
+                </span>
+                <span className="op-lane-card-meta">
+                  <span className="op-pill">{laneLabel({ provider: p.provider, model: p.model_pattern === '*' ? null : p.model_pattern })}</span>
+                  <span className="op-muted">
+                    {p.max_concurrent} slots, {p.reserved_slots} kept for urgent ·{' '}
+                    {p.quota_provider ? `${providerLabel(p.quota_provider)} account` : p.upstream === 'local' ? 'your machine' : 'its own token budget'}
+                  </span>
                 </span>
               </summary>
               <PolicyForm policy={p} onSaved={load} />
             </details>
           ))}
-          <details className="rounded-lg border border-dashed border-border p-3" data-policy="new">
-            <summary className="cursor-pointer text-sm font-semibold text-foreground">Add a policy</summary>
+          <details className="op-card op-card-tight op-lane-card op-lane-card-new" data-policy="new">
+            <summary>
+              <span className="op-strong">+ Add a lane</span>
+            </summary>
             <PolicyForm policy={NEW_POLICY} isNew onSaved={load} />
           </details>
         </div>
       </section>
-      <section>
-        <h2 className="text-sm font-semibold text-foreground">Global settings</h2>
+      <section className="op-stack">
+        <div className="op-stack" style={{ gap: 4 }}>
+          <h2 className="op-h2">Everything else</h2>
+          <p className="op-small">Grouped by what it changes. Most people never need these.</p>
+        </div>
         <GlobalForm settings={settings} onSaved={setSettings} />
       </section>
     </div>
@@ -171,7 +89,8 @@ function PolicyForm({ policy, isNew, onSaved }: { policy: Partial<ModelPolicy>; 
     const body: Record<string, string | number> = {};
     for (const [k, , type] of POLICY_FIELDS) {
       const raw = String(form.get(k) ?? '').trim();
-      body[k] = type === 'text' ? raw : type === 'opt' ? (raw === '' ? (k === 'fallbacks' ? '' : (null as unknown as string)) : raw) : type === 'pct' ? Number(raw) / 100 : Number(raw);
+      body[k] =
+        type === 'text' ? raw : type === 'opt' ? (raw === '' ? (k === 'fallbacks' ? '' : (null as unknown as string)) : raw) : type === 'pct' ? Number(raw) / 100 : Number(raw);
     }
     body.enabled = form.get('enabled') ? 1 : 0;
     const id = isNew ? String(form.get('id') ?? '').trim() : policy.id!;
@@ -188,37 +107,108 @@ function PolicyForm({ policy, isNew, onSaved }: { policy: Partial<ModelPolicy>; 
   }
 
   return (
-    <form onSubmit={(e) => void submit(e)} className="mt-3" data-form={isNew ? 'new-policy' : `policy-${policy.id}`}>
-      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-        {isNew && <Field label="Policy id" hint="lowercase, e.g. local-qwen" name="id" defaultValue="" type="text" required />}
-        {POLICY_FIELDS.map(([k, label, type, hint]) => {
-          const v = policy[k];
-          const value = type === 'pct' && typeof v === 'number' ? Math.round(v * 1000) / 10 : v ?? '';
-          return <Field key={k} name={k} label={type === 'pct' ? `${label} (%)` : label} hint={hint} type={type} defaultValue={String(value)} required={type !== 'opt' && (k !== 'display_name' || !isNew)} />;
-        })}
-        <label className="flex items-center gap-2 text-sm text-foreground">
-          <input type="checkbox" name="enabled" defaultChecked={policy.enabled !== 0} />
-          Enabled
-        </label>
-      </div>
-      <div className="mt-3 flex items-center gap-2">
-        <button type="submit" className="rounded-md bg-primary px-3 py-1.5 text-sm text-primary-foreground">
-          {isNew ? 'Add policy' : 'Save'}
+    <form onSubmit={(e) => void submit(e)} className="op-stack" style={{ marginTop: 12 }} data-form={isNew ? 'new-policy' : `policy-${policy.id}`}>
+      {isNew && (
+        <div className="op-formgrid">
+          <Field label="Lane id" hint="lowercase, e.g. local-qwen" name="id" defaultValue="" type="text" required />
+        </div>
+      )}
+      {POLICY_GROUPS.map(([title, keys]) => (
+        <fieldset key={title} className="op-fieldset">
+          <legend>{title}</legend>
+          <div className="op-formgrid">
+            {POLICY_FIELDS.filter(([k]) => keys.includes(k)).map(([k, label, type, hint]) => {
+              const v = policy[k];
+              const value = type === 'pct' && typeof v === 'number' ? Math.round(v * 1000) / 10 : (v ?? '');
+              return (
+                <Field
+                  key={k}
+                  name={k}
+                  label={type === 'pct' ? `${label} (%)` : label}
+                  hint={hint}
+                  type={type}
+                  defaultValue={String(value)}
+                  required={type !== 'opt' && (k !== 'display_name' || !isNew)}
+                />
+              );
+            })}
+          </div>
+        </fieldset>
+      ))}
+      <Switch name="enabled" label="Lane is on" defaultChecked={policy.enabled !== 0} />
+      <div className="op-inline">
+        <button type="submit" className="op-btn op-btn-primary op-btn-sm">
+          {isNew ? 'Add lane' : 'Save'}
         </button>
         {!isNew && (
-          <button type="button" onClick={() => void remove()} className="rounded-md border border-border px-3 py-1.5 text-sm text-destructive">
+          <button type="button" onClick={() => void remove()} className="op-btn op-btn-sm op-btn-danger">
             Delete
           </button>
         )}
-        {msg && <span className={`text-xs ${msg.ok ? 'text-emerald-600' : 'text-destructive'}`} role="status">{msg.text}</span>}
+        {msg && (
+          <span className={`op-small ${msg.ok ? 'op-tone-ok' : 'op-tone-bad'}`} role="status">
+            {msg.text}
+          </span>
+        )}
       </div>
     </form>
   );
 }
 
+const POLICY_GROUPS: [string, (keyof ModelPolicy)[]][] = [
+  ['What it covers', ['display_name', 'provider', 'model_pattern', 'fallbacks']],
+  ['Slots and pace', ['max_concurrent', 'reserved_slots', 'min_launch_interval_ms']],
+  ['Budget', ['quota_provider', 'upstream', 'window_seconds', 'window_token_budget', 'reserved_budget_pct']],
+  ['When to hold work', ['p3_pause_pct', 'p2_pause_pct', 'hard_stop_pct']],
+];
+
+const SETTING_GROUPS: [string, (keyof GovernorSettings)[]][] = [
+  [
+    'Pacing each account',
+    ['pace_line_enabled', 'pace_reserve_pct', 'min_slack_pct', 'account_day_cap_pct', 'thread_day_cap_pct', 'turn_estimate_ms', 'inflight_reserve', 'hold_new_work', 'p0_stop_pct'],
+  ],
+  ['Who goes first', ['default_priority', 'subagent_priority', 'composer_priority', 'p0_origin_plugins', 'p3_origin_plugins', 'trust_metadata_p0', 'default_preset']],
+  ['Urgent work and stopping', ['preemption_enabled', 'preemptible_min_priority', 'preempt_timeout_ms', 'resume_after_preemption', 'resume_message', 'stop_at_hard_stop']],
+  ['Moving work to other models', ['reroute_enabled', 'return_ticks', 'return_tick_gap_ms', 'min_dwell_ms']],
+  ['Failed turns', ['recovery_enabled', 'recovery_max_attempts', 'recovery_backoff_ms', 'recovery_backoff_max_ms', 'recovery_storm_limit', 'recovery_retry_interactive']],
+  ['Stalled turns', ['stall_enabled', 'stall_after_ms', 'stall_open_item_ms', 'stall_max_restarts']],
+  ['Provider outages', ['outage_failures', 'outage_window_ms', 'outage_cooldown_ms', 'outage_cooldown_max_ms']],
+  [
+    'Reading account usage',
+    [
+      'quota_poll_ms',
+      'quota_stale_ms',
+      'pace_lookback_ms',
+      'pace_alpha',
+      'pace_p3_at_pct',
+      'pace_p2_at_pct',
+      'pace_release_reads',
+      'pace_floor',
+      'level_resume_reads',
+      'level_resume_gap',
+      'drop_confirm_points',
+      'cache_read_weight',
+    ],
+  ],
+  ['New lanes and Ask', ['auto_policies', 'auto_max_concurrent', 'ask_model']],
+];
+
+/** A checkbox drawn as a switch; it posts "on" like any checkbox. */
+function Switch({ name, label, hint, defaultChecked }: { name: string; label: string; hint?: string; defaultChecked: boolean }) {
+  return (
+    <label className="op-switch-row">
+      <input type="checkbox" name={name} defaultChecked={defaultChecked} className="op-switch" />
+      <span>
+        <span className="op-switch-label">{label}</span>
+        {hint && <span className="op-hint">{hint}</span>}
+      </span>
+    </label>
+  );
+}
+
 function Field({ name, label, hint, type, defaultValue, required }: { name: string; label: string; hint?: string; type: FieldType; defaultValue: string; required?: boolean }) {
   return (
-    <label className="flex flex-col gap-1 text-xs text-muted-foreground">
+    <label className="op-field op-muted">
       {label}
       <input
         name={name}
@@ -227,9 +217,9 @@ function Field({ name, label, hint, type, defaultValue, required }: { name: stri
         type={type === 'text' || type === 'opt' ? 'text' : 'number'}
         step={type === 'pct' ? '0.1' : '1'}
         min={type === 'text' || type === 'opt' ? undefined : 0}
-        className="rounded-md border border-border bg-background px-2 py-1.5 text-sm text-foreground"
+        className="op-input"
       />
-      {hint && <span className="text-[11px]">{hint}</span>}
+      {hint && <span className="op-hint">{hint}</span>}
     </label>
   );
 }
@@ -252,45 +242,68 @@ function GlobalForm({ settings, onSaved }: { settings: GovernorSettings; onSaved
           .filter(Boolean);
       else out[k] = String(form.get(k) ?? '');
     }
-    const r = await rpc.call('settings.update', out as Parameters<typeof rpc.call<'settings.update'>>[1]);
+    const changed = Object.fromEntries(Object.entries(out).filter(([k, v]) => JSON.stringify(v) !== JSON.stringify((settings as unknown as Record<string, unknown>)[k])));
+    if (!Object.keys(changed).length) {
+      setMsg({ ok: true, text: 'Nothing changed' });
+      return;
+    }
+    const r = await rpc.call('settings.update', changed as Parameters<typeof rpc.call<'settings.update'>>[1]);
     setMsg(r.ok ? { ok: true, text: 'Saved' } : { ok: false, text: r.error ?? 'Not saved' });
     if (r.ok) onSaved(r.settings as GovernorSettings);
   }
 
   return (
-    <form onSubmit={(e) => void submit(e)} className="mt-2 rounded-lg border border-border bg-card p-3" data-form="global-settings">
-      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-        {(Object.keys(SETTING_LABELS) as (keyof GovernorSettings)[]).map((k) => {
-          const v = settings[k];
-          const [label, hint] = SETTING_LABELS[k];
-          if (typeof v === 'boolean')
-            return (
-              <label key={k} className="flex items-center gap-2 text-sm text-foreground">
-                <input type="checkbox" name={k} defaultChecked={v} />
-                {label}
-              </label>
-            );
-          return (
-            <label key={k} className={`flex flex-col gap-1 text-xs text-muted-foreground ${k === 'resume_message' ? 'sm:col-span-2 lg:col-span-3' : ''}`}>
-              {label}
-              <input
-                name={k}
-                defaultValue={Array.isArray(v) ? v.join(', ') : String(v)}
-                type={typeof v === 'number' ? 'number' : 'text'}
-                step={typeof v === 'number' ? 'any' : undefined}
-                className="rounded-md border border-border bg-background px-2 py-1.5 text-sm text-foreground"
-              />
-              {hint && <span className="text-[11px]">{hint}</span>}
-            </label>
-          );
-        })}
-      </div>
-      <div className="mt-3 flex items-center gap-2">
-        <button type="submit" className="rounded-md bg-primary px-3 py-1.5 text-sm text-primary-foreground">
+    <form onSubmit={(e) => void submit(e)} className="op-stack" data-form="global-settings">
+      {[
+        ...SETTING_GROUPS,
+        ['Everything else', (Object.keys(SETTING_LABELS) as (keyof GovernorSettings)[]).filter((k) => !SETTING_GROUPS.some(([, ks]) => ks.includes(k)))] as [
+          string,
+          (keyof GovernorSettings)[],
+        ],
+      ]
+        .filter(([, keys]) => keys.length)
+        .map(([title, keys], i) => (
+          <details key={title} className="op-card op-card-tight op-details op-group" open={i === 0}>
+            <summary>{title}</summary>
+            <div className="op-formgrid" style={{ marginTop: 14 }}>
+              {keys.map((k) => {
+                const v = settings[k];
+                const [label, hint] = SETTING_LABELS[k];
+                if (typeof v === 'boolean') return <Switch key={k} name={k} label={label} hint={hint} defaultChecked={v} />;
+                return (
+                  <label key={k} className={`op-field op-muted ${k === 'resume_message' ? 'op-span-all' : ''}`}>
+                    {label}
+                    <input
+                      name={k}
+                      defaultValue={Array.isArray(v) ? v.join(', ') : String(v)}
+                      type={typeof v === 'number' ? 'number' : 'text'}
+                      step={typeof v === 'number' ? 'any' : undefined}
+                      className="op-input"
+                    />
+                    {hint && <span className="op-hint">{hint}</span>}
+                    {typeof v === 'number' && /_ms$/.test(k) && v >= 1000 && <span className="op-hint">now {msWords(v)}</span>}
+                  </label>
+                );
+              })}
+            </div>
+          </details>
+        ))}
+      <div className="op-inline">
+        <button type="submit" className="op-btn op-btn-primary op-btn-sm">
           Save settings
         </button>
-        {msg && <span className={`text-xs ${msg.ok ? 'text-emerald-600' : 'text-destructive'}`} role="status">{msg.text}</span>}
+        {msg && (
+          <span className={`op-small ${msg.ok ? 'op-tone-ok' : 'op-tone-bad'}`} role="status">
+            {msg.text}
+          </span>
+        )}
       </div>
     </form>
   );
+}
+
+function msWords(ms: number): string {
+  if (ms < 60_000) return `${Math.round(ms / 1000)} s`;
+  if (ms < 3_600_000) return `${Math.round(ms / 60_000)} min`;
+  return `${Math.round((ms / 3_600_000) * 10) / 10} h`;
 }

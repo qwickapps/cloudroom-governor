@@ -64,6 +64,8 @@ export interface ThreadRow {
   status: string;
   reason: string | null;
   tokens: number;
+  /** The thread's preset, when it has one. */
+  preset: string | null;
 }
 
 export interface StatusSnapshot {
@@ -178,7 +180,7 @@ export function snapshot(gov: GovernorCore, opts: { eventsLimit?: number; hostPr
 
   const running = db
     .prepare(
-      `SELECT l.thread_id, l.policy_id, l.priority, l.role, c.title, c.project_id, l.acquired_at AS since, l.status, NULL AS reason,
+      `SELECT l.thread_id, l.policy_id, l.priority, l.role, c.title, c.project_id, l.acquired_at AS since, l.status, NULL AS reason, c.preset,
               (SELECT COALESCE(SUM(u.tokens_used), 0) FROM usage_ledger u WHERE u.thread_id = l.thread_id AND u.policy_id = l.policy_id) AS tokens
        FROM leases l LEFT JOIN thread_class c ON c.thread_id = l.thread_id
        ORDER BY l.priority, l.acquired_at`,
@@ -186,7 +188,7 @@ export function snapshot(gov: GovernorCore, opts: { eventsLimit?: number; hostPr
     .all() as ThreadRow[];
   const waiting = db
     .prepare(
-      `SELECT w.thread_id, w.policy_id, w.priority, w.role, c.title, c.project_id, w.first_seen_at AS since, 'waiting' AS status, w.reason,
+      `SELECT w.thread_id, w.policy_id, w.priority, w.role, c.title, c.project_id, w.first_seen_at AS since, 'waiting' AS status, w.reason, c.preset,
               (SELECT COALESCE(SUM(u.tokens_used), 0) FROM usage_ledger u WHERE u.thread_id = w.thread_id AND u.policy_id = w.policy_id) AS tokens
        FROM waiters w LEFT JOIN thread_class c ON c.thread_id = w.thread_id
        WHERE w.last_asked_at >= ?
@@ -197,9 +199,11 @@ export function snapshot(gov: GovernorCore, opts: { eventsLimit?: number; hostPr
   const sum = (f: (p: PolicyStats) => number) => policies.reduce((a, p) => a + f(p), 0);
 
   const enabled = listPolicies(db, { enabledOnly: true });
-  const seen = db
-    .prepare(`SELECT DISTINCT provider, model FROM thread_class WHERE policy_id IS NULL AND provider IS NOT NULL AND first_seen_at >= ?`)
-    .all(now - DAY) as { provider: string; model: string | null }[];
+  // Threads seen in the last day on a lane no policy covers now (one first seen before its lane
+  // was added is covered now, and is not listed).
+  const seen = (
+    db.prepare(`SELECT DISTINCT provider, model FROM thread_class WHERE provider IS NOT NULL AND first_seen_at >= ?`).all(now - DAY) as { provider: string; model: string | null }[]
+  ).filter((r) => gov.policiesFor(r.provider, r.model, enabled).length === 0);
   const byProvider = new Map<string, Set<string>>();
   for (const p of opts.hostProviders ?? []) if (!governsProvider(enabled, p)) byProvider.set(p, new Set());
   for (const r of seen) {

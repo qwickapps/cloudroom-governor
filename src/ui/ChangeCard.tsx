@@ -1,0 +1,149 @@
+import { useState } from 'react';
+import type { ChangeLine, ChangeRecord, Forecast } from '../core/changes.js';
+import { providerLabel } from '../core/labels.js';
+import { pct0, when } from './format.js';
+import { ErrorNote, Pill, useGov } from './shared.js';
+
+/** An account pool's key in plain words: claude-code is "Claude Code", codex@mac-mini is "Codex (mac-mini)", claude-code:me@x.com is "Claude Code (me@x.com)". */
+export function poolName(key: string): string {
+  const colon = key.indexOf(':');
+  if (colon >= 0) return `${providerLabel(key.slice(0, colon))} (${key.slice(colon + 1)})`;
+  const at = key.lastIndexOf('@');
+  if (at > 0) return `${providerLabel(key.slice(0, at))} (${key.slice(at + 1)})`;
+  return providerLabel(key);
+}
+
+export function whoText(c: Pick<ChangeRecord, 'who' | 'source' | 'status' | 'decidedAt'>): string {
+  if (c.who === 'agent') return c.status === 'applied' || c.status === 'undone' ? 'Proposed by an agent, applied by you' : 'Proposed by an agent in a thread';
+  if (c.who === 'optimus') return 'Optimus, by itself';
+  if (c.source === 'Ask') return 'You, from Ask';
+  if (c.source === 'undo') return 'You, with Undo';
+  if (c.source === 'the CLI') return 'You, from the terminal';
+  return 'You, from the page';
+}
+
+export function ChangeLines({ lines }: { lines: ChangeLine[] }) {
+  return (
+    <>
+      {lines.map((l, i) => (
+        <div key={i} className="op-change-line">
+          <span>{l.label}</span>
+          <span className="op-was">{l.before}</span>
+          <span aria-hidden="true">→</span>
+          <span className="op-now">{l.after}</span>
+        </div>
+      ))}
+    </>
+  );
+}
+
+export function ForecastView({ forecast }: { forecast: Forecast }) {
+  const moved = forecast.pools.filter((p) => p.before !== p.after || p.slackBefore !== p.slackAfter);
+  const name = (t: { title: string | null }) => t.title ?? 'untitled thread';
+  return (
+    <div className="op-stack">
+      <div className="op-metrics">
+        {moved.length === 0 && forecast.starts.length === 0 && forecast.held.length === 0 && forecast.stops.length === 0 && (
+          <div className="op-metric">
+            <span className="op-muted">Right now</span>
+            <span className="op-small">No thread would start, wait or stop differently. It changes what happens from the next start on.</span>
+          </div>
+        )}
+        {moved.map((p) => (
+          <div className="op-metric" key={p.key}>
+            <span className="op-muted">{poolName(p.key)} use counted now</span>
+            <span className="op-metric-v">
+              <span className="op-was">{pct0(p.before)}</span>
+              <span aria-hidden="true">→</span>
+              <span>{pct0(p.after)}</span>
+            </span>
+          </div>
+        ))}
+        {forecast.starts.length > 0 && (
+          <div className="op-metric">
+            <span className="op-muted">Would start now</span>
+            <span className="op-small op-tone-ok">{forecast.starts.map(name).join(', ')}</span>
+          </div>
+        )}
+        {forecast.held.length > 0 && (
+          <div className="op-metric">
+            <span className="op-muted">Would wait instead</span>
+            <span className="op-small op-tone-warn">{forecast.held.map(name).join(', ')}</span>
+          </div>
+        )}
+        {forecast.stops.length > 0 && (
+          <div className="op-metric">
+            <span className="op-muted">Would be stopped</span>
+            <span className="op-small op-tone-bad">{forecast.stops.map(name).join(', ')}</span>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/**
+ * A change: what it sets, what the governor forecasts it would do, and the buttons for its state.
+ * A proposal offers Apply and Discard (and Adjust, where the page can take it back to Ask);
+ * an applied change offers Undo.
+ */
+export function ChangeCard({ change, onDone, onAdjust, compact = false }: { change: ChangeRecord; onDone?: (c: ChangeRecord | null) => void; onAdjust?: () => void; compact?: boolean }) {
+  const rpc = useGov();
+  const [busy, setBusy] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const act = async (what: 'apply' | 'discard' | 'undo') => {
+    setBusy(what);
+    setError(null);
+    try {
+      const r = (await rpc.call(what === 'apply' ? 'changes.apply' : what === 'discard' ? 'changes.discard' : 'changes.undo', { id: change.id })) as { ok: boolean; error: string | null; change: ChangeRecord | null };
+      if (!r.ok) setError(r.error);
+      else onDone?.(r.change);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(null);
+    }
+  };
+  const n = change.lines.length;
+  return (
+    <div className="op-stack">
+      <div className="op-change">
+        <div className="op-change-head">
+          <span>
+            {change.status === 'proposed' ? 'Proposed change' : change.status === 'applied' ? 'Applied' : change.status === 'undone' ? 'Undone' : 'Discarded'} · {n} {n === 1 ? 'setting' : 'settings'}
+          </span>
+          <span>
+            {whoText(change)} · {when(change.at)}
+          </span>
+        </div>
+        <ChangeLines lines={change.lines} />
+      </div>
+      {!compact && change.status === 'proposed' && change.forecast && <ForecastView forecast={change.forecast} />}
+      {change.note && <p className="op-small">{change.note}</p>}
+      <ErrorNote error={error} />
+      {change.status === 'proposed' && (
+        <div className="op-inline">
+          <button type="button" className="op-btn op-btn-primary" disabled={!!busy} onClick={() => void act('apply')}>
+            {busy === 'apply' ? 'Applying…' : 'Apply change'}
+          </button>
+          {onAdjust && (
+            <button type="button" className="op-btn" disabled={!!busy} onClick={onAdjust}>
+              Adjust
+            </button>
+          )}
+          <button type="button" className="op-btn" disabled={!!busy} onClick={() => void act('discard')}>
+            {busy === 'discard' ? 'Discarding…' : 'Discard'}
+          </button>
+        </div>
+      )}
+      {change.status === 'applied' && change.canUndo && !compact && (
+        <div className="op-inline">
+          <Pill tone="ok">Applied</Pill>
+          <button type="button" className="op-btn op-btn-sm" disabled={!!busy} onClick={() => void act('undo')}>
+            {busy === 'undo' ? 'Undoing…' : 'Undo'}
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}

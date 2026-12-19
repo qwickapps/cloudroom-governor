@@ -243,6 +243,72 @@ export const MIGRATIONS: string[] = [
     detail TEXT
   )`,
   `CREATE INDEX IF NOT EXISTS recovery_attempts_by_time ON recovery_attempts (at)`,
+  // Presets: how capable a thread's model must be, as an ordered list of lanes. Seeded as examples.
+  // Shipped: never edit these two statements (Cloudroom records each one's hash). Hermes lead was
+  // since removed from the fleet; repoint.ts moves seeded lanes to the harness that offers the model.
+  `CREATE TABLE IF NOT EXISTS presets (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    lanes TEXT NOT NULL,
+    effort TEXT,
+    needs TEXT NOT NULL DEFAULT '',
+    step_down TEXT,
+    position INTEGER NOT NULL DEFAULT 0,
+    updated_at INTEGER NOT NULL
+  )`,
+  `INSERT OR IGNORE INTO presets (id, name, description, lanes, effort, needs, step_down, position, updated_at) VALUES
+    ('super-smart', 'Super Smart', 'Hard design, tricky bugs, big refactors', 'claude-code:claude-opus-5-5, codex:gpt-6-astra', 'high', 'long_context', NULL, 0, 0),
+    ('smart', 'Smart', 'Most coding and reviews', 'claude-code:claude-sonnet-5-5, codex:gpt-6-astra, claude-code:claude-opus-5-5', 'medium', '', NULL, 1, 0),
+    ('average', 'Average', 'Tests, triage, routine edits', 'acp-hermes-lead:custom:qwen4-think:default_model, codex:gpt-6-astra', NULL, '', NULL, 2, 0),
+    ('lightweight', 'Lightweight', 'Docs, notes, summaries', 'acp-hermes-lead:custom:qwen4-local:default_model, claude-code:claude-haiku-5-5', 'low', '', NULL, 3, 0)`,
+  // A thread's preset, and why its priority was set by hand.
+  `ALTER TABLE thread_class ADD COLUMN preset TEXT`,
+  `ALTER TABLE thread_class ADD COLUMN priority_reason TEXT`,
+  // What each provider's catalog says of a model, and tags you set (vision, long_context, ...).
+  `CREATE TABLE IF NOT EXISTS model_caps (
+    provider TEXT NOT NULL,
+    model TEXT NOT NULL,
+    in_catalog INTEGER NOT NULL DEFAULT 0,
+    vision INTEGER,
+    context_window INTEGER,
+    local_only INTEGER,
+    efforts TEXT,
+    tags TEXT NOT NULL DEFAULT '',
+    observed_at INTEGER,
+    PRIMARY KEY (provider, model)
+  )`,
+  // Reservations made outside a thread (a Hermes child call): who holds them and when they lapse.
+  `ALTER TABLE reservations ADD COLUMN holder TEXT`,
+  `ALTER TABLE reservations ADD COLUMN expires_at INTEGER`,
+  // 0.6.0 — the change log: every change from the page, Ask or an agent, with what undoes it.
+  `CREATE TABLE IF NOT EXISTS changes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    at INTEGER NOT NULL,
+    title TEXT NOT NULL,
+    detail TEXT,
+    note TEXT,
+    who TEXT NOT NULL,
+    source TEXT NOT NULL,
+    thread_id TEXT,
+    status TEXT NOT NULL,
+    ops TEXT NOT NULL,
+    undo_ops TEXT,
+    forecast TEXT,
+    decided_at INTEGER,
+    undone_at INTEGER
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_changes_at ON changes(at)`,
+  `CREATE INDEX IF NOT EXISTS idx_events_thread_at ON governor_events(thread_id, at)`,
+  // 0.6.0 — model sources: where a harness model is really spent (an account, a machine, a free tier, an API key).
+  `CREATE TABLE IF NOT EXISTS upstreams (
+    id TEXT PRIMARY KEY,
+    kind TEXT NOT NULL,
+    quota_provider TEXT,
+    updated_at INTEGER NOT NULL
+  )`,
+  `ALTER TABLE model_caps ADD COLUMN display_name TEXT`,
+  `ALTER TABLE model_caps ADD COLUMN is_default INTEGER`,
   // Provider outages: transient failures in a row per provider, while it counts as down, and the
   // one turn that tries it after a pause (trial_thread, until trial_until).
   `CREATE TABLE IF NOT EXISTS provider_health (
@@ -327,11 +393,33 @@ export function runMigrations(db: DB): void {
   const done = new Set((db.prepare('SELECT id FROM _governor_migrations').all() as { id: number }[]).map((r) => r.id));
   db.transaction(() => {
     MIGRATIONS.forEach((sql, i) => {
-      if (done.has(i)) return;
-      db.exec(sql);
+      if (done.has(i)) {
+        // Migrations are kept by number. Two branches that each added a migration at the same
+        // number would leave one of them unrun, so the safe kinds (creating a table or index,
+        // adding a column) are checked again every start; anything else runs once.
+        repair(db, sql);
+        return;
+      }
+      if (!repair(db, sql)) db.exec(sql);
       db.prepare('INSERT INTO _governor_migrations (id) VALUES (?)').run(i);
     });
   })();
+}
+
+/** Runs a migration that is safe to run again; false when sql isn't one of those. */
+function repair(db: DB, sql: string): boolean {
+  const text = sql.trim();
+  if (/^CREATE (UNIQUE )?(TABLE|INDEX) IF NOT EXISTS\b/i.test(text)) {
+    db.exec(text);
+    return true;
+  }
+  const add = /^ALTER TABLE (\w+) ADD COLUMN (\w+)\b/i.exec(text);
+  if (add) {
+    const cols = db.prepare(`PRAGMA table_info(${add[1]})`).all() as { name: string }[];
+    if (!cols.some((c) => c.name === add[2])) db.exec(text);
+    return true;
+  }
+  return false;
 }
 
 export function seedPolicies(db: DB, now: number): void {

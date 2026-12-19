@@ -1,0 +1,24 @@
+// @vitest-environment jsdom
+import { describe, expect, it } from 'vitest';
+import { providerLabel } from '../../src/core/labels.js';
+import { laneWords } from '../../src/ui/Presets.js';
+
+const row = (provider: string, model: string, display_name: string) => ({ provider, model, display_name }) as never;
+
+describe('preset model cards', () => {
+  it("doesn't repeat the harness in the name, and says where once", () => {
+    const names = new Map([['acp-opencode-rupa:opencode/v4.1-flash-1214-free', row('acp-opencode-rupa', 'opencode/v4.1-flash-1214-free', 'OpenCode V4.1 Flash 1214 Free')]]);
+    expect(laneWords({ provider: 'acp-opencode-rupa', model: 'opencode/v4.1-flash-1214-free' }, names)).toEqual({ name: 'V4.1 Flash 1214 Free', where: 'OpenCode rupa' });
+    expect(laneWords({ provider: 'acp-hermes-agent', model: 'custom:qwen4-think:default_model' }, new Map())).toEqual({
+      name: 'Qwen4 Think',
+      where: 'Custom: qwen4-think · Hermes agent',
+    });
+    expect(laneWords({ provider: 'claude-code', model: 'claude-fable-5-2' }, new Map())).toEqual({ name: 'Fable 5.2', where: 'Claude Code' });
+  });
+
+  it('spells brand names as their makers do', () => {
+    expect(providerLabel('acp-opencode')).toBe('OpenCode');
+    expect(providerLabel('acp-opencode-rupa')).toBe('OpenCode rupa');
+    expect(providerLabel('acp-hermes-agent')).toBe('Hermes agent');
+  });
+});

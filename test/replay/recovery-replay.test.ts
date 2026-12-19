@@ -160,7 +160,7 @@ describe('a provider outage, then recovery', () => {
   it('moves the movable agents to the fallback lane and back, and holds the pinned ones', () => {
     const rerouted = w.events('rerouted');
     expect(rerouted.map((e) => e.thread_id).sort()).toEqual(['m1', 'm2', 'm3', 'm4']);
-    for (const e of rerouted) expect(e.detail).toBe('claude-code (opus) → codex: claude-code is down');
+    for (const e of rerouted) expect(e.detail).toBe('claude-code (opus) → codex (gpt-5): claude-code is down');
     // They kept working on Codex through the outage.
     for (const id of ['m1', 'm2', 'm3', 'm4']) expect(w.starts.some((s) => s.threadId === id && s.provider === 'codex' && outage(mins(w, s.at))), id).toBe(true);
     // Back home once Claude Code works again.

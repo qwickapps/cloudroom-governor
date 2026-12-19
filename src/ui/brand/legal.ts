@@ -1,0 +1,124 @@
+// The terms of use and privacy policy for QwickApps Cloudroom plugins, shipped inside each plugin
+// so they are there offline and match the version installed. Shared with Wall-E: each plugin
+// passes its own name, what it does and what it stores; the rest is common.
+//
+// Text is a small subset of Markdown that LegalPage draws: "## " and "### " headings, "- " list
+// items, **bold**, and paragraphs separated by a blank line. https links are made clickable.
+
+import { QWICKAPPS, type ProductInfo } from './brand-info.js';
+
+/** What a plugin says about itself in its legal pages. */
+export interface LegalFacts {
+  product: ProductInfo;
+  /** When this text last changed, as people read it: "December 19, 2026". */
+  updated: string;
+  /** One or two sentences: what the plugin does on the user's systems. */
+  does: string;
+  /** "- " lines: what the plugin stores. */
+  stores: string;
+  /** How long it keeps it, and how to remove it. */
+  keeps: string;
+  /** What it sends to its Ask model, in a sentence. */
+  askSends: string;
+}
+
+export const LEGAL_TITLES = { terms: 'Terms of Use', privacy: 'Privacy Policy' } as const;
+
+export function termsText(f: LegalFacts): string {
+  const n = f.product.name;
+  return `Last updated: ${f.updated}. These terms cover ${n} ${f.product.version} and later versions until they change.
+
+These terms are an agreement between you and ${QWICKAPPS.legalName}, doing business as ${QWICKAPPS.name} ("${QWICKAPPS.name}", "we"), for ${n} and the other Cloudroom plugins ${QWICKAPPS.name} makes (the "Plugins"). By installing or using a Plugin you agree to these terms. If you use a Plugin for an organisation, you agree for that organisation.
+
+## 1. Licence
+
+The Plugins are proprietary and closed source. ${QWICKAPPS.name} grants you a personal, non-exclusive, non-transferable, revocable licence to install and use each Plugin in Cloudroom instances you operate, for your own or your organisation's internal use.
+
+You may not copy, modify, distribute, sell, rent or sublicense a Plugin; publish its code or a derivative of it; reverse engineer it except where the law expressly allows; or remove its copyright notices. ${QWICKAPPS.name} keeps all rights not granted here.
+
+## 2. Price
+
+The Plugins are offered free of charge unless their listing says otherwise. If we start charging for a Plugin, we will say so before you are charged, and you can stop using it.
+
+## 3. What ${n} does, and your part
+
+${f.does} You choose its settings and remain responsible for:
+
+- your Cloudroom, your machines, your repositories and your data, including backups;
+- your accounts with AI providers and other services, their limits and charges, and following their terms;
+- reviewing changes before you approve them, where a Plugin asks for your OK.
+
+The Plugins help, but they cannot guarantee any result: for example that a usage limit will not be reached, that work will not be delayed or interrupted, or that a clean-up removes everything you intend and nothing else.
+
+## 4. Other services
+
+The Plugins run inside Cloudroom and work with services ${QWICKAPPS.name} does not control, such as AI model providers and GitHub. Those services are governed by their own terms, and ${QWICKAPPS.name} is not responsible for them.
+
+## 5. Updates and support
+
+We may update, change or stop offering a Plugin at any time. We are not obliged to provide support, but you can reach us at ${QWICKAPPS.contact}.
+
+## 6. Privacy
+
+The Plugins keep their data in your Cloudroom and send nothing to ${QWICKAPPS.name}. The Privacy Policy, beside these terms in the Plugin, says what is stored.
+
+## 7. No warranty
+
+THE PLUGINS ARE PROVIDED "AS IS" AND "AS AVAILABLE", WITHOUT WARRANTIES OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NON-INFRINGEMENT.
+
+## 8. Limitation of liability
+
+TO THE EXTENT THE LAW ALLOWS, ${QWICKAPPS.name.toUpperCase()} WILL NOT BE LIABLE FOR ANY INDIRECT, INCIDENTAL, SPECIAL, CONSEQUENTIAL OR PUNITIVE DAMAGES, OR FOR LOST PROFITS, DATA, USAGE CREDITS OR GOODWILL, ARISING FROM YOUR USE OF THE PLUGINS. ${QWICKAPPS.name.toUpperCase()}'S TOTAL LIABILITY FOR ANY CLAIM ABOUT THE PLUGINS IS LIMITED TO THE GREATER OF THE AMOUNT YOU PAID FOR THEM IN THE 12 MONTHS BEFORE THE CLAIM AND US$50.
+
+## 9. Ending these terms
+
+You can stop at any time by removing the Plugins. We may end your licence if you break these terms. Sections 1 (the limits on use), 7, 8 and 10 continue after the licence ends.
+
+## 10. General
+
+These terms are governed by the laws of the Commonwealth of Massachusetts, USA, without regard to its conflict-of-law rules, and disputes go to the state or federal courts located there. If a part of these terms can't be enforced, the rest still applies. A new version of a Plugin may come with new terms; using it after an update means you accept them.
+
+## Contact
+
+${QWICKAPPS.contact}`;
+}
+
+export function privacyText(f: LegalFacts): string {
+  const n = f.product.name;
+  return `Last updated: ${f.updated}. This policy covers ${n} ${f.product.version}, made by ${QWICKAPPS.name}, a business name of ${QWICKAPPS.legalName} ("${QWICKAPPS.name}", "we").
+
+## The short version
+
+${n} runs inside your own Cloudroom, on machines you control. ${QWICKAPPS.name} does not run a server for it, does not receive your data, and does not track how you use it. What ${n} stores stays in your Cloudroom.
+
+## What ${n} stores, and where
+
+${n} keeps its data in its own database in your Cloudroom's plugin storage, on your server. Nothing is sent to ${QWICKAPPS.name}. It stores:
+
+${f.stores}
+
+${f.keeps}
+
+## What leaves your Cloudroom
+
+- **Ask.** When you use Ask, ${n} sends your question and ${f.askSends} to the AI model you chose, through Cloudroom. That provider handles it under its own terms and privacy policy. ${QWICKAPPS.name} does not see it.
+- **Your providers.** ${n} acts through Cloudroom on the providers and services you connected. Those services handle that activity under their own terms.
+- **Nothing else.** ${n} has no analytics, crash reporting, advertising or tracking, and does not contact ${QWICKAPPS.name}.
+
+## Your choices
+
+- Ask is optional; ${n} works without it.
+- Removing ${n} and its data in Cloudroom deletes what it stored.
+
+## Children
+
+${n} is a tool for running software agents and is not meant for children under 13.
+
+## Changes
+
+A new version of ${n} may come with a new policy, dated above.
+
+## Contact
+
+Questions about this policy: ${QWICKAPPS.contact}`;
+}

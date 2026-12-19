@@ -268,7 +268,7 @@ describe('stalled turns', () => {
     svc.controller.abort();
     await svc.done;
     expect(harness.sdk.callsTo('threads.stop')).toEqual([[{ threadId: 'stuck' }]]);
-    expect(retries).toEqual([{ threadId: 'stuck', sendAt: clock.t, reason: 'Usage governor: restart 1 of 2 after no progress for 10 min; goal: Fix the flaky test' }]);
+    expect(retries).toEqual([{ threadId: 'stuck', sendAt: clock.t, reason: 'Optimus: restart 1 of 2 after no progress for 10 min; goal: Fix the flaky test' }]);
     expect((await status()).recentEvents.find((e) => e.kind === 'stall_restarted')).toMatchObject({ thread_id: 'stuck', priority: 2 });
   });
 
@@ -378,7 +378,7 @@ describe('room-cli usage-governor', () => {
     const ps = await harness.runCli(['pools']);
     expect(ps.exitCode).toBe(0);
     expect(ps.stdout).toContain('local:local-qwen · local');
-    expect(ps.stdout).toContain('unverified:hermes · unverified');
+    expect(ps.stdout).not.toContain('unverified:hermes');
     const ex = await harness.runCli(['explain', 't1']);
     expect(ex.exitCode).toBe(0);
     expect(ex.stdout).toContain('Running on');
@@ -390,6 +390,53 @@ describe('room-cli usage-governor', () => {
     expect(await harness.callRpc('simulate', { policies: [{ id: 'local-qwen', max_concurrent: 6 }] })).toMatchObject({ ok: true });
     expect(JSON.parse((await harness.runCli(['policy', 'show', 'local-qwen'])).stdout)).toMatchObject({ max_concurrent: 4, upstream: 'local' });
     expect(await harness.callRpc('pools', null)).toMatchObject({ pools: expect.arrayContaining([expect.objectContaining({ key: 'local:local-qwen' })]) });
+  });
+
+  it('shows the log, lets an agent propose a change that waits, and keeps undo for the operator', async () => {
+    const { harness, dispatch } = await plugin();
+    await dispatch('t1');
+    const logs = await harness.runCli(['logs', '--group', 'starts']);
+    expect(logs.exitCode).toBe(0);
+    expect(logs.stdout).toMatch(/admitted/);
+    const inThread = { threadId: 't1', projectId: 'proj' };
+    const p = await harness.runCli(['propose', '--title', 'More Qwen room', '--ops', '[{"kind":"policy","input":{"id":"local-qwen","max_concurrent":6}}]', '--why', 'faster docs'], inThread);
+    expect(p.exitCode).toBe(0);
+    expect(p.stdout).toContain('waits on the Optimus page');
+    expect(JSON.parse((await harness.runCli(['policy', 'show', 'local-qwen'])).stdout)).toMatchObject({ max_concurrent: 4 });
+    const list = (await harness.callRpc('changes.list', { status: ['proposed'] })) as { changes: { id: number; who: string }[] };
+    expect(list.changes[0]).toMatchObject({ who: 'agent' });
+    expect(await harness.callRpc('changes.apply', { id: list.changes[0]!.id })).toMatchObject({ ok: true });
+    expect(JSON.parse((await harness.runCli(['policy', 'show', 'local-qwen'])).stdout)).toMatchObject({ max_concurrent: 6 });
+    expect((await harness.runCli(['undo', String(list.changes[0]!.id)], inThread)).exitCode).not.toBe(0);
+    expect((await harness.runCli(['undo', String(list.changes[0]!.id)])).exitCode).toBe(0);
+    expect(JSON.parse((await harness.runCli(['policy', 'show', 'local-qwen'])).stdout)).toMatchObject({ max_concurrent: 4 });
+    expect((await harness.runCli(['changes'])).stdout).toContain('Undo: More Qwen room');
+    const a = await harness.runCli(['ask', 'how busy is it?']);
+    expect(a.exitCode).toBe(0);
+    expect(a.stdout).toMatch(/running/);
+  });
+
+  it('lists presets, sets a thread preset within limits, and reserves for work outside a thread', async () => {
+    const { harness } = await plugin();
+    const list = await harness.runCli(['preset', 'list']);
+    expect(list.exitCode).toBe(0);
+    expect(list.stdout).toContain('smart · Smart');
+    expect((await harness.runCli(['preset', 'set', 'smart', '--effort', 'turbo'])).exitCode).not.toBe(0);
+    expect((await harness.runCli(['preset', 'set', 'fast', '--lanes', 'codex', '--effort', 'low'])).exitCode).toBe(0);
+    const inThread = { threadId: 'w1', projectId: 'proj' };
+    // A thread may move itself to a less capable preset, not to a more capable one.
+    expect((await harness.runCli(['thread-preset', 'w1', 'smart'])).exitCode).toBe(0);
+    expect((await harness.runCli(['thread-preset', 'self', 'lightweight'], inThread)).exitCode).toBe(0);
+    expect((await harness.runCli(['thread-preset', 'self', 'super-smart'], inThread)).exitCode).not.toBe(0);
+    expect((await harness.runCli(['preset', 'set', 'smart', '--lanes', 'codex'], inThread)).exitCode).not.toBe(0);
+    expect(await harness.callRpc('threads.setPreset', { threadId: 'w2', preset: 'nope' })).toMatchObject({ ok: false });
+    expect(await harness.callRpc('threads.setPriority', { threadId: 'w2', priority: 3, reason: 'batch' })).toMatchObject({ ok: true });
+    expect(await harness.callRpc('threads.explain', { threadId: 'w2' })).toMatchObject({ priorityReason: 'batch' });
+    const r = await harness.runCli(['reserve', '--pool', 'claude-code', '--minutes', '5', '--holder', 'hermes:coder']);
+    expect(r.exitCode).toBe(0);
+    const id = (JSON.parse(r.stdout) as { id: string }).id;
+    expect((await harness.runCli(['release', id])).stdout).toContain('released');
+    expect((await harness.runCli(['reserve', '--pool', 'claude-code', '--minutes', '5', '--holder', 'x', '--priority', '0'], inThread)).exitCode).not.toBe(0);
   });
 
   it('sets a policy and refuses a bad one', async () => {
@@ -484,5 +531,35 @@ describe('review fixes through the plugin', () => {
     expect((await harness.runCli(['priority', 'agent-1', '0'])).exitCode).toBe(0);
     expect((await harness.runCli(['policy', 'set', 'local-qwen', '--max-concurrent', '6'])).exitCode).toBe(0);
     expect((await harness.runCli(['settings', 'set', 'cache_read_weight', '0'])).exitCode).toBe(0);
+  });
+});
+
+describe('another installed plugin', () => {
+  const OTHER = { kind: 'plugin', pluginId: 'someone-else' } as const;
+
+  it("can read Optimus but can't change it or use Ask", async () => {
+    const { harness } = await load();
+    const writes: [string, unknown][] = [
+      ['settings.update', { retention_days: 3 }],
+      ['policies.upsert', { id: 'codex', max_concurrent: 1 }],
+      ['policies.delete', { id: 'codex' }],
+      ['presets.upsert', { id: 'smart', lanes: 'codex' }],
+      ['presets.delete', { id: 'smart' }],
+      ['threads.setPriority', { threadId: 't', priority: 0 }],
+      ['threads.setPreset', { threadId: 't', preset: 'smart' }],
+      ['models.tag', { provider: 'codex', model: 'm', tags: ['vision'] }],
+      ['changes.apply', { title: 'x', ops: [{ kind: 'settings', patch: { retention_days: 3 } }] }],
+      ['changes.discard', { id: 1 }],
+      ['changes.undo', { id: 1 }],
+      ['ask', { text: 'lower the reserve' }],
+    ];
+    for (const [method, input] of writes) {
+      await expect(harness.callRpc(method as never, input as never, { experimental_caller: OTHER } as never), method).rejects.toThrow(/not for other plugins/);
+    }
+    expect(((await harness.callRpc('settings.get', null as never, { experimental_caller: OTHER } as never)) as { settings: { retention_days: number } }).settings.retention_days).toBe(14);
+    expect(await harness.callRpc('status', null as never, { experimental_caller: OTHER } as never)).toBeTruthy();
+    // Optimus's own page (a client) still can.
+    await harness.callRpc('settings.update' as never, { retention_days: 3 } as never, { experimental_caller: { kind: 'client' } } as never);
+    expect(((await harness.callRpc('settings.get')) as { settings: { retention_days: number } }).settings.retention_days).toBe(3);
   });
 });

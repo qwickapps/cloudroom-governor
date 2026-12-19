@@ -1,9 +1,12 @@
-# Cloudroom usage governor
+# Optimus: the Cloudroom usage governor
+
+![Optimus: keep every agent busy without hitting your usage limits](assets/banner.png)
 
 A Cloudroom plugin that keeps each model's thread count, launch rate and usage under control,
 paces every provider account so it lasts until it resets, moves held agent work to other models
 that have room, and always leaves room for P0 work. It installs from Cloudroom's Plugins page and adds
-a **Usage governor** page with a dashboard and settings.
+an **Optimus** page: an overview, why each thread waits, Ask, presets, settings, history with
+undo, and live logs.
 
 Every message that starts a turn passes through Cloudroom's dispatch checkpoint, and the
 governor answers it: start now, or wait (with the reason on the message's queued card). No
@@ -34,11 +37,16 @@ that has stalled (no progress for 10 minutes) is stopped and queued again.
 | **Rate limits** | A turn that fails on a provider rate limit holds the whole policy until the provider's reset time. |
 | **Recovery** | A turn that fails on the network, the provider or an app restart is queued to run again after a backoff (30 s, doubling, at most 3 retries), through the same checkpoint, so it waits for budget and can move lanes. A rate-limited turn comes back when the limit lifts; a full context is compacted first (one retry). Failures a retry can't fix (auth, billing, bad request), a policy past 12 retries in an hour, and a turn that began before the machine last booted are left for a person, with an event. Your own (P1) threads are left for you unless you allow them. A running turn that makes no progress for 10 minutes (no new items, output or token use, or Cloudroom's own idle watchdog fired) is stopped and queued again through the checkpoint, restating the thread's goal, at most twice per thread in 24 hours; past that, or when it can't be stopped, it is left for a person with a `stall_escalated` event. A turn waiting on your answer, background work or its machine is not stalled, and one with a tool call or command still running gets up to an hour. The Director is always watched: each of its stalls also shows as `director_stalled`. |
 | **Outages** | 3 network or provider failures in a row on one provider (all within 10 minutes of the first) mark it down for 5 minutes: its agent work moves to a fallback lane, or waits instead of failing there, and nothing moves onto it. After the pause one turn at a time tries it while the rest wait or move; that try failing sends it back down for twice as long (up to an hour), a turn that ends normally clears it. A message you send is never held for this. Health is per provider, not per model or machine. |
-| **Dashboard** | Slots by tier, held threads by tier, budget bar, account windows with forecast, pace line and today's use, threads moved to another model, running/held tables (change a tier inline), recent events. |
-| **Settings** | Edit, add and delete policies; global options (preemption, resume message, which plugins count as P0/P3, tick interval, retention…). |
+| **The page** | Overview (one sentence on what's running and waiting, each account's week and 5-hour window with use, forecast and pace line, changes waiting for your OK, threads waiting now), Threads (why a thread runs where it does, and what you can do: wait, use another model this time, start now as Urgent, change its preset or priority), Presets, Settings, History and Logs, with Ask Optimus as a panel beside every page and a QwickApps footer with the version. Follows Cloudroom's light or dark theme and fits a phone. |
+| **Ask** | A panel on every page (floating button or Cmd/Ctrl+K). A question or a change in your own words, answered by one call to a cheap model you choose (`ask_model`). A change comes back as a proposal with its forecast; nothing applies until you press Apply. Agents can `ask` and `propose` too; their changes wait for your OK. |
+| **History and undo** | Every change, from the page, Ask, the terminal or an agent, is logged with who made it and what undoes it. Undo puts things back as they were. |
+| **Logs** | Every event, filtered by kind, thread, lane, time and words, paged, and live. |
+| **Settings** | The accounts found, where each model source is spent (OpenCode's free models, Anthropic, a custom endpoint…, asked once per source, not per harness), how hard to use each account (Careful, Balanced, Use it all), what to keep back for urgent threads; every lane and setting under Advanced. |
 | **Pools** | Every lane on one account shares its budget: Claude Code and a Hermes lane that declares the Claude account (`quota_provider`) see each other's starts. Each start reserves its forecast turn on its account until the turn ends, and a restart keeps the reservations. `upstream: local` marks a model on your own machine. An ACP lane whose account is unknown runs only where it was picked and is never a fallback. |
 | **Explain and simulate** | `explain <thread>` says why a thread runs or waits and where it could move; `simulate --change <json>` shows what a change would start, hold or stop, without applying it. |
-| **CLI** | `room-cli usage-governor status|pools|explain|simulate|policy|settings|priority|spawn|cleanup`. |
+| **Presets** | Super Smart, Smart, Average and Lightweight (examples to edit): an ordered list of models with an effort and needs. A thread with a preset runs on the first of its models with room, never steps down unless the preset says so, and a model someone picked always wins. Priority is separate. |
+| **Hermes** | The governor picks the model of Hermes threads with a preset; Hermes child calls take budget with `reserve` and `release` (docs/HERMES.md). |
+| **CLI** | `room-cli usage-governor status|pools|explain|simulate|ask|logs|changes|propose|undo|preset|thread-preset|models|model tag|reserve|release|policy|settings|priority|spawn|cleanup`. |
 
 How a thread's tier is chosen, first match wins:
 
@@ -49,7 +57,7 @@ How a thread's tier is chosen, first match wins:
 5. Anything else: `default_priority` (default P1).
 
 A message typed in the composer always counts as at least P1. You can change any thread's tier on
-the dashboard or with `room-cli usage-governor priority`.
+the Threads page or with `room-cli usage-governor priority`.
 
 Seeded policies (from the spec, edit them to match your setup):
 
@@ -61,7 +69,7 @@ Seeded policies (from the spec, edit them to match your setup):
 | `hermes` | `acp-hermes-agent` / any, account unknown until you set one | 12 (2) | 5M tokens per 1 h | 1.5 s |
 
 Policy, setting and P0 changes are refused from inside a thread, so agents can't raise their own
-tier or loosen limits by accident; you make them from the Usage governor page or a terminal.
+tier or loosen limits by accident; you make them from the Optimus page or a terminal.
 
 ## Does it work?
 
@@ -103,3 +111,7 @@ npm run typecheck
 npm run lint
 npm test
 ```
+
+---
+
+Optimus is made by [QwickApps](https://qwickapps.com). © 2026 QwickApps · Raajkumar Enterprises, LLC. Store settings and how to publish: [docs/MARKETPLACE.md](docs/MARKETPLACE.md). Reusable pieces for other plugins: [docs/REUSABLE_UI.md](docs/REUSABLE_UI.md).

@@ -35,6 +35,7 @@ async function harness() {
   const queue: Queued[] = [];
   let rechecks = 0;
   const defaults: Record<string, string> = { 'claude-code': 'opus', codex: 'gpt-5' };
+  const updates: { threadId: string; providerId?: string; model?: string | null; idleSessionOnly?: true; resend?: boolean }[] = [];
   const host = createFakePluginHost({
     pluginId: 'usage-governor',
     sdk: {
@@ -47,13 +48,19 @@ async function harness() {
         send: () => ({ ok: true }),
         getPluginMetadata: () => ({}),
         events: { list: () => [] },
-        update: (args: { threadId: string; providerId?: string; model?: string | null; idleSessionOnly?: true }) => {
+        update: (args: { threadId: string; providerId?: string; model?: string | null; idleSessionOnly?: true; resend?: boolean }) => {
+          updates.push(args);
           const t = threads.get(args.threadId)!;
           if (args.idleSessionOnly && t.status !== 'idle') throw new Error('409 thread is busy');
+          // As Cloudroom does: an idle-session pick needs the harness and the model together.
+          if (args.idleSessionOnly && (!args.providerId || !args.model)) throw new Error('HTTP 400: An idle-session model pick needs a harness and model and cannot resend.');
           if (args.providerId) t.provider = args.providerId;
           t.model = args.model ?? defaults[t.provider]!;
           return { ok: true };
         },
+      } as never,
+      providers: {
+        models: ({ providerId }: { providerId: string }) => ({ models: defaults[providerId] ? [{ model: defaults[providerId], displayName: defaults[providerId], isDefault: true }] : [] }),
       } as never,
       system: {
         usageLimits: () => ({ ...usage }),
@@ -116,7 +123,7 @@ async function harness() {
     svc.controller.abort();
     await svc.done;
   };
-  return { host, clock, threads, usage, delivered, queue, send, run, end, tick, rechecks: () => rechecks };
+  return { host, clock, threads, usage, delivered, queue, send, run, end, tick, updates, rechecks: () => rechecks };
 }
 
 let disposers: (() => Promise<void>)[] = [];
@@ -129,6 +136,7 @@ afterEach(async () => {
 async function overLine() {
   const h = await harness();
   disposers.push(() => h.host.harness.dispose());
+  await h.host.harness.callRpc('settings.update', { quota_poll_ms: 60_000 }); // read every minute, to step through it
   const reset = new Date(h.clock.t + 4.5 * DAY).toISOString();
   h.usage['claude-code'] = { status: 'ok', accountEmail: null, planLabel: null, windows: [{ label: '7d', usedPercent: 40, resetsAt: reset }] };
   h.usage.codex = { status: 'ok', accountEmail: null, planLabel: null, windows: [{ label: '7d', usedPercent: 10, resetsAt: reset }] };
@@ -143,6 +151,8 @@ describe('held delivery (fixture of Cloudroom\'s queue, not a live install)', ()
     const first = await h.send('m1', 'w');
     expect(first).toMatchObject({ action: 'wait', reason: expect.stringContaining('moved to codex') });
     expect(h.threads.get('w')).toMatchObject({ provider: 'codex', model: 'gpt-5' });
+    // Cloudroom's idle-session pick: the harness and the model together, and no resend.
+    expect(h.updates[0]).toMatchObject({ threadId: 'w', providerId: 'codex', model: 'gpt-5', idleSessionOnly: true, resend: false });
     await h.run(1000);
     await h.run(60_000); // later rechecks find nothing left to deliver
     expect(h.delivered).toEqual([{ messageId: 'm1', threadId: 'w', provider: 'codex', model: 'gpt-5' }]);

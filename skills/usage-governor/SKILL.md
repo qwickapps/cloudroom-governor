@@ -3,11 +3,11 @@ name: usage-governor
 description: How the usage governor holds, paces and moves threads, and the `room-cli usage-governor` commands to check capacity, change a thread's tier, or start a thread at a chosen tier. Use when a message is held by the usage governor, when your thread was moved to another model, before starting many subagents, or when asked about model capacity, account usage or token budgets.
 ---
 
-# Usage governor
+# Optimus (usage governor)
 
 Every message that starts a turn passes through the usage governor. It decides per model
 whether the thread may start now. You do not need to ask it for permission; just start threads
-as usual. A held message shows "Usage governor: <reason>" on its queued card and starts on its
+as usual. A held message shows "Optimus: <reason>" on its queued card and starts on its
 own when a slot frees or the account's pace line opens.
 
 Each provider account is paced through its week (and each 5-hour window through its hours): day
@@ -33,17 +33,31 @@ counts as at least P1.
 room-cli usage-governor status            # slots, held threads, budget per model
 room-cli usage-governor status --json
 room-cli usage-governor explain self      # why this thread waits, and where it could run
+room-cli usage-governor preset list       # presets and the models each allows
+room-cli usage-governor thread-preset self lightweight   # let the governor pick a lighter model
 room-cli usage-governor pools             # each account and the lanes that draw on it
 room-cli usage-governor simulate --change '{"policies":[{"id":"codex","max_concurrent":10}]}'
                                           # what a change would do; nothing is applied
+room-cli usage-governor ask "why is the billing review waiting?"   # ask Optimus in plain words
+room-cli usage-governor logs --thread self --group waits,moves      # what happened to this thread
+room-cli usage-governor propose --title "Docs work on local Qwen first" \
+  --ops '[{"kind":"preset","input":{"id":"lightweight","lanes":"acp-hermes-agent:custom:qwen4-local:default_model, claude-code:claude-haiku-5-5"}}]' \
+  --why "Saves Claude's week; docs threads may wait a little when Qwen is busy"
+                                          # a change that waits on the Optimus page for the user's OK
+room-cli usage-governor changes --status proposed                   # changes waiting for the OK
+room-cli usage-governor sources           # where each harness model is spent (account, local, free, api)
 room-cli usage-governor priority self 3   # mark this thread as background loop work
 room-cli usage-governor spawn --provider opencode --model <model> --priority 2 \
   --parent-self --title "Worker 1" --prompt "…"
 ```
 
+A preset says how capable your model must be; priority says who goes first. They are separate.
+If the user or your parent picked your model, it is never changed. From inside a thread you can
+move yourself to a less capable preset, not a more capable one.
+
 `priority` takes effect from the thread's next start. From inside a thread you can only lower
 your own tier (a higher number). P0, other threads' tiers, policies and settings are for the user,
-from the Usage governor page or a terminal; those commands are refused from a thread.
+from the Optimus page or a terminal; those commands are refused from a thread.
 
 ## Good practice
 
@@ -54,3 +68,6 @@ from the Usage governor page or a terminal; those commands are refused from a th
   lost.
 - Do not change policies or settings unless the user asked you to. To show the user what a
   change would do first, run `simulate`; it applies nothing.
+- When you think a change would help, `propose` it with a plain title and one sentence on the
+  trade-off. It is forecast and waits on the Optimus page; only the user applies it, and every
+  applied change can be undone from History. `ask` with a request in words also only proposes.

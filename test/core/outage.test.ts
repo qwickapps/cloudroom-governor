@@ -108,7 +108,7 @@ describe('provider outages', () => {
     ctx.clock.advance(3000);
     const d = await ctx.core.decide(input('lead-2', { parentThreadId: 'lead', providerId: 'claude-code', model: 'some-model' }));
     expect(d).toMatchObject({ action: 'wait', reason: expect.stringContaining('claude-code is down') });
-    expect(ctx.cloud.moved).toEqual([{ threadId: 'lead-2', providerId: 'codex', model: null }]);
+    expect(ctx.cloud.moved).toEqual([{ threadId: 'lead-2', providerId: 'codex', model: 'gpt-6-astra' }]);
     expect(events(ctx.core, 'rerouted')[0]!.detail).toMatch(/claude-code is down/);
   });
 

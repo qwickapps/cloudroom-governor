@@ -18,14 +18,14 @@ dependency (`zod`) and builds the server and the pages itself, so there is nothi
 2. Enter `https://github.com/qwickapps/cloudroom-governor` (the default branch), or
    `https://github.com/qwickapps/cloudroom-governor@<branch-or-commit>` for a specific ref.
 3. Review the request and approve it.
-4. A **Usage governor** page appears in the sidebar.
+4. An **Optimus** page appears in the sidebar.
 
 From a terminal on the same machine, `room-cli plugin install https://github.com/qwickapps/cloudroom-governor`
 does the same, and also waits for your approval in the app.
 
 ## First setup
 
-1. Open **Usage governor → Settings**.
+1. Open **Optimus → Settings**.
 2. Check the `local-qwen` policy matches how your local Qwen threads run. It matches any provider
    whose model id contains `qwen`. If your threads use another model id, change the model pattern
    (or set the provider, e.g. `opencode`, to make it more specific).
