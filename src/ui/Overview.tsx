@@ -1,5 +1,5 @@
 import type { ChangeRecord } from '../core/changes.js';
-import { modelLabel, providerLabel, PRIORITY_NAMES } from '../core/labels.js';
+import { modelLabel, providerLabel, PRIORITY_NAMES, shortTitle } from '../core/labels.js';
 import type { PolicyStats, StatusSnapshot, ThreadRow } from '../core/stats.js';
 import { ChangeCard } from './ChangeCard.js';
 import { useAsk } from './OptimusAsk.js';
@@ -314,7 +314,7 @@ function WaitingRow({ t, go }: { t: ThreadRow; go: Go }) {
   return (
     <div className="op-list-row">
       <div className="op-grow">
-        <div className="op-h3 op-ellipsis">{t.title ?? 'Untitled thread'}</div>
+        <div className="op-h3 op-ellipsis">{shortTitle(t.title) ?? 'Untitled thread'}</div>
         <div className="op-small">
           {t.preset ? `${t.preset} preset · ` : ''}
           {PRIORITY_NAMES[t.priority as 0]} priority{t.reason ? ` · ${t.reason}` : ''}

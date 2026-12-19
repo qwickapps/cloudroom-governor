@@ -62,10 +62,10 @@ async function backend(opts: { complete?: Complete | null } = {}) {
   });
   await createPlugin({ clock, complete: opts.complete ?? null })(host.bb);
   const hook = host.harness.registrations.hooks['message.dispatch']!;
-  const dispatch = (id: string, over: { parent?: string; origin?: string } = {}) =>
+  const dispatch = (id: string, over: { parent?: string; origin?: string; title?: string } = {}) =>
     hook(
       makeMessageDispatchHookContext({
-        thread: { id, title: `Thread ${id}`, parentThreadId: over.parent ?? null, originPluginId: over.origin ?? null },
+        thread: { id, title: over.title ?? `Thread ${id}`, parentThreadId: over.parent ?? null, originPluginId: over.origin ?? null },
         requestedExecution: { providerId: 'opencode', model: 'qwen3-coder-30b' },
         parentThreadId: over.parent ?? null,
         originPluginId: over.origin ?? null,
@@ -175,7 +175,11 @@ describe('threads', () => {
     }
     const view = await open('threads/d', b);
     await screen.findByTestId('optimus-threads');
-    await waitFor(() => expect(screen.getByRole('heading', { level: 2, name: /shared slots|slots/i })).toBeTruthy());
+    // The heading names the thread; the sentence under it says why it waits.
+    await waitFor(() => expect(screen.getByRole('heading', { level: 2, name: 'Thread d' })).toBeTruthy());
+    expect(screen.getByText(/shared slots|slots/i, { selector: '.op-lead' })).toBeTruthy();
+    // A list line in plain words, not policy and priority names.
+    expect(screen.getAllByText(/^Waiting (a moment|\d+ min) for room/).length).toBeGreaterThan(0);
     expect(screen.getByText('What you can do')).toBeTruthy();
     fireEvent.change(screen.getByLabelText('Priority'), { target: { value: '0' } });
     await waitFor(() => expect(view.inspection.rpcCalls.some((c) => c.method === 'changes.apply')).toBe(true));
@@ -185,6 +189,23 @@ describe('threads', () => {
     await b.host.harness.callRpc('changes.undo', { id: changes.changes[0]!.id });
     const ex = (await b.host.harness.callRpc('threads.explain', { threadId: 'd' })) as { priority: number };
     expect(ex.priority).toBe(2);
+  });
+
+  it('keeps a long first message out of the title, and says plainly what each thread is doing (Raaj, Dec 19)', async () => {
+    const b = await backend();
+    const long =
+      'Hi Claude, can you look at the failing CI on the governor repo and fix the flaky delivery test? It fails about one in five runs, and the log is attached below with the full trace.';
+    await b.dispatch('long', { title: long });
+    await open('threads/long', b);
+    await screen.findByTestId('optimus-threads');
+    const heading = await screen.findByRole('heading', { level: 2, name: /^Can you look at the failing CI/ });
+    expect(heading.textContent!.length).toBeLessThanOrEqual(65);
+    expect(screen.getByText('What it was asked')).toBeTruthy();
+    expect(screen.getByText(long)).toBeTruthy();
+    // The list: the short title and one plain line, no policy or priority jargon.
+    const row = screen.getByRole('button', { name: /Can you look at the failing CI/ });
+    expect(row.textContent).toMatch(/Working on .+ for (a moment|\d+ min)/);
+    expect(row.textContent).not.toMatch(/priority/);
   });
 });
 

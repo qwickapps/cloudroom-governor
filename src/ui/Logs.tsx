@@ -1,7 +1,7 @@
 import { useRealtime } from '@cloudroom-dev/plugin-sdk/app';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { LogPage, LogRow } from '../core/logs.js';
-import { PRIORITY_NAMES } from '../core/labels.js';
+import { PRIORITY_NAMES, shortTitle } from '../core/labels.js';
 import type { StatusSnapshot } from '../core/stats.js';
 import type { ModelPolicy, Priority } from '../core/types.js';
 import { when } from './format.js';
@@ -144,10 +144,10 @@ export function Logs({ go, thread }: { go: Go; thread: string | null }) {
             <span className="op-muted">Thread</span>
             <select className="op-select" value={threadId} onChange={(e) => setThreadId(e.target.value)}>
               <option value="">Every thread</option>
-              {threadId && !knownThread && <option value={threadId}>{rows.find((r) => r.thread_id === threadId)?.title ?? 'This thread'}</option>}
+              {threadId && !knownThread && <option value={threadId}>{shortTitle(rows.find((r) => r.thread_id === threadId)?.title) ?? 'This thread'}</option>}
               {threads.map((t) => (
                 <option key={t.thread_id} value={t.thread_id}>
-                  {t.title ?? t.thread_id}
+                  {shortTitle(t.title) ?? t.thread_id}
                 </option>
               ))}
             </select>
@@ -213,7 +213,7 @@ export function Logs({ go, thread }: { go: Go; thread: string | null }) {
                     <td>
                       {e.thread_id ? (
                         <button type="button" className="op-link" style={{ fontSize: 13, textAlign: 'left' }} onClick={() => go(`threads/${encodeURIComponent(e.thread_id!)}`)}>
-                          {e.title ?? 'A thread'}
+                          {shortTitle(e.title) ?? 'A thread'}
                         </button>
                       ) : (
                         <span className="op-muted">–</span>

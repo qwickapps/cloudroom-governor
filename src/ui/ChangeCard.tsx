@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import type { ChangeLine, ChangeRecord, Forecast } from '../core/changes.js';
-import { providerLabel } from '../core/labels.js';
+import { providerLabel, shortTitle } from '../core/labels.js';
 import { pct0, when } from './format.js';
 import { ErrorNote, Pill, useGov } from './shared.js';
 
@@ -39,7 +39,7 @@ export function ChangeLines({ lines }: { lines: ChangeLine[] }) {
 
 export function ForecastView({ forecast }: { forecast: Forecast }) {
   const moved = forecast.pools.filter((p) => p.before !== p.after || p.slackBefore !== p.slackAfter);
-  const name = (t: { title: string | null }) => t.title ?? 'untitled thread';
+  const name = (t: { title: string | null }) => shortTitle(t.title) ?? 'untitled thread';
   return (
     <div className="op-stack">
       <div className="op-metrics">

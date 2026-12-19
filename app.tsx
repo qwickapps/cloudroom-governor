@@ -17,6 +17,7 @@ import { OPTIMUS, OPTIMUS_LEGAL, OptimusMark } from './src/ui/product.js';
 import { LegalPage } from './src/ui/brand/LegalPage.js';
 import { useGov, useHostTheme, useLive, usePanelBox, type Go, type PanelBox } from './src/ui/shared.js';
 import { Threads } from './src/ui/Threads.js';
+import { shortTitle } from './src/core/labels.js';
 
 export const PANEL_PATH = 'governor';
 
@@ -131,7 +132,7 @@ function Shell({ subPath, parts }: { subPath: string; parts: OpParts }) {
   const thread = route.tab === 'threads' && route.rest ? [...(snap?.running ?? []), ...(snap?.waiting ?? [])].find((t) => t.thread_id === route.rest) : undefined;
   const tabName = TABS.find((t) => t.id === route.tab)?.name ?? 'Overview';
   const looking = route.tab === 'threads' && route.rest ? `the Threads page, thread ${route.rest}${thread?.title ? ` ("${thread.title}")` : ''}` : `the ${tabName} page`;
-  const contextLabel = route.tab === 'threads' && route.rest ? `Thread: ${thread?.title ?? 'this thread'}` : null;
+  const contextLabel = route.tab === 'threads' && route.rest ? `Thread: ${shortTitle(thread?.title) ?? 'this thread'}` : null;
   const badge = (id: string) => (id === 'threads' ? (counts.data?.waiting ?? 0) : id === 'history' ? (counts.data?.proposed ?? 0) : 0);
 
   let page: ReactNode;

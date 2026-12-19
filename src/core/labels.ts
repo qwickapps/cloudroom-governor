@@ -160,3 +160,31 @@ export function laneLabel(l: { provider: string; model: string | null }): string
   if (!l.model || l.model === '*') return providerLabel(l.provider);
   return `${modelLabel(l.model)} (${providerLabel(l.provider)})`;
 }
+
+/**
+ * A thread's title kept short for lists and headings. Cloudroom titles a thread with its first
+ * message, which can be a paragraph: this keeps its first sentence (or line) in plain words,
+ * without markdown, links or a greeting, and cuts it at a word near `max` characters.
+ */
+export function shortTitle(title: string | null | undefined, max = 64): string | null {
+  if (!title) return null;
+  const plain = title
+    .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/`([^`]*)`/g, '$1')
+    .replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1')
+    .replace(/https?:\/\/\S+/g, ' ')
+    .replace(/^[\s#>*-]+/gm, '')
+    .replace(/[*_~]+/g, '');
+  let line = plain.split(/\n+/).map((l) => l.trim()).find(Boolean) ?? '';
+  line = line.replace(/^(hey|hi|hello)\b[^,.!]{0,20}[,.!]\s*/i, '');
+  const sentence = /^(.+?[.!?])(\s|$)/.exec(line);
+  let s = (sentence && sentence[1]!.length >= 12 ? sentence[1]! : line).replace(/\s+/g, ' ').trim();
+  s = s.replace(/[.:;,]+$/, '');
+  if (s.length > max) {
+    const cut = s.slice(0, max + 1);
+    const space = cut.lastIndexOf(' ');
+    s = (space > max * 0.6 ? cut.slice(0, space) : s.slice(0, max)).replace(/[\s,;:.-]+$/, '') + '…';
+  }
+  if (s) s = s[0]!.toUpperCase() + s.slice(1);
+  return s || null;
+}

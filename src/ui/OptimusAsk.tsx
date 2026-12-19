@@ -5,6 +5,7 @@ import type { StatusSnapshot } from '../core/stats.js';
 import { AskDock, type AskLayout, type AskTurn } from './ask/AskDock.js';
 import { ChangeCard } from './ChangeCard.js';
 import { useGov, type Go } from './shared.js';
+import { shortTitle } from '../core/labels.js';
 
 /** Open the Ask panel from anywhere on the page, optionally with a message to send. */
 export const AskContext = createContext<(text?: string) => void>(() => undefined);
@@ -61,7 +62,7 @@ export function OptimusAsk({
   const waiting = snap?.waiting[0];
   const prompts = useMemo(
     () => [
-      waiting ? `Why is ${waiting.title ?? 'the first waiting thread'} waiting?` : 'Is anything waiting right now?',
+      waiting ? `Why is ${shortTitle(waiting.title, 40) ?? 'the first waiting thread'} waiting?` : 'Is anything waiting right now?',
       'Which account is closest to its limit, and when does it reset?',
       'Keep background work off Claude until the week resets.',
       'Let Lightweight work try the local model first.',

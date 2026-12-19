@@ -604,6 +604,13 @@
   background: var(--op-accent-bg);
   border-color: var(--op-accent-soft);
 }
+.op-why-steps > summary {
+  cursor: pointer;
+  list-style-position: inside;
+}
+.op-why-steps[open] > summary {
+  margin-bottom: 12px;
+}
 .op-steps {
   display: flex;
   flex-direction: column;

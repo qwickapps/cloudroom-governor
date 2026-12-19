@@ -1,18 +1,29 @@
 import { useState } from 'react';
 import type { ChangeOp, ChangeRecord } from '../core/changes.js';
 import type { Explanation } from '../core/insight.js';
-import { laneLabel, PRIORITY_HELP, PRIORITY_NAMES } from '../core/labels.js';
+import { laneLabel, PRIORITY_HELP, PRIORITY_NAMES, shortTitle } from '../core/labels.js';
 import type { Preset } from '../core/presets.js';
 import type { StatusSnapshot, ThreadRow } from '../core/stats.js';
 import type { Priority } from '../core/types.js';
-import { at, inTime } from './format.js';
+import { at, forWords, inTime } from './format.js';
 import { useAsk } from './OptimusAsk.js';
 import { Card, ErrorNote, Loading, Pill, useGov, useLive, type Go } from './shared.js';
 
-function threadMeta(t: ThreadRow, presets: Preset[], snap: StatusSnapshot): string {
-  const preset = t.preset ? (presets.find((p) => p.id === t.preset)?.name ?? t.preset) : null;
-  const lane = snap.policies.find((p) => p.policy.id === t.policy_id)?.policy.display_name ?? t.policy_id;
-  return [preset, lane, `${PRIORITY_NAMES[t.priority as Priority]} priority`].filter(Boolean).join(' · ');
+/** Where a thread runs, in a few words: the model alone ("Claude Opus"), else its harness. */
+function whereWords(t: { provider: string | null; model: string | null }): string | null {
+  return t.provider ? laneLabel({ provider: t.provider, model: t.model }).split(' (')[0]! : null;
+}
+
+/** One plain line on what a thread is doing now. */
+export function threadLine(t: ThreadRow, waiting: boolean, snap: StatusSnapshot): string {
+  const span = forWords(snap.generatedAt - t.since);
+  const where = whereWords(t);
+  if (waiting) {
+    const account = snap.policies.find((p) => p.policy.id === t.policy_id)?.policy.display_name ?? where;
+    return account ? `Waiting ${span} for room on ${account}` : `Waiting ${span} for room`;
+  }
+  if (t.status === 'preempting') return 'Stopping to make room for more urgent work';
+  return where ? `Working on ${where} for ${span}` : `Working for ${span}`;
 }
 
 export function Threads({ go, selected }: { go: Go; selected: string | null }) {
@@ -40,13 +51,14 @@ export function Threads({ go, selected }: { go: Go; selected: string | null }) {
             {rows.map(({ t, waiting }) => (
               <button key={t.thread_id} type="button" className="op-thread-btn" aria-current={t.thread_id === current ? 'true' : undefined} onClick={() => go(`threads/${encodeURIComponent(t.thread_id)}`)}>
                 <span className="op-grow">
-                  <span className="op-h3 op-ellipsis" style={{ display: 'block' }}>
-                    {t.title ?? 'Untitled thread'}
+                  <span className="op-h3 op-ellipsis" style={{ display: 'block' }} title={t.title ?? undefined}>
+                    {shortTitle(t.title) ?? 'Untitled thread'}
                   </span>
                   <span className="op-muted op-ellipsis" style={{ display: 'block' }}>
-                    {threadMeta(t, presets.data ?? [], snap)}
+                    {threadLine(t, waiting, snap)}
                   </span>
                 </span>
+                {t.priority === 0 && <Pill tone="warn">Urgent</Pill>}
                 <Pill tone={waiting ? 'warn' : 'ok'}>{waiting ? 'Waiting' : t.status === 'preempting' ? 'Stopping' : 'Running'}</Pill>
               </button>
             ))}
@@ -83,7 +95,8 @@ function WhyPanel({ threadId, presets, go }: { threadId: string; presets: Preset
       setBusy(null);
     }
   };
-  const name = e.title ?? 'This thread';
+  const name = shortTitle(e.title) ?? 'This thread';
+  const shortened = !!e.title && name !== e.title.trim();
   const preset = e.preset;
   const okAlts = e.alternatives.filter((a) => a.ok).slice(0, 2);
   const waiting = e.state === 'waiting';
@@ -118,27 +131,36 @@ function WhyPanel({ threadId, presets, go }: { threadId: string; presets: Preset
   return (
     <Card className="op-stack-lg" label="op-why-h">
       <div className="op-stack">
-        <p className="op-muted">
-          {name} · {preset ? preset.name : 'No preset'} · {e.priority === null ? 'priority not set' : `${PRIORITY_NAMES[e.priority]} priority`}
-        </p>
-        <h2 id="op-why-h" className="op-h1-sm">
-          {e.summary}
+        <h2 id="op-why-h" className="op-h1-sm" title={e.title ?? undefined}>
+          {name}
         </h2>
-        {e.waiting && <p className="op-small">Waiting since {at(e.waiting.since)}.</p>}
+        <p className="op-lead">{e.summary}</p>
+        <p className="op-muted">
+          {[preset ? preset.name : null, e.priority === null ? null : `${PRIORITY_NAMES[e.priority]} priority`, e.waiting ? `waiting since ${at(e.waiting.since)}` : null].filter(Boolean).join(' · ')}
+        </p>
+        {shortened && (
+          <details className="op-small">
+            <summary>What it was asked</summary>
+            <p style={{ whiteSpace: 'pre-wrap', marginTop: 6 }}>{e.title}</p>
+          </details>
+        )}
       </div>
-      <ol className="op-steps">
-        {steps.map((s, i) => (
-          <li key={i} className="op-step">
-            <span className={`op-step-n${s.ok === true ? ' op-ok' : s.ok === false ? ' op-held' : ''}`} aria-hidden="true">
-              {i + 1}
-            </span>
-            <div>
-              <div className="op-h3">{s.title}</div>
-              <div className="op-small">{s.body}</div>
-            </div>
-          </li>
-        ))}
-      </ol>
+      <details className="op-why-steps" open={waiting}>
+        <summary className="op-h3">How Optimus decided</summary>
+        <ol className="op-steps">
+          {steps.map((s, i) => (
+            <li key={i} className="op-step">
+              <span className={`op-step-n${s.ok === true ? ' op-ok' : s.ok === false ? ' op-held' : ''}`} aria-hidden="true">
+                {i + 1}
+              </span>
+              <div>
+                <div className="op-h3">{s.title}</div>
+                <div className="op-small">{s.body}</div>
+              </div>
+            </li>
+          ))}
+        </ol>
+      </details>
 
       <ErrorNote error={error} />
       {done && (

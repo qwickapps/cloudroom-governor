@@ -66,6 +66,9 @@ export interface ThreadRow {
   tokens: number;
   /** The thread's preset, when it has one. */
   preset: string | null;
+  /** The harness and model it runs on now (where Optimus moved it, if it did). */
+  provider: string | null;
+  model: string | null;
 }
 
 export interface StatusSnapshot {
@@ -181,16 +184,18 @@ export function snapshot(gov: GovernorCore, opts: { eventsLimit?: number; hostPr
   const running = db
     .prepare(
       `SELECT l.thread_id, l.policy_id, l.priority, l.role, c.title, c.project_id, l.acquired_at AS since, l.status, NULL AS reason, c.preset,
+              COALESCE(tl.current_provider, c.provider) AS provider, CASE WHEN tl.thread_id IS NOT NULL THEN tl.current_model ELSE c.model END AS model,
               (SELECT COALESCE(SUM(u.tokens_used), 0) FROM usage_ledger u WHERE u.thread_id = l.thread_id AND u.policy_id = l.policy_id) AS tokens
-       FROM leases l LEFT JOIN thread_class c ON c.thread_id = l.thread_id
+       FROM leases l LEFT JOIN thread_class c ON c.thread_id = l.thread_id LEFT JOIN thread_lanes tl ON tl.thread_id = l.thread_id
        ORDER BY l.priority, l.acquired_at`,
     )
     .all() as ThreadRow[];
   const waiting = db
     .prepare(
       `SELECT w.thread_id, w.policy_id, w.priority, w.role, c.title, c.project_id, w.first_seen_at AS since, 'waiting' AS status, w.reason, c.preset,
+              COALESCE(tl.current_provider, c.provider) AS provider, CASE WHEN tl.thread_id IS NOT NULL THEN tl.current_model ELSE c.model END AS model,
               (SELECT COALESCE(SUM(u.tokens_used), 0) FROM usage_ledger u WHERE u.thread_id = w.thread_id AND u.policy_id = w.policy_id) AS tokens
-       FROM waiters w LEFT JOIN thread_class c ON c.thread_id = w.thread_id
+       FROM waiters w LEFT JOIN thread_class c ON c.thread_id = w.thread_id LEFT JOIN thread_lanes tl ON tl.thread_id = w.thread_id
        WHERE w.last_asked_at >= ?
        ORDER BY w.priority, w.first_seen_at LIMIT 500`,
     )

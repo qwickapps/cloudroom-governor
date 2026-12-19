@@ -5,6 +5,12 @@
 - **One way into Ask:** the overview's own "Ask Optimus anything" box is gone; the Ask Optimus
   button at the bottom right (and Cmd/Ctrl+K) opens the panel on every page, with its suggested
   questions. "Ask about this thread" and "Change this proposal" still open it with the question.
+- **Threads, plainer:** each thread shows a short title (its first sentence, without markdown,
+  links or a greeting) and one plain line on what it is doing now, such as "Working on Claude
+  Opus for 12 min" or "Waiting 4 min for room on Claude Code". A thread's page leads with that
+  short title and why it runs or waits; the full first message sits under "What it was asked",
+  and the step-by-step reasons fold away under "How Optimus decided" (open while it waits). The
+  same short titles are used in the overview, logs, Ask and change cards.
 
 ## 0.6.1 (unreleased)
 

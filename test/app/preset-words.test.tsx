@@ -22,3 +22,21 @@ describe('preset model cards', () => {
     expect(providerLabel('acp-hermes-agent')).toBe('Hermes agent');
   });
 });
+
+describe('thread words (Raaj, Dec 19)', () => {
+  it('keeps a title to its first sentence, in plain words, cut at a word', async () => {
+    const { shortTitle } = await import('../../src/core/labels.js');
+    expect(shortTitle('## Build the usage governor\n\nWe need a plugin that...')).toBe('Build the usage governor');
+    expect(shortTitle('fix bug')).toBe('Fix bug');
+    expect(shortTitle('Look at [the PR](https://github.com/x/y/pull/4) and `server.ts`. Then more.')).toBe('Look at the PR and server.ts');
+    const cut = shortTitle('Refactor the **settings page** so that every field has a label, a short help line, an inline error message and the save button stays visible')!;
+    expect(cut.endsWith('…')).toBe(true);
+    expect(cut.length).toBeLessThanOrEqual(65);
+    expect(shortTitle(null)).toBeNull();
+  });
+
+  it('says how long in plain words', async () => {
+    const { forWords } = await import('../../src/ui/format.js');
+    expect([forWords(20_000), forWords(4 * 60_000), forWords(80 * 60_000), forWords(3 * 86_400_000)]).toEqual(['a moment', '4 min', '1 h 20 min', '3 days']);
+  });
+});

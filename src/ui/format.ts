@@ -61,6 +61,19 @@ export function inTime(t: number, now = Date.now()): string {
   return `in ${Math.round(ms / 86_400_000)} days`;
 }
 
+/** How long something has gone on, in plain words: "a moment", "4 min", "1 h 20 min", "2 days". */
+export function forWords(ms: number): string {
+  const min = Math.round(Math.max(0, ms) / 60_000);
+  if (min < 1) return 'a moment';
+  if (min < 60) return `${min} min`;
+  if (min < 48 * 60) {
+    const h = Math.floor(min / 60);
+    const m = min % 60;
+    return m ? `${h} h ${m} min` : `${h} h`;
+  }
+  return `${Math.round(min / 1440)} days`;
+}
+
 /** "1 thread" / "3 threads". */
 export function count(n: number, one: string, many = `${one}s`): string {
   return `${n} ${n === 1 ? one : many}`;
