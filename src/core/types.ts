@@ -124,7 +124,9 @@ export type EventKind =
   | 'stall_restarted'
   | 'stall_escalated'
   | 'stall_left'
-  | 'director_stalled';
+  | 'director_stalled'
+  | 'provider_down'
+  | 'provider_up';
 
 export interface GovernorEvent {
   id: number;

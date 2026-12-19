@@ -112,6 +112,14 @@ export interface GovernorSettings {
   recovery_storm_limit: number;
   /** Also retry P1 threads (a person's own); off, the person sees the failure and decides. */
   recovery_retry_interactive: boolean;
+  /** This many network or provider failures in a row on one provider mark it down. */
+  outage_failures: number;
+  /** ...counted within this long of the first of them; also how long after a pause one failure sends it back down. */
+  outage_window_ms: number;
+  /** A provider marked down is avoided this long; it doubles each time it fails again right after. */
+  outage_cooldown_ms: number;
+  /** Longest a provider is avoided in one go; at least `outage_cooldown_ms`. */
+  outage_cooldown_max_ms: number;
   /** Stop and restart a running turn that makes no progress (P1 only with recovery_retry_interactive; the Director always). */
   stall_enabled: boolean;
   /** A running turn with no new items, output or token use for this long is stalled. */
@@ -174,6 +182,10 @@ export const DEFAULT_SETTINGS: GovernorSettings = {
   recovery_backoff_max_ms: 900_000,
   recovery_storm_limit: 12,
   recovery_retry_interactive: false,
+  outage_failures: 3,
+  outage_window_ms: 600_000,
+  outage_cooldown_ms: 300_000,
+  outage_cooldown_max_ms: 3_600_000,
   stall_enabled: true,
   stall_after_ms: 600_000,
   stall_max_restarts: 2,
@@ -241,6 +253,10 @@ const VALIDATORS: Record<keyof GovernorSettings, Validator> = {
   recovery_backoff_max_ms: isInt(1000, 86_400_000),
   recovery_storm_limit: isInt(1, 1000),
   recovery_retry_interactive: isBool,
+  outage_failures: isInt(1, 100),
+  outage_window_ms: isInt(10_000, 86_400_000),
+  outage_cooldown_ms: isInt(10_000, 86_400_000),
+  outage_cooldown_max_ms: isInt(10_000, 86_400_000),
   stall_enabled: isBool,
   stall_after_ms: isInt(60_000, 86_400_000),
   stall_max_restarts: isInt(0, 10),
@@ -275,6 +291,13 @@ export function updateSettings(db: DB, patch: Record<string, unknown>): Governor
     else {
       const e = validate(v);
       if (e) errors.push(`${k} ${e}`);
+    }
+  }
+  if (!errors.length) {
+    // Settings that only make sense together, checked against what they would be after the update.
+    const next = { ...getSettings(db), ...patch } as GovernorSettings;
+    if (next.outage_cooldown_max_ms < next.outage_cooldown_ms) {
+      errors.push(`outage_cooldown_max_ms (${next.outage_cooldown_max_ms}) must be at least outage_cooldown_ms (${next.outage_cooldown_ms})`);
     }
   }
   if (errors.length) throw new SettingsError(errors.join('; '));
