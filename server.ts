@@ -13,6 +13,7 @@ import { GovernorCore, msg, systemClock, type Clock, type CloudroomPort, type Di
 import { explain, pools, simulate, type Change } from './src/core/insight.js';
 import { readingFromUsageLimits } from './src/core/quota.js';
 import type { FailedTurn } from './src/core/recovery.js';
+import type { TurnActivity } from './src/core/stall.js';
 import {
   coercePolicyInput,
   deletePolicy,
@@ -142,7 +143,101 @@ export function sdkPort(bb: RoomPluginApi): CloudroomPort {
     async compactThread(threadId) {
       await bb.sdk.threads.compact({ threadId });
     },
+    async turnActivity(threadId) {
+      const [progress, watchdog] = await Promise.all([
+        bb.sdk.threads.events.list({ threadId, types: PROGRESS_EVENTS, order: 'desc', limit: '1' }),
+        bb.sdk.threads.events.list({ threadId, types: ['system/provider-turn-watchdog'], order: 'desc', limit: '1' }),
+      ]);
+      return turnActivityFrom(progress[0], watchdog[0]);
+    },
+    async turnWaitingOn(threadId) {
+      const [thread, pending] = await Promise.all([bb.sdk.threads.get({ threadId }), bb.sdk.threads.interactions.list({ threadId })]);
+      return waitingOnFrom(thread, pending);
+    },
+    async threadGoal(threadId) {
+      const rows = await bb.sdk.threads.events.list({ threadId, types: ['thread/goal/updated', 'thread/goal/cleared'], order: 'desc', limit: '1' });
+      return goalFrom(rows[0]);
+    },
+    async retryLatestTurn(threadId, sendAt, reason) {
+      await bb.sdk.threads.retry({ threadId, sendAt, reason });
+    },
   };
+}
+
+/**
+ * Thread events that show a turn moving: items starting and finishing, streamed output, tool and
+ * background progress, token use, turn events. The watchdog's own event and other system events
+ * are left out, so they never count as progress.
+ */
+const PROGRESS_EVENTS = [
+  'item/started',
+  'item/completed',
+  'item/agentMessage/delta',
+  'item/reasoning/textDelta',
+  'item/reasoning/summaryTextDelta',
+  'item/commandExecution/outputDelta',
+  'item/fileChange/outputDelta',
+  'item/mcpToolCall/progress',
+  'item/toolCall/progress',
+  'item/plan/delta',
+  'item/backgroundTask/progress',
+  'item/backgroundTask/completed',
+  'item/delegation/progress',
+  'item/delegation/completed',
+  'turn/started',
+  'turn/completed',
+  'turn/input/accepted',
+  'turn/diff/updated',
+  'turn/plan/updated',
+  'thread/tokenUsage/updated',
+  'thread/contextWindowUsage/updated',
+  'thread/compacted',
+] as const;
+
+const finite = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null);
+
+/** Read the newest progress event and the newest watchdog event of a thread into a `TurnActivity`. */
+export function turnActivityFrom(progress: unknown, watchdog: unknown): TurnActivity {
+  const p = progress as { seq?: unknown; createdAt?: unknown } | undefined;
+  const w = watchdog as { type?: unknown; data?: { firedAt?: unknown; lastActivityEventSequence?: unknown; thresholdMs?: unknown } } | undefined;
+  const wd = w?.type === 'system/provider-turn-watchdog' ? w.data : undefined;
+  const firedAt = finite(wd?.firedAt);
+  const lastActivitySeq = finite(wd?.lastActivityEventSequence);
+  return {
+    progressSeq: finite(p?.seq),
+    progressAt: finite(p?.createdAt),
+    watchdog: firedAt !== null && lastActivitySeq !== null ? { firedAt, lastActivitySeq, thresholdMs: finite(wd?.thresholdMs) ?? 0 } : null,
+  };
+}
+
+/** Why a quiet thread may be waiting rather than stuck, from its DTO and its pending interactions. */
+export function waitingOnFrom(thread: unknown, pending: unknown): string | null {
+  if (Array.isArray(pending) && pending.length > 0) {
+    return `${pending.length === 1 ? 'a question or approval' : `${pending.length} questions or approvals`} waiting for a person`;
+  }
+  const t = thread as
+    | { runtime?: { displayStatus?: unknown }; activeBackgroundAgentCount?: unknown; activeBackgroundCommandCount?: unknown; activeWorkflowCount?: unknown }
+    | null
+    | undefined;
+  const shown = t?.runtime?.displayStatus;
+  if (shown === 'host-reconnecting' || shown === 'waiting-for-host') return 'its machine is reconnecting';
+  if (shown === 'provisioning') return 'its environment is being set up';
+  const count = (v: unknown) => (typeof v === 'number' && v > 0 ? v : 0);
+  const counts: [number, string][] = [
+    [count(t?.activeBackgroundAgentCount), 'background agent'],
+    [count(t?.activeBackgroundCommandCount), 'background command'],
+    [count(t?.activeWorkflowCount), 'workflow'],
+  ];
+  const parts = counts.filter(([n]) => n > 0).map(([n, what]) => `${n} ${what}${n === 1 ? '' : 's'}`);
+  return parts.length ? `waiting on ${parts.join(', ')}` : null;
+}
+
+/** The thread's goal from its newest goal event, while it has one that isn't complete. */
+export function goalFrom(row: unknown): string | null {
+  const r = row as { type?: unknown; data?: { objective?: unknown; status?: unknown } } | undefined;
+  if (r?.type !== 'thread/goal/updated' || r.data?.status === 'complete') return null;
+  const o = r.data?.objective;
+  return typeof o === 'string' && o.trim() !== '' ? o.trim() : null;
 }
 
 /** Map Cloudroom's `turn.failed` event onto recovery's input. */
@@ -428,7 +523,7 @@ export function buildCli(bb: RoomPluginApi, core: GovernorCore, clock: Clock, ho
             lines.push('', 'not governed (no policy covers every model; the governor adds one by itself unless auto_policies is off or you deleted it):');
             for (const u of s.ungoverned) lines.push(`  ${u.provider}${u.models.length ? ` · seen: ${u.models.join(', ')}` : ''}`);
           }
-          lines.push('', 'The governor holds turn starts; a turn already running is not cut short except at a hard stop (P2/P3).');
+          lines.push('', 'The governor holds turn starts; a turn already running is not cut short except at a hard stop (P2/P3) or when it has stalled (restarted).');
           return { exitCode: 0, stdout: `${lines.join('\n')}\n` };
         },
       }),

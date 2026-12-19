@@ -16,6 +16,23 @@ Recovery from failed turns.
 - Settings: `recovery_enabled`, `recovery_max_attempts`, `recovery_backoff_ms`,
   `recovery_backoff_max_ms`, `recovery_storm_limit`, `recovery_retry_interactive`.
 
+Stalled turns and the Director.
+
+- A running turn with no progress for 10 minutes (no new items, output or token use), or one
+  Cloudroom's idle watchdog fired on with nothing since, is stopped and queued again with
+  `threads.retry` through the checkpoint, its reason restating the thread's goal. If Cloudroom
+  won't queue it, the thread is sent a message to carry on instead.
+- A turn waiting on a person's answer, background agents or commands, or its machine is not
+  counted as stalled.
+- At most 2 restarts per thread in 24 hours, and retries and restarts share the hourly storm
+  limit per policy. Past them, or when the turn can't be stopped twice, a `stall_escalated` event
+  and the turn is left for a person.
+- The Director is always watched and restarted (P1 threads only with
+  `recovery_retry_interactive`); each of its stalls also gets a `director_stalled` event.
+- A turn stopped on purpose (`manual-stop`) is no longer retried as a failure.
+- Settings: `stall_enabled`, `stall_after_ms`, `stall_max_restarts`. Stalls are recorded in
+  `recovery_attempts` (no migration).
+
 ## 0.4.0 (unreleased)
 
 Pools and reservations: one budget per upstream account, whatever lane its work comes through.

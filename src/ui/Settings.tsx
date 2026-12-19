@@ -92,6 +92,9 @@ const SETTING_LABELS: Record<keyof GovernorSettings, [string, string?]> = {
   recovery_backoff_max_ms: ['Longest wait between retries (ms)'],
   recovery_storm_limit: ['Most retries per policy in an hour', 'past this, failures are left for you'],
   recovery_retry_interactive: ['Also retry your own (P1) threads', 'off: you see the failure and decide'],
+  stall_enabled: ['Restart turns that stop making progress', 'stopped, then resumed through the same checkpoint; the Director always, your own (P1) threads only if retried above'],
+  stall_after_ms: ['A turn is stalled after this long with no progress (ms)', 'no new items, output or token use; Cloudroom\'s own idle watchdog counts too'],
+  stall_max_restarts: ['Most restarts of one thread in 24 hours', 'past this, the stall is left for you'],
 };
 
 export function SettingsView() {

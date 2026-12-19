@@ -57,6 +57,17 @@ port (`test/helpers.ts`):
   settings and event log as they were; an invalid change is refused; and the upgrade from 0.3
   marks only the seeded local Qwen policy local.
 
+- `stall.test.ts`: stalled turns: no reading before a minute and at most one a minute, the
+  stall threshold and `stall_after_ms`, a new progress event or token growth starting the clock
+  again (also with an event clock behind ours), Cloudroom's idle watchdog (and one from an
+  earlier turn or with progress after it ignored), a turn waiting on a person or background work,
+  the setting off, the stop and the restart with the goal restated, one restart per turn, the
+  per-thread cap over 24 hours and then `stall_escalated`, detection only with a cap of 0, the
+  storm guard, a failed stop asked again and escalated when it fails twice, the message fallback
+  and its failure, a thread gone or finished before the stop, unreadable events, a thread being
+  preempted, the Director (restarted with `director_stalled`, while a person's thread is left)
+  and a stop not retried as a failure.
+
 ## Replay (`test/replay`)
 
 `sim.ts` plays a week of fleet work through the real `GovernorCore` in 5-minute steps. Its

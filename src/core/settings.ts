@@ -112,6 +112,12 @@ export interface GovernorSettings {
   recovery_storm_limit: number;
   /** Also retry P1 threads (a person's own); off, the person sees the failure and decides. */
   recovery_retry_interactive: boolean;
+  /** Stop and restart a running turn that makes no progress (P1 only with recovery_retry_interactive; the Director always). */
+  stall_enabled: boolean;
+  /** A running turn with no new items, output or token use for this long is stalled. */
+  stall_after_ms: number;
+  /** Most restarts of one thread's stalled turns in 24 hours; past it, the stall is left for a person. */
+  stall_max_restarts: number;
 }
 
 export const DEFAULT_SETTINGS: GovernorSettings = {
@@ -166,6 +172,9 @@ export const DEFAULT_SETTINGS: GovernorSettings = {
   recovery_backoff_max_ms: 900_000,
   recovery_storm_limit: 12,
   recovery_retry_interactive: false,
+  stall_enabled: true,
+  stall_after_ms: 600_000,
+  stall_max_restarts: 2,
 };
 
 type Validator = (v: unknown) => string | null;
@@ -229,6 +238,9 @@ const VALIDATORS: Record<keyof GovernorSettings, Validator> = {
   recovery_backoff_max_ms: isInt(1000, 86_400_000),
   recovery_storm_limit: isInt(1, 1000),
   recovery_retry_interactive: isBool,
+  stall_enabled: isBool,
+  stall_after_ms: isInt(60_000, 86_400_000),
+  stall_max_restarts: isInt(0, 10),
 };
 
 export const SETTING_KEYS = Object.keys(VALIDATORS) as (keyof GovernorSettings)[];

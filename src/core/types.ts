@@ -120,7 +120,10 @@ export type EventKind =
   | 'auto_policy'
   | 'lane_manual'
   | 'retry_scheduled'
-  | 'recovery_escalated';
+  | 'recovery_escalated'
+  | 'stall_restarted'
+  | 'stall_escalated'
+  | 'director_stalled';
 
 export interface GovernorEvent {
   id: number;

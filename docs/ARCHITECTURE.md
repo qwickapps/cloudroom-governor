@@ -268,13 +268,66 @@ thread that is gone or already running again is left alone; P1 threads (a person
 retried with `recovery_retry_interactive`. Everything not retried gets a `recovery_escalated`
 event. The Director is P0 and is retried like other agent work.
 
-Not covered yet: turns that hang without failing, providers that are down before any turn fails
-there, and the governor or Cloudroom itself stopping.
+A turn stopped on purpose (`interruptionReason: 'manual-stop'`: a person, a preemption or a stall
+restart) is not retried, whoever stopped it decides what comes next.
+
+Not covered yet: providers that are down before any turn fails there, and the governor or
+Cloudroom itself stopping.
+
+## Stalled turns
+
+A turn that hangs never fails, so `turn.failed` never comes. The control loop
+(`GovernorCore.checkStalls`, helpers in `src/core/stall.ts`) watches every running governed turn
+(a lease in `running`, the thread `active`; a thread being stopped for a P0 or a hard stop is
+left alone):
+
+- **Progress.** At most once a minute per turn it reads the thread's newest progress event
+  (`threads.events.list`, newest first, limited to items starting and finishing, streamed output
+  and reasoning, tool, background and delegation progress, `turn/*`, `thread/tokenUsage/updated`,
+  `thread/contextWindowUsage/updated`, `thread/compacted`). The first read trusts the event's
+  `createdAt` (never later than now); after that a new `seq` means progress since the last read,
+  whatever the event's clock says. Token growth seen by the loop counts too.
+- **Stalled** when there was no progress for `stall_after_ms` (10 min) since the turn started or
+  last moved, or when Cloudroom's own idle watchdog (`system/provider-turn-watchdog`) fired during
+  this turn and no progress came after the last activity it had seen (its
+  `lastActivityEventSequence`).
+- **Waiting is not stalled.** Before acting, it reads the thread (`threads.get`) and its pending
+  interactions (`threads.interactions.list`): a question or approval waiting for a person,
+  background agents, commands or workflows (`activeBackgroundAgentCount`,
+  `activeBackgroundCommandCount`, `activeWorkflowCount`), or a machine reconnecting or being set
+  up (`runtime.displayStatus`) starts the clock again instead.
+- **Restart.** It reads the thread's status again (a turn that ended by itself is left alone),
+  stops the turn (`threads.stop`), then queues it again with `threads.retry` without a request id
+  (Cloudroom picks the thread's latest turn) and `sendAt` now, so the restart goes through
+  `message.dispatch` and waits for a slot and budget like any start. Its reason restates the
+  thread's goal when it has one (the newest `thread/goal/updated` event whose status isn't
+  `complete`): `Usage governor: restart 1 of 2 after no progress for 10 min; goal: ...`. The stop
+  comes first because `threads.stop` cancels retries already queued. If Cloudroom won't queue the
+  stopped turn again, the thread is sent a message to carry on (with its goal), which also goes
+  through the checkpoint. A `stall_restarted` event records it.
+- **Caps.** At most `stall_max_restarts` (2) restarts per thread in 24 hours; the storm guard
+  counts retries and restarts together per policy per hour against `recovery_storm_limit`. A stop
+  that fails is asked again on the next check; if it fails twice, a restart past either cap, or a
+  restart that can't be queued at all, gets a `stall_escalated` event and the turn is left running
+  for a person. `stall_max_restarts` 0 only detects.
+- **Who.** P2, P3 and P0 work. A person's own (P1) thread is left for them unless
+  `recovery_retry_interactive` is on. The Director (role `director`, from `p0_origin_plugins` or
+  trusted metadata) is always restarted, and each of its stalls also gets a `director_stalled`
+  event for the dashboard. No notification leaves the plugin.
+
+Each stalled turn is a row in `recovery_attempts` with `failure` `stall`, keyed
+`stall:<thread>:<lease start>`, so a turn is handled once; `action` is `restart`, `escalated`,
+`left` or `stop_failed`, and `attempt` the restart number. Reusing the table keeps one history of
+everything recovery did (and one storm guard) and needs no migration. The progress clock itself
+is kept in memory; after a reload it is rebuilt from the thread's events.
+
+Not done here: Cloudroom ending an idle turn itself (`interruptionReason: 'provider-turn-idle'`)
+arrives as `turn.failed` and is treated by failure recovery as an unknown failure (one retry).
 
 ## Scope: a start gate
 
 The governor decides when a turn may start, and on which lane. It does not cut short a running
-turn, apart from stopping P2/P3 threads at a hard stop or for a P0. The checkpoint itself can
+turn, apart from stopping P2/P3 threads at a hard stop or for a P0, and restarting a stalled turn. The checkpoint itself can
 only let a message proceed, wait or be rejected; the governor moves a thread to another lane
 with `threads.update` while the thread is idle and its message waits, and the message's retry
 then runs there.
@@ -297,7 +350,7 @@ per thread), `usage_ledger` (token deltas per policy), `quota_samples` and `quot
 usage readings), `quota_window_state` (per window: accepted reading, projection, latches),
 `budget_levels`, `window_rates` (learned use per running thread), `quota_day_burn` and
 `thread_day_burn` (daily caps), `thread_lanes` (threads moved off their home lane),
-`auto_policy_seen`, `recovery_attempts` (each failed turn and what was done), `reservations` (forecast turns per running thread and account pool),
+`auto_policy_seen`, `recovery_attempts` (each failed or stalled turn and what was done), `reservations` (forecast turns per running thread and account pool),
 `host_accounts` (which account each provider is signed in to per machine), `governor_events`,
 `governor_settings`. Events and the ledger are pruned after
 `retention_days`.
@@ -332,5 +385,12 @@ fake host in `@cloudroom-dev/plugin-sdk/testing`), not against a running install
 - After `turn.failed` the thread reads `error` or `idle`, not `active`; `threads.retry` with a
   `sendAt` queues the retry and dispatches it through `message.dispatch` at that time.
 - Director threads have `originPluginId: 'director'` and Automations threads `'automations'`.
+- A stalled turn: `threads.events.list` filtered by `types`, `order: 'desc'`, returns rows with
+  `seq` and `createdAt`; `system/provider-turn-watchdog` carries `firedAt` and
+  `lastActivityEventSequence`; `threads.stop` on a running turn makes it idle and cancels queued
+  retries; `threads.retry` with no `turnRequestId` queues the thread's latest (stopped) turn again,
+  waiting while the thread is still stopping. If it refuses a stopped turn, the governor sends a
+  message instead. A stop by `threads.stop` is not reported as a `turn.failed`, or if it is, with
+  `interruptionReason: 'manual-stop'`.
 
 The live check (`scripts/validate-live.mjs`) exercises all of these on a real install.

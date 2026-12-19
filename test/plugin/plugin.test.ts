@@ -1,6 +1,6 @@
 import { createFakePluginHost, makeMessageDispatchHookContext, makeThreadResponse, makeTurnFailedEvent } from '@cloudroom-dev/plugin-sdk/testing';
 import { afterEach, describe, expect, it } from 'vitest';
-import { createPlugin } from '../../server.js';
+import { createPlugin, goalFrom, turnActivityFrom, waitingOnFrom } from '../../server.js';
 import type { StatusSnapshot } from '../../src/core/stats.js';
 import { FakeClock } from '../helpers.js';
 
@@ -12,9 +12,9 @@ type Status = 'active' | 'idle' | 'error';
  */
 async function load() {
   const clock = new FakeClock();
-  const threads = new Map<string, { status: Status; tokens: number | null; cached: number; metadata: Record<string, unknown> }>();
+  const threads = new Map<string, { status: Status; tokens: number | null; cached: number; metadata: Record<string, unknown>; goal?: string }>();
   const sent: { threadId: string; text: string }[] = [];
-  const retries: { threadId: string; turnRequestId?: string; sendAt?: number }[] = [];
+  const retries: { threadId: string; turnRequestId?: string; sendAt?: number; reason?: string }[] = [];
   const usage: Record<string, unknown> = {};
   const hostProviders: string[] = ['claude-code', 'codex', 'opencode', 'pi'];
   const thread = (id: string) => {
@@ -37,14 +37,18 @@ async function load() {
         },
         getPluginMetadata: ({ threadId }) => thread(threadId).metadata,
         events: {
-          list: ({ threadId }) => {
+          list: ({ threadId, types }) => {
             const t = thread(threadId);
+            if (types?.includes('thread/goal/updated')) {
+              return t.goal ? [{ type: 'thread/goal/updated', seq: 3, createdAt: 0, data: { objective: t.goal, status: 'active' } }] : [];
+            }
             return t.tokens === null ? [] : [{ data: { tokenUsage: { total: { totalTokens: t.tokens, cachedInputTokens: t.cached, cacheReadInputTokens: t.cached } } } }];
           },
         },
+        interactions: { list: () => [] },
         spawn: (args) => ({ id: `spawned-${(args as { title?: string }).title ?? 'x'}` }),
         retry: (args) => {
-          retries.push(args as { threadId: string; turnRequestId?: string; sendAt?: number });
+          retries.push(args as { threadId: string; turnRequestId?: string; sendAt?: number; reason?: string });
           return { ok: true, delivery: 'queued', attempt: 2, queuedMessageId: 'q1', sendAt: (args as { sendAt?: number }).sendAt ?? null, turnRequestId: 'r2', waitingOn: { kind: 'time' } } as never;
         },
       },
@@ -232,6 +236,44 @@ describe('control loop', () => {
     await again.done;
     s = await status();
     expect(s.running).toEqual([]);
+  });
+});
+
+describe('stalled turns', () => {
+  it('stops a turn that makes no progress and queues it again through threads.retry, restating its goal', async () => {
+    const { dispatch, harness, clock, thread, retries, status } = await plugin();
+    await dispatch('stuck', { parent: 'lead' });
+    thread('stuck').goal = 'Fix the flaky test';
+    clock.advance(10 * 60_000);
+    const svc = harness.runService('control-loop');
+    await new Promise((r) => setTimeout(r, 20));
+    svc.controller.abort();
+    await svc.done;
+    expect(harness.sdk.callsTo('threads.stop')).toEqual([[{ threadId: 'stuck' }]]);
+    expect(retries).toEqual([{ threadId: 'stuck', sendAt: clock.t, reason: 'Usage governor: restart 1 of 2 after no progress for 10 min; goal: Fix the flaky test' }]);
+    expect((await status()).recentEvents.find((e) => e.kind === 'stall_restarted')).toMatchObject({ thread_id: 'stuck', priority: 2 });
+  });
+
+  it('reads progress, the watchdog, waits and the goal from Cloudroom\'s shapes', () => {
+    expect(
+      turnActivityFrom(
+        { type: 'item/completed', seq: 41, createdAt: 1000 },
+        { type: 'system/provider-turn-watchdog', seq: 42, createdAt: 2000, data: { firedAt: 2000, lastActivityEventSequence: 41, thresholdMs: 300_000 } },
+      ),
+    ).toEqual({ progressSeq: 41, progressAt: 1000, watchdog: { firedAt: 2000, lastActivitySeq: 41, thresholdMs: 300_000 } });
+    expect(turnActivityFrom(undefined, { type: 'thread/tokenUsage/updated', data: {} })).toEqual({ progressSeq: null, progressAt: null, watchdog: null });
+
+    expect(waitingOnFrom({ runtime: { displayStatus: 'active' }, activeBackgroundAgentCount: 0 }, [])).toBeNull();
+    expect(waitingOnFrom({ runtime: { displayStatus: 'active' } }, [{ id: 'i1' }])).toBe('a question or approval waiting for a person');
+    expect(waitingOnFrom({ runtime: { displayStatus: 'host-reconnecting' } }, [])).toBe('its machine is reconnecting');
+    expect(waitingOnFrom({ runtime: { displayStatus: 'active' }, activeBackgroundAgentCount: 2, activeBackgroundCommandCount: 1 }, [])).toBe(
+      'waiting on 2 background agents, 1 background command',
+    );
+
+    expect(goalFrom({ type: 'thread/goal/updated', data: { objective: ' Ship it ', status: 'active' } })).toBe('Ship it');
+    expect(goalFrom({ type: 'thread/goal/updated', data: { objective: 'Ship it', status: 'complete' } })).toBeNull();
+    expect(goalFrom({ type: 'thread/goal/cleared', data: {} })).toBeNull();
+    expect(goalFrom(undefined)).toBeNull();
   });
 });
 

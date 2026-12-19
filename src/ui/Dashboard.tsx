@@ -57,7 +57,7 @@ export function Dashboard() {
       </div>
       <p className="text-xs text-muted-foreground">
         The governor decides when a turn may start. A turn that is already running is not cut short, except that at a hard stop running P2 and P3
-        threads are stopped and asked to carry on later.
+        threads are stopped and asked to carry on later, and a turn that has stalled is stopped and queued again.
       </p>
       {snap.ungoverned.length > 0 && (
         <div className="rounded-lg border border-amber-500/50 p-3 text-xs text-foreground" data-testid="ungoverned">
