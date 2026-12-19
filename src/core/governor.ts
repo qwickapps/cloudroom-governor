@@ -104,6 +104,16 @@ export const REASON_PREFIX = 'Usage governor';
 
 const TERMINAL = new Set(['idle', 'error']);
 
+export type PoolKind = 'account' | 'local' | 'tokens' | 'unverified';
+
+/** An ACP runtime (Hermes, OpenCode, ...): Cloudroom doesn't say which account it spends. */
+export function isAcp(provider: string): boolean {
+  return provider.startsWith('acp-');
+}
+
+/** A running turn's reservation never drops below this share of a turn: turns often run long. */
+export const RESERVATION_FLOOR = 0.25;
+
 export class GovernorCore {
   private lastPrune = 0;
 
@@ -190,7 +200,7 @@ export class GovernorCore {
           return this.hold(waiter, `waiting behind ${better.priority < priority ? `P${better.priority}` : 'earlier'} work on ${c.policy.display_name}`, null, now);
         }
       }
-      this.acquire(input.threadId, policies, priority, cls.role, now);
+      this.acquire(input.threadId, policies, priority, cls.role, now, host);
       await this.setBaseline(input.threadId);
       return { action: 'proceed' };
     }
@@ -277,6 +287,7 @@ export class GovernorCore {
   }
 
   private hold(waiter: WaiterRow, reason: string, sendAt: number | null, now: number): Decision {
+    if ((waiter.send_at ?? null) !== sendAt) this.db.prepare(`UPDATE waiters SET send_at = ? WHERE thread_id = ?`).run(sendAt, waiter.thread_id);
     if (waiter.reason !== reason) {
       this.db.prepare(`UPDATE waiters SET reason = ? WHERE thread_id = ?`).run(reason, waiter.thread_id);
       this.event('held', { policy_id: waiter.policy_id, thread_id: waiter.thread_id, priority: waiter.priority, detail: reason });
@@ -317,8 +328,9 @@ export class GovernorCore {
     this.db.prepare(`DELETE FROM waiters WHERE thread_id = ?`).run(threadId);
   }
 
-  private acquire(threadId: string, policies: ModelPolicy[], priority: Priority, role: Role, now: number): void {
+  private acquire(threadId: string, policies: ModelPolicy[], priority: Priority, role: Role, now: number, host: string | null = null): void {
     const primary = policies[0]!;
+    const s = this.settings();
     this.db.transaction(() => {
       this.db
         .prepare(
@@ -335,6 +347,14 @@ export class GovernorCore {
       for (const p of policies) {
         lp.run(threadId, p.id);
         launch.run(p.id, now);
+      }
+      // The forecast reservation: one per account pool the thread draws on, whichever lane it
+      // came through, so every lane on that account sees this start before the next reading.
+      this.db.prepare(`DELETE FROM reservations WHERE thread_id = ?`).run(threadId);
+      const reserve = this.db.prepare(`INSERT OR IGNORE INTO reservations (thread_id, pool, made_at, turn_ms) VALUES (?, ?, ?, ?)`);
+      for (const p of policies) {
+        const pool = this.accountOf(p, host);
+        if (pool) reserve.run(threadId, pool, now, this.turnMs(p, s));
       }
       // -1: no baseline yet. The counter is cumulative over the thread's life, so only growth from
       // here is charged. A thread that moved to another model is charged to its new policies.
@@ -496,8 +516,10 @@ export class GovernorCore {
   /** The lanes a thread may use: its home, then the home policy's fallbacks, best eligible first. */
   private bestLane(threadId: string, priority: Priority, home: Lane, current: Lane, now: number, s: GovernorSettings, host: string | null): Lane | null {
     const homePolicy = matchPolicies(listPolicies(this.db, { enabledOnly: true }), home.provider, home.model)[0];
+    // A lane whose upstream account is unknown is never a target: its use may come out of an
+    // account that is already short, so it is not free capacity. Home is always allowed back.
     const lanes: Lane[] = [home, ...parseLanes(homePolicy?.fallbacks ?? '')].filter(
-      (l, i, all) => !covers(l, current) && all.findIndex((x) => sameLane(x, l)) === i,
+      (l, i, all) => !covers(l, current) && all.findIndex((x) => sameLane(x, l)) === i && (sameLane(l, home) || this.laneKind(l, host) !== 'unverified'),
     );
     const scored = lanes
       .map((lane, order) => ({ lane, order, ...this.laneCapacity(lane, threadId, priority, now, s, host) }))
@@ -626,7 +648,7 @@ export class GovernorCore {
         continue;
       }
       this.db.prepare(`INSERT OR REPLACE INTO auto_policy_seen (provider, policy_id, created_at) VALUES (?, ?, ?)`).run(provider, id, now);
-      this.event('auto_policy', { policy_id: id, detail: `${provider} had no policy; added one with ${s.auto_max_concurrent} slots` });
+      this.event('auto_policy', { policy_id: id, detail: `${provider} had no policy; added one with ${s.auto_max_concurrent} slots${isAcp(provider) ? '. Its account is unknown, so it runs only when picked and is never a fallback; set quota_provider (the account it spends) or upstream local to change that' : ''}` });
       added.push(id);
     }
     return added;
@@ -722,6 +744,7 @@ export class GovernorCore {
       }
       this.db.prepare(`DELETE FROM leases WHERE thread_id = ?`).run(lease.thread_id);
       this.db.prepare(`DELETE FROM lease_policies WHERE thread_id = ?`).run(lease.thread_id);
+      this.db.prepare(`DELETE FROM reservations WHERE thread_id = ?`).run(lease.thread_id);
     })();
     this.event('released', { policy_id: lease.policy_id, thread_id: lease.thread_id, priority: lease.priority, detail: why });
   }
@@ -793,6 +816,9 @@ export class GovernorCore {
         released++;
       }
     }
+
+    // A reservation outlives its lease only if the lease was dropped some other way: clear it.
+    this.db.prepare(`DELETE FROM reservations WHERE thread_id NOT IN (SELECT thread_id FROM leases)`).run();
 
     // Resumes that could not be sent yet.
     for (const r of this.db.prepare(`SELECT thread_id FROM resume_pending WHERE thread_id NOT IN (SELECT thread_id FROM leases)`).all() as { thread_id: string }[]) {
@@ -957,6 +983,29 @@ export class GovernorCore {
     return m?.account ?? `${q}@${host}`;
   }
 
+  /**
+   * What a policy's work is spent from on this machine: an account pool (read or declared),
+   * a local machine (no quota), its own token budget, or, for an ACP lane with neither, an
+   * unverified upstream.
+   */
+  poolKind(policy: ModelPolicy, host: string | null = null): PoolKind {
+    if (this.accountOf(policy, host)) return 'account';
+    if (policy.upstream === 'local') return 'local';
+    return isAcp(policy.provider) ? 'unverified' : 'tokens';
+  }
+
+  /**
+   * A lane's kind: unverified only when every policy that covers it is (a Hermes lane on a
+   * local Qwen model is local); a lane no policy covers is unverified when it is an ACP lane.
+   */
+  laneKind(lane: Lane, host: string | null = null): PoolKind | 'ungoverned' {
+    const ps = matchPolicies(listPolicies(this.db, { enabledOnly: true }), lane.provider, lane.model);
+    if (!ps.length) return isAcp(lane.provider) ? 'unverified' : 'ungoverned';
+    const kinds = ps.map((p) => this.poolKind(p, host));
+    for (const k of ['account', 'local', 'tokens'] as const) if (kinds.includes(k)) return k;
+    return 'unverified';
+  }
+
   /** Threads that ran on an account: running now, and charged tokens since a time, with their weights. */
   private accountThreads(account: string, since: number): { running: Set<string>; usage: Map<string, number> } {
     const pol = new Map(listPolicies(this.db).map((p) => [p.id, p]));
@@ -1085,6 +1134,24 @@ export class GovernorCore {
 
   // ---------------------------------------------------------------- reads
 
+  /** A policy's expected turn length: learned, else the setting. */
+  private turnMs(policy: ModelPolicy, s: GovernorSettings): number {
+    const st = this.db.prepare(`SELECT avg_turn_ms FROM model_state WHERE policy_id = ?`).get(policy.id) as { avg_turn_ms: number | null } | undefined;
+    return st?.avg_turn_ms ?? s.turn_estimate_ms;
+  }
+
+  /**
+   * Thread-minutes of work the pool's reservations still hold, in ms: for each running thread,
+   * what is left of its expected turn, never less than a quarter of it (turns run long).
+   */
+  reservedTurns(pool: string, now = this.clock.now()): number {
+    let ms = 0;
+    for (const r of this.db.prepare(`SELECT made_at, turn_ms FROM reservations WHERE pool = ?`).all(pool) as { made_at: number; turn_ms: number }[]) {
+      ms += Math.max(r.turn_ms * RESERVATION_FLOOR, r.turn_ms - (now - r.made_at));
+    }
+    return ms;
+  }
+
   /** Learned points of a window one running thread uses per minute; null until learned. */
   windowRate(provider: string, label: string): number | null {
     const r = this.db.prepare(`SELECT per_thread_per_min FROM window_rates WHERE provider = ? AND label = ?`).get(provider, label) as { per_thread_per_min: number } | undefined;
@@ -1111,11 +1178,10 @@ export class GovernorCore {
     const q = quotaView(this.db, qp, now, s, policy);
     if (q.state === 'ok' && q.utilization !== null) {
       // A level reached stays until usage has been clearly below it for several readings.
-      // Threads started since the reading reserve inflight_reserve each, as the reading can't show them yet.
+      // Threads started on this account since the reading (through any lane) reserve
+      // inflight_reserve each, as the reading can't show them yet.
       const startedSince = (
-        this.db
-          .prepare(`SELECT COUNT(*) AS n FROM leases l JOIN lease_policies lp ON lp.thread_id = l.thread_id WHERE lp.policy_id = ? AND l.acquired_at > ?`)
-          .get(policy.id, q.observedAt ?? now) as { n: number }
+        this.db.prepare(`SELECT COUNT(*) AS n FROM reservations WHERE pool = ? AND made_at > ?`).get(qp, q.observedAt ?? now) as { n: number }
       ).n;
       const inflight = startedSince * s.inflight_reserve;
       // With the pace line on, windows that have one are held to it (P2/P3 by its slack, P1 by
@@ -1145,16 +1211,18 @@ export class GovernorCore {
       | { last_launch_at: number; provider_hold_until: number; avg_turn_ms: number | null }
       | undefined;
     const b = this.budget(policy, now, s, host);
-    // The pace line of each account window, less what work already running will still use
-    // (running threads x a thread's rate x half a turn) and what one more start would use (a
-    // turn), so a burst of starts can't run past the line. The tightest window decides.
+    // The pace line of each account window, less what the account's reservations will still use
+    // (every running thread on the account, through any lane: its rate x what is left of its
+    // turn) and what one more start would use (a turn), so a burst of starts can't run past the
+    // line. The tightest window decides.
     let t: (NonNullable<QuotaView['tightest']> & { committed: number }) | null = null;
     if (b.source === 'account' && s.pace_line_enabled && b.quota) {
       const turnMs = st?.avg_turn_ms ?? s.turn_estimate_ms;
+      const held = this.reservedTurns(b.quotaProvider!, now);
       for (const w of b.quota.windows) {
         if (!w.applies || !w.pace) continue;
         const rate = this.windowRate(b.quotaProvider!, w.label);
-        const committed = rate !== null ? rate * (turnMs / 60_000) * (c.active / 2 + 1) : (b.inflight ?? 0) * 100;
+        const committed = rate !== null ? rate * ((held + turnMs) / 60_000) : (b.inflight ?? 0) * 100;
         if (!t || w.pace.slack - committed < t.slack - t.committed) t = { ...w.pace, label: w.label, committed };
       }
     }

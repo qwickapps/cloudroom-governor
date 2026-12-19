@@ -154,6 +154,12 @@ function PolicyCard({ s }: { s: PolicyStats }) {
         <h2 className="text-sm font-semibold text-foreground">{p.display_name}</h2>
         {!p.enabled && <span className="rounded bg-muted px-1.5 text-xs text-muted-foreground">disabled</span>}
         {s.auto && p.enabled ? <span className="rounded bg-muted px-1.5 text-xs text-muted-foreground">added automatically</span> : null}
+        {s.poolKind === 'unverified' && p.enabled ? (
+          <span className="rounded bg-muted px-1.5 text-xs text-muted-foreground" title="The account this lane spends is unknown: it runs only when picked and is never a fallback. Set its account (quota_provider) or mark it local in Settings.">
+            account unknown
+          </span>
+        ) : null}
+        {s.poolKind === 'local' && p.enabled ? <span className="rounded bg-muted px-1.5 text-xs text-muted-foreground">local</span> : null}
       </div>
       <div className="mb-3 text-xs text-muted-foreground">
         {p.provider} / {p.model_pattern} · window {ago(p.window_seconds * 1000)} · pacing {p.min_launch_interval_ms} ms

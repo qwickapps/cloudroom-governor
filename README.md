@@ -33,7 +33,9 @@ that at a hard stop running P2 and P3 threads are stopped and asked to carry on 
 | **Rate limits** | A turn that fails on a provider rate limit holds the whole policy until the provider's reset time. |
 | **Dashboard** | Slots by tier, held threads by tier, budget bar, account windows with forecast, pace line and today's use, threads moved to another model, running/held tables (change a tier inline), recent events. |
 | **Settings** | Edit, add and delete policies; global options (preemption, resume message, which plugins count as P0/P3, tick interval, retention…). |
-| **CLI** | `room-cli usage-governor status|policy|settings|priority|spawn|cleanup`. |
+| **Pools** | Every lane on one account shares its budget: Claude Code and a Hermes lane that declares the Claude account (`quota_provider`) see each other's starts. Each start reserves its forecast turn on its account until the turn ends, and a restart keeps the reservations. `upstream: local` marks a model on your own machine. An ACP lane whose account is unknown runs only where it was picked and is never a fallback. |
+| **Explain and simulate** | `explain <thread>` says why a thread runs or waits and where it could move; `simulate --change <json>` shows what a change would start, hold or stop, without applying it. |
+| **CLI** | `room-cli usage-governor status|pools|explain|simulate|policy|settings|priority|spawn|cleanup`. |
 
 How a thread's tier is chosen, first match wins:
 
@@ -50,10 +52,10 @@ Seeded policies (from the spec, edit them to match your setup):
 
 | id | provider / model | slots (P0) | budget | pacing |
 |---|---|---|---|---|
-| `local-qwen` | any / `*qwen*` | 4 (1) | 2M tokens per 1 h | 2 s |
+| `local-qwen` | any / `*qwen*`, local | 4 (1) | 2M tokens per 1 h | 2 s |
 | `claude-code` | `claude-code` / any, falls back to `codex` | 6 (1) | account usage (fallback 1.5M per 5 h) | 5 s |
 | `codex` | `codex` / any, falls back to `claude-code` | 8 (2) | account usage (fallback 2.5M per 5 h) | 4 s |
-| `hermes` | `acp-hermes-agent` / any | 12 (2) | 5M tokens per 1 h | 1.5 s |
+| `hermes` | `acp-hermes-agent` / any, account unknown until you set one | 12 (2) | 5M tokens per 1 h | 1.5 s |
 
 Policy, setting and P0 changes are refused from inside a thread, so agents can't raise their own
 tier or loosen limits by accident; you make them from the Usage governor page or a terminal.

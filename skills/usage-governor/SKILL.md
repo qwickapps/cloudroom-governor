@@ -32,6 +32,10 @@ counts as at least P1.
 ```bash
 room-cli usage-governor status            # slots, held threads, budget per model
 room-cli usage-governor status --json
+room-cli usage-governor explain self      # why this thread waits, and where it could run
+room-cli usage-governor pools             # each account and the lanes that draw on it
+room-cli usage-governor simulate --change '{"policies":[{"id":"codex","max_concurrent":10}]}'
+                                          # what a change would do; nothing is applied
 room-cli usage-governor priority self 3   # mark this thread as background loop work
 room-cli usage-governor spawn --provider opencode --model <model> --priority 2 \
   --parent-self --title "Worker 1" --prompt "…"
@@ -48,4 +52,5 @@ from the Usage governor page or a terminal; those commands are refused from a th
 - Mark long-running or repetitive work as P3 so it yields to everything else.
 - If your thread was stopped and asked to carry on, continue from where you were; nothing was
   lost.
-- Do not change policies or settings unless the user asked you to.
+- Do not change policies or settings unless the user asked you to. To show the user what a
+  change would do first, run `simulate`; it applies nothing.

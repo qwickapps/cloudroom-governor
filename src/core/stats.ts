@@ -40,6 +40,8 @@ export interface PolicyStats {
   today: { pct: number; cap: number; endsAt: number } | null;
   /** Added by the governor for a provider nothing covered. */
   auto: boolean;
+  /** What the policy's work is spent from: an account, a local machine, its own token budget, or an unknown upstream. */
+  poolKind: 'account' | 'local' | 'tokens' | 'unverified';
 }
 
 export interface LaneRow {
@@ -170,6 +172,7 @@ export function snapshot(gov: GovernorCore, opts: { eventsLimit?: number; hostPr
           : null,
       today: day ? { pct: day.pct, cap: settings.account_day_cap_pct, endsAt: day.day.endsAt } : null,
       auto: !!db.prepare(`SELECT 1 FROM auto_policy_seen WHERE policy_id = ?`).get(policy.id),
+      poolKind: gov.poolKind(policy),
     });
   }
 

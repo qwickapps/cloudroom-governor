@@ -9,6 +9,7 @@ import {
 } from '@cloudroom-dev/plugin-sdk';
 import { z } from 'zod';
 import { GovernorCore, msg, systemClock, type Clock, type CloudroomPort, type DispatchInput } from './src/core/governor.js';
+import { explain, pools, simulate, type Change } from './src/core/insight.js';
 import { readingFromUsageLimits } from './src/core/quota.js';
 import {
   coercePolicyInput,
@@ -43,6 +44,7 @@ const policySchema = z.object({
   p3_pause_pct: z.number(),
   hard_stop_pct: z.number(),
   quota_provider: z.string().nullable(),
+  upstream: z.enum(['local']).nullable(),
   fallbacks: z.string(),
   enabled: z.number(),
   updated_at: z.number(),
@@ -71,6 +73,19 @@ export const rpcContract = defineRpcContract({
     output: resultSchema,
   },
   recheck: { input: z.null(), output: resultSchema },
+  // Read-only: the account pools, why a thread waits, and what a change would do (nothing applies).
+  pools: { input: z.null(), output: z.any() },
+  'threads.explain': { input: z.object({ threadId: z.string().min(1) }).strict(), output: z.any() },
+  simulate: {
+    input: z
+      .object({
+        settings: settingsSchema.partial().strict().optional(),
+        policies: z.array(policyPatchSchema).max(20).optional(),
+        deletePolicies: z.array(z.string()).max(20).optional(),
+      })
+      .strict(),
+    output: z.any(),
+  },
 });
 
 // ------------------------------------------------------------------ Cloudroom port
@@ -288,6 +303,9 @@ export function createPlugin(options: PluginOptions = {}) {
         await core.recheck();
         return { ok: true, error: null };
       },
+      pools: () => ({ pools: pools(core) }),
+      'threads.explain': ({ threadId }) => explain(core, threadId),
+      simulate: (change) => simulate(core, change as Change),
     });
 
     bb.cli.register(buildCli(bb, core, clock, hostProviders));
@@ -312,6 +330,7 @@ const POLICY_FLAGS = {
   'p3-pause-pct': 'p3_pause_pct',
   'hard-stop-pct': 'hard_stop_pct',
   'quota-provider': 'quota_provider',
+  upstream: 'upstream',
   enabled: 'enabled',
 } as const;
 
@@ -360,7 +379,7 @@ export function buildCli(bb: RoomPluginApi, core: GovernorCore, clock: Clock, ho
           for (const p of s.policies) {
             const pol = p.policy;
             lines.push(
-              `${pol.id} (${pol.provider} / ${pol.model_pattern})${pol.enabled ? '' : ' disabled'}${p.auto ? ' · added automatically' : ''}`,
+              `${pol.id} (${pol.provider} / ${pol.model_pattern})${pol.enabled ? '' : ' disabled'}${p.auto ? ' · added automatically' : ''}${p.poolKind === 'unverified' ? ' · account unknown: runs only when picked, never a fallback' : p.poolKind === 'local' ? ' · local' : ''}`,
               `  slots    ${p.active}/${pol.max_concurrent}  [P0 ${p.activeByPriority[0]} P1 ${p.activeByPriority[1]} P2 ${p.activeByPriority[2]} P3 ${p.activeByPriority[3]}]  ${pol.reserved_slots} kept for P0`,
               `  waiting  P0 ${p.waitingByPriority[0]}  P1 ${p.waitingByPriority[1]}  P2 ${p.waitingByPriority[2]}  P3 ${p.waitingByPriority[3]}`,
               p.budgetSource === 'account'
@@ -472,6 +491,65 @@ export function buildCli(bb: RoomPluginApi, core: GovernorCore, clock: Clock, ho
             if (err instanceof SettingsError) throw new PluginCliError(err.message, { code: 'invalid_setting' });
             throw err;
           }
+        },
+      }),
+      pools: cliCommand({
+        summary: 'Accounts and other pools, the lanes that draw on each, and how full each is',
+        options: { json: { type: 'boolean', description: 'Print JSON' } },
+        run({ options }) {
+          const ps = pools(core);
+          if (options.json) return json(ps);
+          const lines: string[] = [];
+          for (const p of ps) {
+            const used = p.reading?.utilization != null ? ` · ${(p.reading.utilization * 100).toFixed(1)}% used` : p.reading ? ` · reading ${p.reading.state}` : '';
+            lines.push(
+              `${p.key}${p.email ? ` (${p.email})` : ''} · ${p.kind}${used} · ${p.running} running`,
+              `  ${p.note}`,
+              `  lanes: ${p.lanes.map((l) => `${l.id} (${l.provider}/${l.model})`).join(', ')}`,
+              ...(p.hosts.some((h) => h !== '') ? [`  machines: ${p.hosts.map((h) => h || 'this server').join(', ')}`] : []),
+            );
+          }
+          return { exitCode: 0, stdout: `${lines.join('\n')}\n` };
+        },
+      }),
+      explain: cliCommand({
+        summary: 'Why a thread is running, waiting or idle, and where it could run instead',
+        positionals: [{ name: 'thread', description: 'Thread id, or "self" for the calling thread', required: true }] as const,
+        options: { json: { type: 'boolean', description: 'Print JSON' } },
+        run({ positionals, options }, ctx) {
+          const threadId = positionals.thread === 'self' ? ctx.threadId : positionals.thread;
+          if (!threadId) throw new PluginCliError('"self" only works from inside a thread', { code: 'no_thread' });
+          const e = explain(core, threadId);
+          if (options.json) return json(e);
+          const lines = [e.summary];
+          for (const p of e.policies) lines.push(`  ${p.admits ? 'ok  ' : 'held'} ${p.name} (${p.kind}: ${p.pool})${p.reason ? `: ${p.reason}` : ''}`);
+          for (const a of e.alternatives) lines.push(`  ${a.ok ? 'could move to' : 'not'} ${a.lane.model ? `${a.lane.provider}:${a.lane.model}` : a.lane.provider}: ${a.why}`);
+          return { exitCode: 0, stdout: `${lines.join('\n')}\n` };
+        },
+      }),
+      simulate: cliCommand({
+        summary: 'What a change to settings or policies would do now, without applying it',
+        options: {
+          change: { type: 'string', description: 'JSON: {"settings":{...},"policies":[{"id":...}],"deletePolicies":["id"]}', required: true },
+          json: { type: 'boolean', description: 'Print JSON' },
+        },
+        run({ options }) {
+          let change: Change;
+          try {
+            change = JSON.parse(options.change) as Change;
+          } catch {
+            throw new PluginCliError('--change must be JSON', { code: 'invalid_change' });
+          }
+          const r = simulate(core, { ...change, policies: (change.policies ?? []).map((p) => coercePolicyInput(p as unknown as Record<string, unknown>)) });
+          if (options.json) return json(r);
+          if (!r.ok) throw new PluginCliError(r.error ?? 'invalid change', { code: 'invalid_change' });
+          const lines = ['Nothing was applied. With this change, now:'];
+          for (const a of r.after?.pools ?? []) {
+            const b = r.before.pools.find((x) => x.key === a.key);
+            if (a.slack !== null) lines.push(`  ${a.key}: ${b?.slack != null ? `${b.slack.toFixed(1)} → ` : ''}${a.slack.toFixed(1)} points under the ${a.label} pace line`);
+          }
+          lines.push(`  would start: ${r.effects.starts.join(', ') || 'none'}`, `  would be held: ${r.effects.held.join(', ') || 'none'}`, `  would be stopped: ${r.effects.stops.join(', ') || 'none'}`);
+          return { exitCode: 0, stdout: `${lines.join('\n')}\n` };
         },
       }),
       priority: cliCommand({

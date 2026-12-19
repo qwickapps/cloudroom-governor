@@ -252,6 +252,26 @@ describe('room-cli usage-governor', () => {
     expect((await harness.runCli(['policy', 'list'])).stdout).toContain('hermes');
   });
 
+  it('lists pools, explains a thread and simulates a change without applying it', async () => {
+    const { harness, dispatch } = await plugin();
+    await dispatch('t1');
+    const ps = await harness.runCli(['pools']);
+    expect(ps.exitCode).toBe(0);
+    expect(ps.stdout).toContain('local:local-qwen · local');
+    expect(ps.stdout).toContain('unverified:hermes · unverified');
+    const ex = await harness.runCli(['explain', 't1']);
+    expect(ex.exitCode).toBe(0);
+    expect(ex.stdout).toContain('Running on');
+    expect(await harness.callRpc('threads.explain', { threadId: 't1' })).toMatchObject({ state: 'running' });
+    const sim = await harness.runCli(['simulate', '--change', JSON.stringify({ policies: [{ id: 'local-qwen', max_concurrent: '6' }] })]);
+    expect(sim.exitCode).toBe(0);
+    expect(sim.stdout).toContain('Nothing was applied');
+    expect((await harness.runCli(['simulate', '--change', '{"settings":{"tick_interval_ms":1}}'])).exitCode).not.toBe(0);
+    expect(await harness.callRpc('simulate', { policies: [{ id: 'local-qwen', max_concurrent: 6 }] })).toMatchObject({ ok: true });
+    expect(JSON.parse((await harness.runCli(['policy', 'show', 'local-qwen'])).stdout)).toMatchObject({ max_concurrent: 4, upstream: 'local' });
+    expect(await harness.callRpc('pools', null)).toMatchObject({ pools: expect.arrayContaining([expect.objectContaining({ key: 'local:local-qwen' })]) });
+  });
+
   it('sets a policy and refuses a bad one', async () => {
     const { harness } = await plugin();
     const ok = await harness.runCli(['policy', 'set', 'gpt', '--provider', 'codex', '--model', 'gpt-5*', '--max-concurrent', '3']);

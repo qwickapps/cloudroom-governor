@@ -13,7 +13,8 @@ const POLICY_FIELDS: [keyof ModelPolicy, string, FieldType, string?][] = [
   ['reserved_slots', 'Slots kept for P0', 'int'],
   ['min_launch_interval_ms', 'Min time between starts (ms)', 'int', 'P0 skips this'],
   ['fallbacks', 'Fallback models', 'opt', 'In order: provider or provider:model, comma separated (e.g. codex). Held agent work moves here when it can run now'],
-  ['quota_provider', 'Budget from account usage of', 'opt', 'Provider id (claude-code, codex) whose 5h and weekly usage sets the budget; empty = token budget'],
+  ['quota_provider', 'Budget from account usage of', 'opt', 'Provider id (claude-code, codex) whose 5h and weekly usage sets the budget. For an ACP lane, the account it really spends (e.g. claude-code for Hermes on Claude). Empty = token budget'],
+  ['upstream', 'Runs on your own machine', 'opt', "local: a model on a machine of yours, with no account quota. Empty otherwise. An ACP lane with no account and not local is unverified: it runs only when picked and is never a fallback"],
   ['window_seconds', 'Token budget window (seconds)', 'int', '18000 = 5 h; used when there is no account usage'],
   ['window_token_budget', 'Token budget per window', 'int', 'cached input counts at the cache weight below'],
   ['reserved_budget_pct', 'Budget kept for P0', 'pct'],
@@ -35,6 +36,7 @@ const NEW_POLICY: Partial<ModelPolicy> = {
   p2_pause_pct: 0.7,
   hard_stop_pct: 0.98,
   quota_provider: null,
+  upstream: null,
   fallbacks: '',
   enabled: 1,
 };
