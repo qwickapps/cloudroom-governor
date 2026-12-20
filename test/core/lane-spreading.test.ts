@@ -91,10 +91,21 @@ describe('lane spreading (#21)', () => {
     });
     expect((await core.decide(review('r'))).action).toBe('wait');
     expect(cloud.moved).toEqual([]);
-    expect(events(core, 'no_lane')[0]!.detail).toMatch(/acp-antigravity \(gemini-3-pro\): it does not support auto permission/);
+    expect(events(core, 'no_lane')[0]!.detail).toMatch(/acp-antigravity \(gemini-3-pro\): its harness does not support auto permission/);
     // The same lane takes a thread whose mode it supports.
     expect((await core.decide(review('s', { permissionMode: 'full' }))).action).toBe('wait');
     expect(cloud.moved).toEqual([{ threadId: 's', providerId: 'acp-antigravity', model: 'gemini-3-pro' }]);
+  });
+
+  it("applies the #23 rule when the thread's permission mode isn't known: only a harness with every mode", async () => {
+    const { core, cloud } = await held({
+      ...HEALTHY,
+      'acp-hermes-agent': 'error',
+      'acp-antigravity': [{ model: 'gemini-3-pro', isDefault: true, permissionModes: ['accept-edits', 'full'] }],
+    });
+    expect((await core.decide(review('r', { permissionMode: null }))).action).toBe('wait');
+    expect(cloud.moved).toEqual([]);
+    expect(events(core, 'no_lane')[0]!.detail).toMatch(/acp-antigravity \(gemini-3-pro\): its harness supports only accept-edits and full permission, and this thread’s mode isn’t known/);
   });
 
   it("rejects a lane whose model is not on the thread's machine, with that reason", async () => {

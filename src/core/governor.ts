@@ -201,6 +201,20 @@ const UNCLASSIFIED = 'not seen yet';
 
 export type PoolKind = 'account' | 'local' | 'tokens' | 'unverified';
 
+const PERMISSION_MODES = ['accept-edits', 'auto', 'full'];
+
+/**
+ * Why a harness can't take a thread for its permission mode, or null when it can. Cloudroom narrows
+ * a mode the new harness lacks to a narrower one, or refuses the move, so a lane must offer the
+ * thread's own mode. A thread whose mode isn't known takes only a harness offering every mode.
+ * Modes the machine didn't report are not checked.
+ */
+export function permissionWhy(modes: readonly string[] | null | undefined, mode: string | null): string | null {
+  if (!modes?.length) return null;
+  if (mode) return modes.includes(mode) ? null : `its harness does not support ${mode} permission`;
+  return PERMISSION_MODES.every((m) => modes.includes(m)) ? null : `its harness supports only ${modes.join(' and ')} permission, and this thread’s mode isn’t known`;
+}
+
 /** An ACP runtime (Hermes, OpenCode, ...): Cloudroom doesn't say which account it spends. */
 export function isAcp(provider: string): boolean {
   return provider.startsWith('acp-');
@@ -242,10 +256,18 @@ export class GovernorCore {
   }
 
   private decisions: Promise<unknown> = Promise.resolve();
+  /** Each thread's permission mode as its last message was dispatched (kept in memory only). */
+  private permissionModes = new Map<string, string>();
+
+  /** The thread's permission mode from its last dispatch since Optimus started, or null. */
+  threadPermissionMode(threadId: string): string | null {
+    return this.permissionModes.get(threadId) ?? null;
+  }
 
   private async decideNow(input: DispatchInput): Promise<Decision> {
     const now = this.clock.now();
     const settings = this.settings();
+    if (input.permissionMode) this.permissionModes.set(input.threadId, input.permissionMode);
     const src = sourceOf(input.providerId, input.model);
     if (src) noteSource(this.db, src, now);
     const policies = this.policiesFor(input.providerId, input.model);
@@ -672,7 +694,11 @@ export class GovernorCore {
     }
   }
 
-  presetCandidates(preset: Preset, host: string | null = null, catalog?: Map<string, CatalogModel[]>, current?: Lane | null): { lane: Lane; preset: string; stepDown: boolean; usable: boolean; why: string | null }[] {
+  /**
+   * `mode` is the thread's permission mode (null: not known); leave it out only for a view of a
+   * preset not tied to a thread. A lane whose harness lacks it on the machine can't be used.
+   */
+  presetCandidates(preset: Preset, host: string | null = null, catalog?: Map<string, CatalogModel[]>, current?: Lane | null, mode?: string | null): { lane: Lane; preset: string; stepDown: boolean; usable: boolean; why: string | null }[] {
     const out: { lane: Lane; preset: string; stepDown: boolean; usable: boolean; why: string | null }[] = [];
     const visit = (p: Preset, stepDown: boolean) => {
       const needs = presetNeeds(p);
@@ -689,7 +715,7 @@ export class GovernorCore {
           if (!match) why = models ? 'Unavailable on this thread’s machine' : 'Could not verify availability on this thread’s machine';
           else {
             lane = { ...lane, model: match.model };
-            why = this.laneKind(lane, host) === 'unverified' ? 'its account is unknown' : laneFits(this.db, lane, needs, match).why;
+            why = this.laneKind(lane, host) === 'unverified' ? 'its account is unknown' : (laneFits(this.db, lane, needs, match).why ?? (mode === undefined ? null : permissionWhy(match.permissionModes, mode)));
           }
         } else if (this.allProviderIds && !this.allProviderIds.has(lane.provider)) why = `${lane.provider} was removed from Cloudroom`;
         else if (this.readyProviders && !this.readyProviders.has(lane.provider)) why = `${lane.provider} is not ready`;
@@ -725,7 +751,7 @@ export class GovernorCore {
     const host = input.hostId ?? null;
     const current: Lane = { provider: input.providerId, model: input.model };
     const catalog = await this.catalogForPreset(input.threadId, preset, host);
-    const candidates = this.presetCandidates(preset, host, catalog, current);
+    const candidates = this.presetCandidates(preset, host, catalog, current, input.permissionMode ?? null);
     if (catalog && !catalog.get(current.provider)?.length && candidates.some(c => covers(c.lane, current))) return null;
     const cands = candidates.filter(c => c.usable);
     if (!cands.length) return null;
@@ -877,7 +903,7 @@ export class GovernorCore {
         else if (!match) why = 'not available on this thread’s machine';
         else {
           lane = { ...lane, model: match.model };
-          if (mode && match.permissionModes?.length && !match.permissionModes.includes(mode)) why = `it does not support ${mode} permission`;
+          why = permissionWhy(match.permissionModes, mode);
         }
       } else if (this.seenOnlyOnThreads(lane)) why = 'seen only on threads started by hand, so not known to run here';
       if (!why) {
@@ -2345,6 +2371,8 @@ export class GovernorCore {
       if (!models) throw new Error("Could not verify availability on this thread’s machine");
       const model = target.model ? models?.find(m => m.model === target.model) : models?.find(m => m.isDefault) ?? models?.[0];
       if (!model) throw new Error('Model unavailable on this thread’s machine');
+      const refused = permissionWhy(model.permissionModes, this.threadPermissionMode(threadId));
+      if (refused) throw new Error(refused);
       target = { provider: target.provider, model: model.model };
     }
     const pick = await this.concreteLane(target);
