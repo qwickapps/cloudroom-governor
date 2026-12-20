@@ -14,6 +14,12 @@ afterEach(() => {
   sessionStorage.clear();
 });
 
+/** The confirm button of the open Archive or Delete dialog. */
+async function confirmIn(action: string) {
+  const dialog = await screen.findByRole('dialog');
+  return within(dialog).getByRole('button', { name: new RegExp(`^${action === 'archive' ? 'Archive' : 'Delete'} thread( family)?$`) });
+}
+
 
 describe('capacity (#19)', () => {
   it('never shows a free slot kept for Urgent as room for the Background thread waiting on it', async () => {
@@ -32,6 +38,99 @@ describe('capacity (#19)', () => {
     expect(row.textContent).toContain('Urgent only');
     expect(row.textContent).not.toContain('Room to spare');
     expect(row.textContent).toContain('Your own machine · no quota');
+  });
+});
+
+describe('archive and delete confirmations (#19)', () => {
+  const family = () => [
+    { ...makeThreadResponse({ id: 'lead', title: 'Release work', status: 'idle' }), lastActivityAt: 3 },
+    { ...makeThreadResponse({ id: 'kid', title: 'Check the docs', status: 'idle' }), parentThreadId: 'lead', lastActivityAt: 2 },
+    { ...makeThreadResponse({ id: 'other', title: 'Other work', status: 'idle' }), lastActivityAt: 1 },
+  ];
+
+  it.each(['archive', 'delete'] as const)('%s: a modal dialog names the thread and its family, focuses Cancel, and Escape sends nothing and returns focus', async (action) => {
+    const calls: unknown[] = [];
+    const listed = family();
+    // A descendant this page does not list (hidden or archived) is counted, not named.
+    const b = await backend({ listed, actions: calls, hiddenDescendants: { lead: ['hidden-fork'] } });
+    await open('threads/lead', b);
+    const label = action === 'archive' ? 'Archive thread' : 'Delete thread';
+    const trigger = await screen.findByRole('button', { name: label });
+    fireEvent.click(trigger);
+    const dialog = await screen.findByRole('dialog', { name: `${action === 'archive' ? 'Archive' : 'Delete'} Release work?` });
+    expect(dialog.tagName).toBe('DIALOG');
+    expect(dialog.hasAttribute('open')).toBe(true);
+    expect(dialog.textContent).toContain(`This also ${action === 'archive' ? 'archives' : 'deletes'} 2 descendant threads:`);
+    expect(within(within(dialog).getByRole('list', { name: 'Descendant threads affected' })).getAllByRole('listitem').map((x) => x.textContent)).toEqual(['Check the docs']);
+    expect(dialog.textContent).toContain('And 1 thread not shown in this list (hidden or archived).');
+    expect(document.activeElement).toBe(within(dialog).getByRole('button', { name: 'Cancel' }));
+    const confirm = within(dialog).getByRole('button', { name: `${action === 'archive' ? 'Archive' : 'Delete'} thread family` });
+    expect(confirm.className).toContain(action === 'archive' ? 'op-btn-primary' : 'op-btn-danger-fill');
+    fireEvent(dialog, new Event('cancel', { cancelable: true }));
+    expect(dialog.hasAttribute('open')).toBe(false);
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: label }));
+    expect(calls).toEqual([]);
+  });
+
+  it('gives Archive and Delete different emphasis', async () => {
+    await open('threads/lead', await backend({ listed: family() }));
+    const archive = await screen.findByRole('button', { name: 'Archive thread' });
+    const del = screen.getByRole('button', { name: 'Delete thread' });
+    expect(archive.className).not.toContain('danger');
+    expect(del.className).toContain('op-btn-danger');
+  });
+});
+
+describe('thread families (#19)', () => {
+  async function fleet() {
+    const b = await backend({
+      listed: [
+        { ...makeThreadResponse({ id: 'k4', title: 'Idle helper', status: 'idle' }), parentThreadId: 'p', lastActivityAt: 1 },
+        { ...makeThreadResponse({ id: 'q', title: 'Second lead', status: 'idle' }), lastActivityAt: 2 },
+        { ...makeThreadResponse({ id: 'qc', title: 'Second helper', status: 'idle' }), parentThreadId: 'q', lastActivityAt: 1 },
+      ],
+    });
+    // Lead p and its subagents on the local lane (4 slots, 1 kept for Urgent): the last two wait.
+    await b.dispatch('p', { title: 'Main lead' });
+    for (const [id, parent, title] of [['k1', 'p', 'Write code'], ['k2', 'p', 'Run tests'], ['k3', 'p', 'Check docs'], ['g', 'k1', 'Grandchild task']]) {
+      b.clock.advance(2000);
+      await b.dispatch(id!, { parent, title });
+    }
+    return b;
+  }
+  const shownTitles = () => within(screen.getByRole('list', { name: 'Threads, live' })).queryAllByRole('button', { name: /^Open / }).map((x) => x.getAttribute('aria-label'));
+
+  it('keeps every waiting descendant and its ancestors visible when a family is folded', async () => {
+    const b = await fleet();
+    const waiting = (await b.rpc['threads.all'](null)).threads.filter((t: { governed: string | null }) => t.governed === 'waiting').map((t: { id: string }) => t.id).sort();
+    expect(waiting).toEqual(['g', 'k3']);
+    await open('threads', b);
+    const toggle = await screen.findByRole('button', { name: /^Family: Main lead/ });
+    expect(toggle.textContent).toContain('5 subagents, 2 waiting');
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    const shown = shownTitles();
+    expect(shown).toEqual(expect.arrayContaining(['Open Main lead', 'Open Check docs', 'Open Grandchild task', 'Open Write code']));
+    expect(shown).not.toContain('Open Run tests');
+    expect(shown).not.toContain('Open Idle helper');
+    // Busy first is kept: the busy family comes before the idle one.
+    expect(shown.indexOf('Open Main lead')).toBeLessThan(shown.indexOf('Open Second lead'));
+  });
+
+  it('shows matches and their ancestors while searching, and clearing restores each family as it was', async () => {
+    await open('threads', await fleet());
+    fireEvent.click(await screen.findByRole('button', { name: /^Family: Main lead/ }));
+    const search = screen.getByRole('searchbox');
+    fireEvent.change(search, { target: { value: 'Run tests' } });
+    expect(shownTitles()).toEqual(['Open Main lead', 'Open Run tests']);
+    const toggle = screen.getByRole('button', { name: /^Family: Main lead/ });
+    expect((toggle as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.change(search, { target: { value: '' } });
+    expect(screen.getByRole('button', { name: /^Family: Main lead/ }).getAttribute('aria-expanded')).toBe('false');
+    expect(screen.getByRole('button', { name: /^Family: Second lead/ }).getAttribute('aria-expanded')).toBe('true');
+    expect(shownTitles()).not.toContain('Open Run tests');
+    expect(shownTitles()).toContain('Open Second helper');
   });
 });
 
@@ -329,7 +428,7 @@ describe("what failed on Raaj's install of 0.6.5 (Dec 19)", () => {
       expect(calls).toEqual([]);
       fireEvent.click(screen.getByRole('button', { name: 'Delete thread' }));
     }
-    fireEvent.click(await screen.findByRole('button', { name: `Confirm ${action}` }));
+    fireEvent.click(await confirmIn(action));
     await waitFor(() => expect(calls).toEqual([[action, action === 'delete' ? { threadId: 'target', childThreadsConfirmed: false } : { threadId: 'target' }]]));
   });
 
@@ -345,14 +444,14 @@ describe("what failed on Raaj's install of 0.6.5 (Dec 19)", () => {
     await waitFor(() => expect(within(list).getAllByRole('button', {name:/^Open /})[0]?.getAttribute('aria-label')).toBe('Open Other'), {timeout: 7500});
     expect(screen.getByRole('heading', {level: 2, name: 'First'})).toBeTruthy();
     fireEvent.click(screen.getByRole('button', {name: 'Delete thread'}));
-    const confirm = await screen.findByRole('button', {name: 'Confirm delete'});
+    const confirm = await confirmIn('delete');
     b.listed.push({...makeThreadResponse({id: 'new-child'}), parentThreadId: 'First'});
     fireEvent.click(confirm);
     await screen.findByText(/thread family changed/);
     expect(calls).toEqual([]);
     fireEvent.click(screen.getByRole('button', {name: 'Delete thread'}));
     await screen.findByText(/1 descendant thread/);
-    fireEvent.click(screen.getByRole('button', {name: 'Confirm delete'}));
+    fireEvent.click(await confirmIn('delete'));
     await waitFor(() => expect(calls).toEqual([['delete', {threadId: 'First', childThreadsConfirmed: true}]]));
   });
 
@@ -376,7 +475,7 @@ describe("what failed on Raaj's install of 0.6.5 (Dec 19)", () => {
     await b.dispatch('target', { title: 'Keep this work' });
     await open('threads/target', b);
     fireEvent.click(await screen.findByRole('button', { name: action === 'archive' ? 'Archive thread' : 'Delete thread' }));
-    fireEvent.click(await screen.findByRole('button', { name: `Confirm ${action}` }));
+    fireEvent.click(await confirmIn(action));
     await screen.findByText(action === 'archive' ? /Cloudroom kept this thread live/ : /Cloudroom refused deletion/);
     expect(screen.getByRole('heading', { level: 2, name: 'Keep this work' })).toBeTruthy();
   });
@@ -727,11 +826,11 @@ describe('accessibility (axe, WCAG 2.1 AA)', () => {
     }],
     ['confirm-archive', 'threads/a', async () => {
       fireEvent.click(await screen.findByRole('button', { name: 'Archive thread' }));
-      await screen.findByRole('button', { name: 'Confirm archive' });
+      await screen.findByRole('dialog', { name: /^Archive Thread a\?$/ });
     }],
     ['confirm-delete', 'threads/a', async () => {
       fireEvent.click(await screen.findByRole('button', { name: 'Delete thread' }));
-      await screen.findByRole('button', { name: 'Confirm delete' });
+      await screen.findByRole('dialog', { name: /^Delete Thread a\?$/ });
     }],
     ['presets', 'presets'],
     [

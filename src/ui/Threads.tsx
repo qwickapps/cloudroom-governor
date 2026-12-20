@@ -1,5 +1,5 @@
 import { useBbNavigate } from '@cloudroom-dev/plugin-sdk/app';
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { ThreadLive } from '../core/activity.js';
 import type { ChangeOp, ChangeRecord } from '../core/changes.js';
 import type { Explanation } from '../core/insight.js';
@@ -9,6 +9,7 @@ import type { Priority } from '../core/types.js';
 import { at, forWords, inTime } from './format.js';
 import { useAsk } from './OptimusAsk.js';
 import { Card, ErrorNote, Loading, Pill, useGov, useLive, type Go } from './shared.js';
+import { ThreadActions } from './ThreadActions.js';
 
 /** Where a thread runs, in a few words: the model alone ("Claude Opus"), else its harness. */
 function whereWords(t: { provider: string | null; model: string | null }): string | null {
@@ -112,10 +113,33 @@ export function Threads({ go, selected }: { go: Go; selected: string | null }) {
   const q = find.trim().toLowerCase();
   const matches = q ? rows.filter(t => t.title?.toLowerCase().includes(q)) : rows;
   const shown = families(rows, matches);
+  const searching = q.length > 0;
+  // Each top-level thread with its family, in the busy-first order families() gives.
+  const groups: { root: ListedRow; rows: { row: ListedRow; depth: number }[]; waiting: number }[] = [];
+  for (const item of shown) {
+    if (item.depth === 0 || !groups.length) groups.push({ root: item.row, rows: [], waiting: 0 });
+    const g = groups[groups.length - 1]!;
+    g.rows.push(item);
+    if (item.depth > 0 && item.row.governed === 'waiting') g.waiting++;
+  }
+  // A folded family still shows every waiting descendant, with the threads between it and the top.
+  const keep = new Set<string>();
+  const byId = new Map(rows.map((r) => [r.id, r]));
+  for (const g of groups)
+    for (const { row } of g.rows) {
+      if (row.governed !== 'waiting') continue;
+      for (let cur: ListedRow | undefined = row, n = 0; cur && cur.id !== g.root.id && n < 50; cur = cur.parentThreadId ? byId.get(cur.parentThreadId) : undefined, n++) keep.add(cur.id);
+    }
   const titles = new Map(rows.map(t => [t.id, shortTitle(t.title)]));
   const live = useThreadLive(matches.slice(0, 40).map(row => row.id));
   const [selection, setSelection] = useState({ query: q, id: null as string | null });
   const [notice, setNotice] = useState('');
+  // Folded families, by top-level thread id: kept while searching, so clearing the search restores them.
+  const [collapsed, setCollapsed] = useState<string[]>([]);
+  const noticeRef = useRef<HTMLParagraphElement>(null);
+  useEffect(() => {
+    if (notice) noticeRef.current?.focus();
+  }, [notice]);
   const previouslyShown = selection.query === q && matches.some(t => t.id === selection.id);
   const defaultId = previouslyShown ? selection.id : matches[0]?.id ?? null;
   if (selection.query !== q || selection.id !== defaultId) setSelection({ query: q, id: defaultId });
@@ -130,7 +154,11 @@ export function Threads({ go, selected }: { go: Go; selected: string | null }) {
   const presetName = (id: string | null) => (id ? (presets.data?.find((p) => p.id === id)?.name ?? id) : null);
   return (
     <main className="op-main" data-testid="optimus-threads">
-      {notice && <p role="status">{notice}</p>}
+      {notice && (
+        <p ref={noticeRef} role="status" tabIndex={-1}>
+          {notice}
+        </p>
+      )}
       <div className="op-split">
         <Card className="op-stack" label="op-th-h">
           <div className="op-between">
@@ -146,8 +174,34 @@ export function Threads({ go, selected }: { go: Go; selected: string | null }) {
             <input className="op-input" type="search" placeholder="Find a thread" value={find} onChange={(ev) => setFind(ev.target.value)} />
           </label>
           {shown.length === 0 && <p className="op-empty">{q ? 'No thread matches.' : 'No threads yet. Every thread that is not archived shows here.'}</p>}
-          <ul className="op-stack" style={{ gap: 4 }} aria-label="Threads, live">
-            {shown.map(({ row: t, depth }) => {
+          <ul className="op-stack" style={{ gap: 6 }} aria-label="Threads, live">
+            {groups.map((g) => {
+              const kids = g.rows.length - 1;
+              const open = searching || !collapsed.includes(g.root.id);
+              const visible = open ? g.rows : g.rows.filter(({ row }) => row.id === g.root.id || keep.has(row.id));
+              const rootName = shortTitle(g.root.title) ?? 'Untitled thread';
+              return (
+                <li key={g.root.id} className={kids ? 'op-family' : undefined}>
+                  {kids > 0 && (
+                    <button
+                      type="button"
+                      className="op-family-toggle"
+                      aria-expanded={open}
+                      aria-controls={`op-family-${g.root.id}`}
+                      disabled={searching}
+                      title={searching ? 'Clear the search to fold or unfold families' : undefined}
+                      onClick={() => setCollapsed((c) => (c.includes(g.root.id) ? c.filter((x) => x !== g.root.id) : [...c, g.root.id]))}
+                    >
+                      <span aria-hidden="true">{open ? '▾' : '▸'}</span>
+                      <span className="op-grow op-ellipsis">Family: {rootName}</span>
+                      <span className="op-muted op-small">
+                        {kids} {kids === 1 ? 'subagent' : 'subagents'}
+                        {g.waiting ? `, ${g.waiting} waiting` : ''}
+                      </span>
+                    </button>
+                  )}
+                  <ul id={`op-family-${g.root.id}`} className="op-stack" style={{ gap: 4 }}>
+                    {visible.map(({ row: t, depth }) => {
               const l = live.data?.[t.id];
               const doing = liveLine(l, now);
               const name = shortTitle(t.title) ?? 'Untitled thread';
@@ -186,10 +240,14 @@ export function Threads({ go, selected }: { go: Go; selected: string | null }) {
                 </li>
               );
             })}
+                  </ul>
+                </li>
+              );
+            })}
           </ul>
         </Card>
         {current ? (
-          <WhyPanel key={current} threadId={current} listed={pick} presets={presets.data ?? []} go={go} onRemoved={message => { setNotice(message); all.reload(); go('threads'); }} onOpen={() => nav.toThread(current)} />
+          <WhyPanel key={current} threadId={current} listed={pick} presets={presets.data ?? []} titles={new Map(rows.map((t) => [t.id, t.title]))} go={go} onRemoved={message => { setNotice(message); all.reload(); go('threads'); }} onOpen={() => nav.toThread(current)} />
         ) : (
           <Card>
             <p className="op-empty">Pick a thread to see what it is doing and change its preset or priority.</p>
@@ -233,56 +291,13 @@ function LiveFeed({ threadId }: { threadId: string }) {
   );
 }
 
-function WhyPanel({ threadId, listed, presets, go, onOpen, onRemoved }: { threadId: string; listed: ListedRow | null; presets: Preset[]; go: Go; onOpen: () => void; onRemoved: (message: string) => void }) {
+function WhyPanel({ threadId, listed, presets, titles, go, onOpen, onRemoved }: { threadId: string; listed: ListedRow | null; presets: Preset[]; titles: Map<string, string | null>; go: Go; onOpen: () => void; onRemoved: (message: string) => void }) {
   const rpc = useGov();
   const ex = useLive(async () => (await rpc.call('threads.explain', { threadId })) as Explanation, [rpc, threadId], 10_000);
   const ask = useAsk();
   const [busy, setBusy] = useState<string | null>(null);
   const [done, setDone] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  type Action = 'archive' | 'delete';
-  const [confirmation, setConfirmation] = useState<{ action: Action; descendantIds: string[] } | null>(null);
-  const archiveButton = useRef<HTMLButtonElement>(null);
-  const deleteButton = useRef<HTMLButtonElement>(null);
-  async function prepare(action: Action) {
-    setBusy(action);
-    setError(null);
-    try {
-      const descendantIds = await rpc.call('threads.descendants', { threadId }) as string[];
-      setConfirmation({ action, descendantIds });
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setBusy(null);
-    }
-  }
-  function cancel(action: Action) {
-    setConfirmation(null);
-    (action === 'archive' ? archiveButton : deleteButton).current?.focus();
-  }
-  async function remove() {
-    if (!confirmation) return;
-    const { action, descendantIds } = confirmation;
-    setBusy(action);
-    setError(null);
-    try {
-      if (action === 'archive') {
-        const r = await rpc.call('threads.archive', { threadId, descendantIds }) as { archivedThreadIds: string[]; keptLiveThreadIds?: string[] };
-        const kept = r.keptLiveThreadIds?.length ?? 0;
-        const message = `Archived ${r.archivedThreadIds.length} thread(s).${kept ? ` Cloudroom kept ${kept} live.` : ''}`;
-        if (!r.archivedThreadIds.includes(threadId)) throw new Error(`Cloudroom kept this thread live. ${message}`);
-        onRemoved(message);
-      } else {
-        await rpc.call('threads.delete', { threadId, confirmed: true, descendantIds });
-        onRemoved('Thread deleted.');
-      }
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setBusy(null);
-      setConfirmation(null);
-    }
-  }
   const e = ex.data;
   if (!e) return <Card>{ex.error ? <ErrorNote error={ex.error} /> : <Loading lines={6} />}</Card>;
 
@@ -346,16 +361,7 @@ function WhyPanel({ threadId, listed, presets, go, onOpen, onRemoved }: { thread
             Open thread
           </button>
         </div>
-        <div className="op-options">
-          <button ref={archiveButton} className="op-btn" disabled={!!busy} onClick={() => void prepare('archive')}>Archive thread</button>
-          <button ref={deleteButton} className="op-btn" disabled={!!busy} onClick={() => void prepare('delete')}>Delete thread</button>
-          {confirmation && <div role="group" aria-label={`Confirm ${confirmation.action}`}>
-            <p>{confirmation.action === 'delete' ? 'Permanently delete' : 'Archive'} {title || name}{confirmation.descendantIds.length ? ` and its family (${confirmation.descendantIds.length} descendant threads, including hidden forks)` : ''}?</p>
-            {confirmation.action === 'archive' && <p>Cloudroom keeps live threads open. Archiving the last thread in a managed worktree can remove its folder.</p>}
-            <button autoFocus className="op-btn" disabled={!!busy} onClick={() => cancel(confirmation.action)}>Cancel</button>
-            <button className="op-btn" disabled={!!busy} onClick={() => void remove()}>Confirm {confirmation.action}</button>
-          </div>}
-        </div>
+        <ThreadActions threadId={threadId} name={name} titles={titles} onRemoved={onRemoved} />
         <LiveFeed threadId={threadId} />
         <p className="op-lead">{e.summary}</p>
         <p className="op-muted">

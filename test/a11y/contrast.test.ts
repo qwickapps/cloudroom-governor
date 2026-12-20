@@ -47,6 +47,7 @@ const PAIRS: [string, string[], number, string][] = [
   ['ok', ['ok-bg', 'surface'], TEXT, 'good-news text'],
   ['warn', ['warn-bg', 'surface'], TEXT, 'warnings'],
   ['bad', ['bad-bg', 'surface'], TEXT, 'errors'],
+  ['on-bad', ['bad'], TEXT, 'danger buttons'],
   ['ok-dot', ['surface'], UI, 'status dots'],
   ['field', ['surface', 'bg'], UI, 'borders of inputs and selects'],
   ['pace', ['surface'], UI, 'the pace line on usage bars'],

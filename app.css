@@ -21,6 +21,7 @@
   --op-warn-bg: #fceee4;
   --op-bad: #b42318;
   --op-bad-bg: #fdecea;
+  --op-on-bad: #ffffff;
   --op-chip: #f1f1ec;
   --op-track: #ededE8;
   --op-field: #85857f;
@@ -56,6 +57,7 @@
   --op-warn-bg: #3a2414;
   --op-bad: #ff8a80;
   --op-bad-bg: #3b1a18;
+  --op-on-bad: #2a0b09;
   --op-chip: #26262a;
   --op-track: #2a2a2f;
   --op-field: #707079;
@@ -1565,4 +1567,72 @@
 .op-slot.op-kept {
   background: none;
   border: 1.5px dashed var(--op-warn);
+}
+
+/* ---------------------------------------------------------------- confirmations */
+.op-btn-danger {
+  border-color: var(--op-bad);
+}
+.op-btn-danger-fill {
+  background: var(--op-bad);
+  border-color: var(--op-bad);
+  color: var(--op-on-bad);
+  font-weight: 650;
+}
+.op-btn-danger-fill:hover:not(:disabled) {
+  background: var(--op-bad);
+  filter: brightness(0.92);
+}
+.op-dialog {
+  margin: auto;
+  max-width: min(460px, calc(100vw - 32px));
+  max-height: calc(100vh - 32px);
+  overflow: auto;
+  padding: 22px;
+  border: 1px solid var(--op-border);
+  border-radius: 14px;
+  background: var(--op-surface);
+  color: var(--op-ink);
+}
+.op-dialog::backdrop {
+  background: rgb(10 12 18 / 0.55);
+}
+.op-confirm-list {
+  max-height: 168px;
+  overflow: auto;
+  padding: 8px 12px;
+  border: 1px solid var(--op-border);
+  border-radius: 10px;
+  list-style: disc inside;
+}
+
+/* ---------------------------------------------------------------- thread families */
+.op-family {
+  border: 1px solid var(--op-border);
+  border-radius: 10px;
+  overflow: hidden;
+}
+.op-family > ul {
+  padding: 4px;
+}
+.op-family-toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 36px;
+  padding: 6px 12px;
+  border: 0;
+  border-bottom: 1px solid var(--op-border);
+  background: var(--op-chip);
+  color: var(--op-ink);
+  font-weight: 650;
+  text-align: left;
+  cursor: pointer;
+}
+.op-family-toggle:disabled {
+  cursor: default;
+}
+.op-family-toggle:focus-visible {
+  outline-offset: -3px;
 }

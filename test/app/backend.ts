@@ -26,6 +26,8 @@ type BackendOptions = {
   hostModels?: Record<string, Record<string, unknown>>;
   /** Every providers.models and providers.list call with a hostId or environmentId, as made. */
   catalogCalls?: unknown[];
+  /** Descendants Cloudroom reports that the thread list leaves out (hidden or archived forks). */
+  hiddenDescendants?: Record<string, string[]>;
 };
 
 // jsdom has no HTMLDialogElement.showModal; test-only stub that sets or removes `open`.
@@ -50,7 +52,7 @@ async function backend(opts: BackendOptions = {}) {
           if (opts.removed?.has(threadId)) throw new Error('404 thread not found');
           return { ...makeThreadResponse({ id: threadId, status: 'active' }), ...(opts.machine ? { environmentId: 'env-worker', projectId: 'project-worker' } : {}) };
         },
-        experimental_listDescendants: ({threadIds}) => ({threads: threadIds.map(threadId => ({threadId, descendantIds: listed.filter(t => t.parentThreadId === threadId).map(t => String(t.id))}))}),
+        experimental_listDescendants: ({threadIds}) => ({threads: threadIds.map(threadId => ({threadId, descendantIds: [...listed.filter(t => t.parentThreadId === threadId).map(t => String(t.id)), ...(opts.hiddenDescendants?.[threadId] ?? [])]}))}),
         archive: (args) => { opts.actions?.push(['archive', args]); if (opts.keptLive) return { ok: true, archivedThreadIds: [], keptLiveThreadIds: [args.threadId] }; return { ok: true, archivedThreadIds: [args.threadId] }; },
         delete: (args) => { opts.actions?.push(['delete', args]); if (opts.refuse) throw new Error('Cloudroom refused deletion'); return { ok: true }; },
         stop: () => ({ ok: true }),
