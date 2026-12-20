@@ -88,6 +88,18 @@ describe('preset routing respects the thread permission mode (#21)', () => {
     expect(cloud.moved.at(-1)).toEqual({ threadId: 't', providerId: 'claude-code', model: 'claude-sonnet-5-5' });
   });
 
+  it('checks a move by hand of a thread without a preset too', async () => {
+    const { core, cloud } = await fleet('codex:gpt-6-astra');
+    core.setThreadPreset('t', null);
+    await core.decide(start('auto'));
+    const move = (provider: string, model: string) => applyNew(core, { title: 'by hand', ops: [{ kind: 'threadMove', threadId: 't', provider, model }], note: null, who: 'you', source: 'page' });
+    await expect(move('acp-antigravity', 'gemini-helium')).rejects.toThrow(/does not support auto permission/);
+    await expect(move('codex', 'not-there')).rejects.toThrow(/unavailable on this thread’s machine/);
+    expect(cloud.moved).toEqual([]);
+    await move('codex', 'gpt-6-astra');
+    expect(cloud.moved).toEqual([{ threadId: 't', providerId: 'codex', model: 'gpt-6-astra' }]);
+  });
+
   it('never sets a permission mode: a move names only provider, model and effort', async () => {
     const { core, cloud } = await fleet('codex:gpt-6-astra');
     const calls: unknown[][] = [];
