@@ -165,7 +165,11 @@ export function Threads({ go, selected }: { go: Go; selected: string | null }) {
   shownPick.current = current;
   const now = Date.now();
   const busy = rows.filter((t) => stateWord(t).text !== 'Idle').length;
-  const machineOf = (hostId: string | null) => (hostId ? (machines.data?.machines.find((m) => m.id === hostId)?.name ?? 'Machine not reported by Cloudroom') : 'Machine unknown');
+  const machineOf = (hostId: string | null) => {
+    if (!hostId) return 'Machine unknown';
+    if (!machines.data) return machines.error ? "Couldn't read the machines" : 'Checking its machine…';
+    return machines.data.machines.find((m) => m.id === hostId)?.name ?? 'Machine not reported by Cloudroom';
+  };
   const presetName = (id: string | null) => (id ? (presets.data?.find((p) => p.id === id)?.name ?? id) : null);
   return (
     <main className="op-main" data-testid="optimus-threads">

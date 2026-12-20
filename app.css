@@ -586,6 +586,9 @@
   min-width: 0;
 }
 .op-ellipsis {
+  /* The containing block for anything absolutely positioned inside (screen-reader text), so the
+     clip holds it and it can't widen the page. */
+  position: relative;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
