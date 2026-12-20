@@ -21,6 +21,32 @@ async function confirmIn(action: string) {
 }
 
 
+describe('one Ask on every page (#19)', () => {
+  it.each(['', 'threads', 'machines', 'presets', 'settings', 'history', 'logs'])('page "%s" has exactly one Ask Optimus button, in the header, and it opens Ask', async (path) => {
+    await open(path, await backend());
+    const header = document.querySelector('.op-header')!;
+    await waitFor(() => expect(screen.getAllByRole('button', { name: 'Ask Optimus' })).toHaveLength(1));
+    const button = screen.getByRole('button', { name: 'Ask Optimus' });
+    expect(header.contains(button)).toBe(true);
+    button.focus();
+    fireEvent.click(button);
+    const dock = await screen.findByRole('complementary', { name: 'Ask Optimus' });
+    fireEvent.keyDown(dock, { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByRole('complementary', { name: 'Ask Optimus' })).toBeNull());
+    expect(document.activeElement).toBe(button);
+  });
+
+  it('drafts a question about the selected thread without sending it', async () => {
+    const b = await backend();
+    await b.dispatch('w', { title: 'Fix the flaky test' });
+    const view = await open('threads/w', b);
+    fireEvent.click(await screen.findByRole('button', { name: 'Ask about this thread' }));
+    const box = (await screen.findByRole('textbox', { name: 'Message Optimus' })) as HTMLTextAreaElement;
+    await waitFor(() => expect(box.value).toBe('What should I do about Fix the flaky test?'));
+    expect(view.inspection.rpcCalls.some((c) => c.method === 'ask')).toBe(false);
+  });
+});
+
 describe('capacity (#19)', () => {
   it('never shows a free slot kept for Urgent as room for the Background thread waiting on it', async () => {
     const b = await backend();
@@ -233,6 +259,24 @@ describe('machines (#19)', () => {
       // Stored exactly as provider:model; the unavailable lanes stay, in order.
       expect(list.presets.find((p) => p.id === 'mixed')!.lanes).toBe('codex:codex-mini, gateway:team/none, gateway:team/vision');
     });
+  });
+
+  it('drafts a question about a machine, and answers it from that machine\'s catalog when no model can be reached', async () => {
+    const b = await fleet();
+    await open('machines/host-b', b);
+    fireEvent.click(await screen.findByRole('button', { name: 'Ask about Machine B' }));
+    const box = (await screen.findByRole('textbox', { name: 'Message Optimus' })) as HTMLTextAreaElement;
+    await waitFor(() => expect(box.value).toBe('Which models are available on Machine B?'));
+    // A draft: nothing was sent.
+    expect(screen.queryByText(/^Machine B can run /)).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+    const answer = await screen.findByText(/^Machine B can run /);
+    expect(answer.textContent).toContain('Team Coder (Team gateway), Team Vision (Team gateway)');
+    expect(answer.textContent).toContain('Team Old (Team gateway) is only for threads already using it');
+    expect(answer.textContent).toContain("Codex couldn't be checked (reading its model list timed out)");
+    // An unknown machine just gives no note.
+    const r = await b.rpc.ask({ text: 'Which models can run there?', machineId: 'no-such-host' });
+    expect(r.reply).not.toMatch(/^Machine B can run /);
   });
 
   it('opens Overview for the empty and unknown routes, and Machines for its own', async () => {

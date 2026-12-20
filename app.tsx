@@ -5,11 +5,11 @@ import type { StatusSnapshot } from './src/core/stats.js';
 import { History } from './src/ui/History.js';
 import { Logs } from './src/ui/Logs.js';
 import './app.css';
-import { AskLauncher } from './src/ui/ask/AskDock.js';
+import { AskLauncher, SparkIcon } from './src/ui/ask/AskDock.js';
 import './src/ui/ask/ask-dock.css';
 import { BrandFooter } from './src/ui/brand/Brand.js';
 import './src/ui/brand/brand.css';
-import { AskContext, OptimusAsk } from './src/ui/OptimusAsk.js';
+import { AskContext, OptimusAsk, type AskOptions } from './src/ui/OptimusAsk.js';
 import { Overview } from './src/ui/Overview.js';
 import { Presets } from './src/ui/Presets.js';
 import { SettingsPage } from './src/ui/SettingsPage.js';
@@ -127,12 +127,16 @@ function Shell({ subPath, parts }: { subPath: string; parts: OpParts }) {
   const [askOpen, setAskOpen] = useState(false);
   const [pending, setPending] = useState<string | null>(null);
   const [prefill, setPrefill] = useState<string | null>(null);
-  const openAsk = useCallback((text?: string) => {
-    if (text?.trim()) setPending(text.trim());
+  const [askMachine, setAskMachine] = useState<string | null>(null);
+  const openAsk = useCallback((text?: string, opts?: AskOptions) => {
+    if (text?.trim()) (opts?.draft ? setPrefill : setPending)(text.trim().slice(0, 2000));
+    setAskMachine(opts?.machineId ?? null);
     setAskOpen(true);
   }, []);
   const clearPending = useCallback(() => setPending(null), []);
   const clearPrefill = useCallback(() => setPrefill(null), []);
+  // A machine named by a button counts until the page changes.
+  useEffect(() => setAskMachine(null), [subPath]);
   // An old "ask?q=…" link opens the panel with its question in the box, not sent: a link can come
   // from anywhere, so you send it.
   const asked = route.tab === 'ask' ? (route.params.get('q') ?? '') : null;
@@ -202,19 +206,20 @@ function Shell({ subPath, parts }: { subPath: string; parts: OpParts }) {
               })}
             </nav>
             <LiveBadge />
+            <button type="button" className="op-btn op-btn-primary op-ask-btn" title="Ask Optimus (⌘K)" onClick={() => setAskOpen(true)}>
+              <SparkIcon size={16} />
+              Ask Optimus
+            </button>
           </div>
         </header>
         {page}
         <div className="op-footer-wrap">
           <BrandFooter product={OPTIMUS} onLegal={(d) => go(d)} />
         </div>
-        {/* Sticks to the bottom of Optimus's own panel. */}
-        <div className="op-bottom">
-          <AskLauncher label="Ask Optimus" onOpen={() => setAskOpen(true)} hidden={askOpen} shortcut compact={box.layout === 'phone'} />
-        </div>
       </div>
       <OptimusAsk
         go={go}
+        machineId={askMachine ?? (route.tab === 'machines' ? route.rest : null)}
         open={askOpen}
         onOpenChange={setAskOpen}
         pending={pending}

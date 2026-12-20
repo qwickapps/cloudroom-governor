@@ -121,7 +121,7 @@ export function context(core: GovernorCore): string {
   return lines.join('\n');
 }
 
-function prompt(core: GovernorCore, text: string, history: AskTurn[], looking: string | null): string {
+function prompt(core: GovernorCore, text: string, history: AskTurn[], looking: string | null, machine: string | null): string {
   return `You are Optimus, the usage governor for a person's fleet of AI coding agents in Cloudroom. You decide when each agent thread may start, on which model, so their Claude, Codex and local model accounts last the week. Answer the person's message from the state below.
 
 Rules:
@@ -136,7 +136,7 @@ ${OPS_HELP}
 State now:
 ${context(core)}
 
-${looking ? `The person is looking at: ${looking}. "This", "it" or "this thread" likely means that.\n\n` : ''}Conversation so far:
+${looking ? `The person is looking at: ${looking}. "This", "it" or "this thread" likely means that.\n\n` : ''}${machine ? `The machine they ask about, from Cloudroom's own catalog: ${machine}\n\n` : ''}Conversation so far:
 ${history
   .slice(-6)
   .map((h) => `${h.role === 'you' ? 'Person' : 'Optimus'}: ${h.text}`)
@@ -146,7 +146,9 @@ Person: ${text}`;
 }
 
 /** A plain answer from the state alone, when the model can't be reached. */
-function fallbackAnswer(core: GovernorCore, text: string): { reply: string; threadId: string | null } {
+function fallbackAnswer(core: GovernorCore, text: string, machine: string | null = null): { reply: string; threadId: string | null } {
+  // A question about a machine answers from that machine's catalog.
+  if (machine && /model|machine|available|run|use/i.test(text)) return { reply: machine, threadId: null };
   const snap = snapshot(core);
   const words = text.toLowerCase();
   const hit = [...snap.waiting, ...snap.running].find((t) => t.title && words.includes(t.title.toLowerCase().slice(0, 24)));
@@ -164,17 +166,17 @@ function fallbackAnswer(core: GovernorCore, text: string): { reply: string; thre
   return { reply: `${snap.totals.running} threads are running and ${snap.totals.waiting} waiting.`, threadId: null };
 }
 
-export async function ask(core: GovernorCore, complete: Complete | null, text: string, history: AskTurn[] = [], who: { by: 'you' | 'agent'; threadId?: string | null } = { by: 'you' }, looking: string | null = null): Promise<AskAnswer> {
+export async function ask(core: GovernorCore, complete: Complete | null, text: string, history: AskTurn[] = [], who: { by: 'you' | 'agent'; threadId?: string | null } = { by: 'you' }, looking: string | null = null, machine: string | null = null): Promise<AskAnswer> {
   const s = core.settings();
   if (!complete) {
-    const f = fallbackAnswer(core, text);
+    const f = fallbackAnswer(core, text, machine);
     return { ...f, change: null, fallback: 'Ask needs Cloudroom 0.6.50 or later to reach a model.' };
   }
   let out: { [k: string]: Json };
   try {
-    out = await complete({ prompt: prompt(core, text, history, looking), outputSchema: ASK_SCHEMA, model: s.ask_model || undefined, reasoningEffort: 'low', timeoutMs: 60_000 });
+    out = await complete({ prompt: prompt(core, text, history, looking, machine), outputSchema: ASK_SCHEMA, model: s.ask_model || undefined, reasoningEffort: 'low', timeoutMs: 60_000 });
   } catch (err) {
-    const f = fallbackAnswer(core, text);
+    const f = fallbackAnswer(core, text, machine);
     return { ...f, change: null, fallback: `The model for Ask couldn't answer (${err instanceof Error ? err.message : String(err)}), so this answer comes from the governor alone.` };
   }
   const reply = typeof out.reply === 'string' && out.reply.trim() ? out.reply.trim() : 'I have no answer for that.';

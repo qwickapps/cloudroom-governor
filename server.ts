@@ -18,7 +18,7 @@ import { explainThread, laneOpen, pools, simulate, type Change } from './src/cor
 import { PRIORITY_NAMES } from './src/core/labels.js';
 import { listSources, SOURCE_KINDS, sourceLabel, sourceOf } from './src/core/upstreams.js';
 import { LOG_GROUPS, queryLogs } from './src/core/logs.js';
-import { loadErrorWords, type MachineCatalog, type MachineProvider } from './src/core/machines.js';
+import { loadErrorWords, machineSummary, type MachineCatalog, type MachineProvider } from './src/core/machines.js';
 import { deletePreset, EFFORTS, getPreset, knownContext, listPresets, presetLanes, PresetError, tagModel, upsertPreset, type CatalogModel } from './src/core/presets.js';
 import { STORE_MAX_AGE_MS, STORE_METHOD, STORE_PLUGIN, UsageSource } from './src/core/cloudroom-usage.js';
 import type { FailedTurn } from './src/core/recovery.js';
@@ -156,6 +156,8 @@ export const rpcContract = defineRpcContract({
         history: z.array(z.object({ role: z.enum(['you', 'optimus']), text: z.string().max(4000) })).max(12).optional(),
         /** What the page shows, e.g. "the Threads page, thread t1 (Docs cleanup)". */
         looking: z.string().max(300).optional(),
+        /** A machine (Cloudroom host id) the question is about: Ask reads its catalog. */
+        machineId: z.string().max(100).optional(),
       })
       .strict(),
     output: z.any(),
@@ -994,8 +996,10 @@ export function createPlugin(options: PluginOptions = {}) {
       'changes.discard': ({ id }) => changeResult(() => discard(core, id)),
       'changes.undo': ({ id }) => changeResult(() => undo(core, id)),
       'logs.query': (q) => ({ ...queryLogs(db, q), groups: Object.entries(LOG_GROUPS).map(([id, g]) => ({ id, name: g.name })) }),
-      ask: async ({ text, history, looking }) => {
-        const answer = await ask(core, complete, text, (history ?? []) as AskTurn[], { by: 'you' }, looking ?? null);
+      ask: async ({ text, history, looking, machineId }) => {
+        // An unknown machine, or a catalog that can't be read, just gives Ask no note.
+        const m = machineId ? (await readMachines(false).catch(() => null))?.machines.find((x) => x.id === machineId) : undefined;
+        const answer = await ask(core, complete, text, (history ?? []) as AskTurn[], { by: 'you' }, looking ?? null, m ? machineSummary(m) : null);
         if (answer.change) changed();
         return answer;
       },

@@ -64,3 +64,23 @@ export function laneOnMachine(m: MachineCatalog, lane: { provider: string; model
   if (!hit) return { state: 'absent', why: `${lane.model} isn't in ${p.name}'s list on ${m.name}` };
   return hit.selectedOnly ? { state: 'selected-only', why: 'Only for threads already using it' } : { state: 'available', why: null };
 }
+
+/** One machine's catalog in plain words, for Ask: what it can run, and what couldn't be checked. */
+export function machineSummary(m: MachineCatalog, limit = 60): string {
+  if (!m.online) return `${m.name} is offline (${m.reason ?? 'not connected'}), so its models can't be checked until it is back.`;
+  if (m.reason) return `${m.name}: ${m.reason}.`;
+  const can: string[] = [];
+  const other: string[] = [];
+  for (const p of m.providers) {
+    if (p.error) other.push(`${p.name} couldn't be checked (${p.error})`);
+    else if (!p.available) other.push(`${p.name} isn't available there`);
+    else
+      for (const x of p.models) {
+        const name = `${x.displayName ?? x.model} (${p.name})`;
+        if (x.selectedOnly) other.push(`${name} is only for threads already using it`);
+        else can.push(name);
+      }
+  }
+  const more = can.length > limit ? `, and ${can.length - limit} more` : '';
+  return `${m.name} can run ${can.length ? can.slice(0, limit).join(', ') + more : 'no models it could list'}.${other.length ? ` ${other.slice(0, 20).join('; ')}.` : ''}`;
+}

@@ -542,7 +542,7 @@ function FocusPanel({ row, parent, live, now, focusOnMount, onOpen }: { row: Lis
       {reason && <p className="op-focus-reason">{reason}</p>}
       {waiting && <p className="op-focus-reason">It starts by itself when there is room. What you can do is under Details.</p>}
       <div className="op-inline">
-        <button type="button" className="op-btn op-focus-ask" onClick={() => ask(`What should I do about ${name}?`)}>
+        <button type="button" className="op-btn op-focus-ask" onClick={() => ask(`What should I do about ${name}?`, { draft: true })}>
           Ask about this thread
         </button>
         <button type="button" className="op-btn op-btn-primary" onClick={onOpen}>

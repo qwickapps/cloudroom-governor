@@ -1698,3 +1698,17 @@
   max-height: 560px;
   overflow: auto;
 }
+
+/* ---------------------------------------------------------------- header Ask, phone navigation */
+.op-ask-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.op[data-layout='phone'] .op-nav {
+  flex-wrap: wrap;
+  overflow: visible;
+}
+.op[data-layout='phone'] .op-ask-btn {
+  margin-left: auto;
+}

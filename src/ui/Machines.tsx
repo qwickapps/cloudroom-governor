@@ -124,7 +124,7 @@ export function ModelAvailability({
               {refreshing ? 'Checking…' : 'Check again'}
             </button>
           )}
-          <button type="button" className="op-link" onClick={() => ask(`Which models are available on ${m.name}?`)}>
+          <button type="button" className="op-link" onClick={() => ask(`Which models are available on ${m.name}?`, { draft: true, machineId: m.id })}>
             Ask about {m.name}
           </button>
         </span>
