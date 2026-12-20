@@ -73,6 +73,72 @@ describe('one Ask on every page (#19)', () => {
   });
 });
 
+describe('review of 26869d8 (PR #20)', () => {
+  it('keeps Open thread and Ask about this thread for a thread the list leaves out', async () => {
+    // Archived, hidden, or past the list's first page: known to Optimus, not in threads.all.
+    const b = await backend();
+    await b.rpc['threads.setPreset']({ threadId: 'ghost', preset: null });
+    const view = await open('threads/ghost', b);
+    fireEvent.click(await screen.findByRole('button', { name: 'Open thread' }));
+    expect(view.inspection.navigateCalls.at(-1)).toEqual({ method: 'toThread', threadId: 'ghost' });
+    fireEvent.click(screen.getByRole('button', { name: 'Ask about this thread' }));
+    expect(await screen.findByRole('complementary', { name: 'Ask Optimus' })).toBeTruthy();
+  });
+
+  it("says a preset couldn't be checked when the thread's catalog fails, never 0 of N", async () => {
+    const b = await backend({ machine: true, envModelError: true });
+    await b.dispatch('worker');
+    await b.rpc['presets.upsert']({ id: 'mixed', name: 'Mixed', lanes: 'codex:codex-mini, gateway:litellm/qwen' });
+    const fit = await b.rpc['presets.forThread']({ threadId: 'worker' });
+    expect(fit.presets.find((p: { id: string }) => p.id === 'mixed')).toMatchObject({ usable: 0, unknown: 2, total: 2 });
+    await open('threads/worker', b);
+    const select = (await screen.findByLabelText('Preset')) as HTMLSelectElement;
+    await waitFor(() => expect([...select.options].map((o) => o.textContent)).toContain("Mixed (couldn't check this thread's machine)"));
+    expect([...select.options].map((o) => o.textContent).join('|')).not.toMatch(/0 of 2/);
+  });
+
+  it("names the thread's machine beside it and shows that machine's models", async () => {
+    const listed = [{ ...makeThreadResponse({ id: 'on-b', title: 'Work on B', status: 'idle' }), environmentHostId: 'host-b' }];
+    await open('threads/on-b', await backend({ listed, ...machineFleet() }));
+    const focus = (await screen.findByRole('heading', { level: 2, name: 'Work on B' })).closest('section')!;
+    await waitFor(() => expect(focus.textContent).toContain('Machine B'));
+    expect((await screen.findByRole('button', { name: 'Machine B' })).getAttribute('aria-pressed')).toBe('true');
+  });
+
+  it("does not present any machine as the thread's own when its machine is unknown", async () => {
+    const listed = [makeThreadResponse({ id: 'nowhere', title: 'Unplaced work', status: 'idle' })];
+    await open('threads/nowhere', await backend({ listed, ...machineFleet() }));
+    const focus = (await screen.findByRole('heading', { level: 2, name: 'Unplaced work' })).closest('section')!;
+    await waitFor(() => expect(focus.textContent).toContain('Machine unknown'));
+    await screen.findByRole('button', { name: 'Machine A' });
+    for (const name of ['Machine A', 'Machine B', 'Machine C']) expect(screen.getByRole('button', { name }).getAttribute('aria-pressed')).toBe('false');
+    expect(screen.getByText("This thread's machine isn't known. Pick a machine to see what it can run.")).toBeTruthy();
+    // Picking one shows it, still only as a view.
+    fireEvent.click(screen.getByRole('button', { name: 'Machine B' }));
+    expect(await screen.findByRole('list', { name: 'Models on Machine B' })).toBeTruthy();
+  });
+
+  it('moves focus to the notice again when a second removal gives the same message', async () => {
+    // The fake host keeps the thread listed, so one mounted page can remove it twice.
+    const b = await backend({ listed: [makeThreadResponse({ id: 'one', title: 'Thread one', status: 'idle' })] });
+    await open('threads/one', b);
+    for (let i = 0; i < 2; i++) {
+      screen.getByRole('searchbox').focus();
+      fireEvent.click(await screen.findByRole('button', { name: 'Delete thread' }));
+      fireEvent.click(await confirmIn('delete'));
+      await waitFor(() => expect(document.activeElement?.textContent).toBe('Thread deleted.'));
+    }
+  });
+
+  it('answers an unrelated question normally when a machine is in context', async () => {
+    const b = await backend({ ...machineFleet() });
+    const r = await b.rpc.ask({ text: 'How many threads are running?', machineId: 'host-b' });
+    expect(r.reply).not.toMatch(/^Machine B can run/);
+    const m = await b.rpc.ask({ text: 'Which models are available here?', machineId: 'host-b' });
+    expect(m.reply).toMatch(/^Machine B can run/);
+  });
+});
+
 describe('capacity (#19)', () => {
   it('never shows a free slot kept for Urgent as room for the Background thread waiting on it', async () => {
     const b = await backend();

@@ -1,0 +1,140 @@
+// Live check in a real browser: the real Optimus page (app.tsx), its rpc answered by the real plugin
+// server in the SDK's fake host, in installed Google Chrome. It covers what jsdom can't: a native
+// modal dialog's focus, Tab and Escape, and axe with real layout and colours. Nothing here ships
+// (test/ is not in the package), and nothing reaches a real Cloudroom: archive and delete go to the
+// fake host, and the checks always cancel or are refused.
+//
+//   node test/e2e/live.e2e.mjs [renders-dir]
+import { createRequire } from 'node:module';
+import { mkdirSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { chromium } from 'playwright';
+import { createViteServer } from 'vitest/node';
+/* global window, document, innerWidth, getComputedStyle */
+
+const renders = process.argv[2] ? resolve(process.argv[2]) : null;
+if (renders) mkdirSync(renders, { recursive: true });
+const axePath = createRequire(import.meta.url).resolve('axe-core/axe.min.js');
+
+let current = null; // the fake backend the page talks to now
+const server = await createViteServer({
+  root: process.cwd(),
+  configFile: false,
+  logLevel: 'error',
+  appType: 'mpa',
+  server: { host: '127.0.0.1', port: 0 },
+  plugins: [
+    {
+      name: 'optimus-rpc',
+      configureServer(s) {
+        s.middlewares.use(async (req, res, next) => {
+          if (!req.url?.startsWith('/rpc/')) return next();
+          let body = '';
+          for await (const chunk of req) body += chunk;
+          const method = decodeURIComponent(req.url.slice(5));
+          try {
+            const result = await current.host.harness.callRpc(method, JSON.parse(body || 'null'));
+            res.setHeader('content-type', 'application/json');
+            res.end(JSON.stringify({ result }));
+          } catch (err) {
+            res.statusCode = 500;
+            res.end(JSON.stringify({ error: err instanceof Error ? err.message : String(err) }));
+          }
+        });
+      },
+    },
+  ],
+});
+await server.listen();
+const port = server.httpServer.address().port;
+const { backend } = await server.ssrLoadModule('/test/app/fake-backend.ts');
+const { makeThreadResponse } = await import('@cloudroom-dev/plugin-sdk/testing');
+
+/** A lead with four subagents, and one other thread. Anonymized. */
+async function family(extra = {}) {
+  const actions = [];
+  const listed = [
+    { ...makeThreadResponse({ id: 'lead', title: 'Release work', status: 'idle' }), lastActivityAt: 9 },
+    ...['Check the docs', 'Run the tests', 'Fix the parser', 'Write the notes'].map((title, i) => ({
+      ...makeThreadResponse({ id: `kid${i}`, title, status: 'idle' }),
+      parentThreadId: 'lead',
+      lastActivityAt: 8 - i,
+    })),
+    { ...makeThreadResponse({ id: 'other', title: 'Other work', status: 'idle' }), lastActivityAt: 1 },
+  ];
+  current = await backend({ listed, actions, ...extra });
+  return actions;
+}
+
+const browser = await chromium.launch({ channel: 'chrome' });
+const results = [];
+const check = (name, ok, detail = '') => results.push({ name, ok: !!ok, detail });
+try {
+  for (const [w, h] of [
+    [1280, 900],
+    [390, 844],
+  ])
+    for (const theme of ['light', 'dark'])
+      for (const action of ['Archive', 'Delete']) {
+        const where = `${action} ${w}px ${theme}`;
+        const actions = await family();
+        const page = await browser.newPage({ viewport: { width: w, height: h } });
+        const errors = [];
+        page.on('pageerror', (e) => errors.push(e.message));
+        await page.goto(`http://127.0.0.1:${port}/test/e2e/live/index.html?path=threads/lead&theme=${theme}`);
+        const trigger = page.getByRole('button', { name: `${action} thread`, exact: true });
+        await trigger.waitFor();
+        await trigger.focus();
+        await page.keyboard.press('Enter');
+        const dialog = page.getByRole('dialog', { name: `${action} Release work?` });
+        await dialog.waitFor();
+        await page.waitForFunction(() => document.querySelector('dialog')?.matches(':modal'));
+        await page.waitForTimeout(50);
+        const focused = await page.evaluate(() => ({ tag: document.activeElement?.tagName, text: document.activeElement?.textContent, cls: document.activeElement?.className }));
+        check(`${where}: Cancel has initial focus in a family dialog`, focused.tag === 'BUTTON' && focused.text === 'Cancel', JSON.stringify(focused));
+        check(`${where}: names all four subagents`, (await dialog.getByRole('listitem').count()) === 4);
+        const list = await page.evaluate(() => { const st = getComputedStyle(document.querySelector('.op-confirm-list')); return { pad: st.paddingLeft, bullets: st.listStyleType }; });
+        check(`${where}: the subagent list keeps its padding and bullets`, list.pad !== '0px' && list.bullets !== 'none', JSON.stringify(list));
+        for (let i = 0; i < 5; i++) await page.keyboard.press('Tab');
+        check(`${where}: Tab stays inside the dialog`, await page.evaluate(() => document.querySelector('dialog').contains(document.activeElement)));
+        await page.addScriptTag({ path: axePath });
+        const violations = await page.evaluate(async () => (await window.axe.run(document.querySelector('dialog'), { runOnly: { type: 'tag', values: ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa'] } })).violations.map((v) => v.id));
+        check(`${where}: axe WCAG A/AA on the open dialog`, violations.length === 0, violations.join(','));
+        check(`${where}: no horizontal overflow`, await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+        if (renders) await page.screenshot({ path: `${renders}/live-${action.toLowerCase()}-${w}-${theme}.png` });
+        await page.keyboard.press('Escape');
+        await page.waitForFunction(() => !document.querySelector('dialog')?.open);
+        await page.waitForTimeout(50);
+        check(`${where}: Escape closes and focus returns to ${action} thread`, await trigger.evaluate((el) => el === document.activeElement));
+        check(`${where}: nothing was archived or deleted`, actions.length === 0, JSON.stringify(actions));
+        check(`${where}: no page errors`, errors.length === 0, errors.join(' | '));
+        await page.close();
+      }
+
+  // Cloudroom refuses the delete: the error shows and focus goes back to the Delete button.
+  for (const [w, h] of [
+    [1280, 900],
+    [390, 844],
+  ]) {
+    await family({ refuse: true });
+    const page = await browser.newPage({ viewport: { width: w, height: h } });
+    await page.goto(`http://127.0.0.1:${port}/test/e2e/live/index.html?path=threads/lead`);
+    const trigger = page.getByRole('button', { name: 'Delete thread', exact: true });
+    await trigger.click();
+    const dialog = page.getByRole('dialog', { name: 'Delete Release work?' });
+    await dialog.getByRole('button', { name: 'Delete thread family', exact: true }).click();
+    await page.getByText('Cloudroom refused deletion').waitFor();
+    await page.waitForTimeout(100);
+    check(`refused delete ${w}px: dialog closed`, await page.evaluate(() => !document.querySelector('dialog')?.open));
+    check(`refused delete ${w}px: focus returns to Delete thread`, await trigger.evaluate((el) => el === document.activeElement), await page.evaluate(() => document.activeElement?.tagName));
+    await page.close();
+  }
+} finally {
+  await browser.close();
+  await server.close();
+}
+
+for (const r of results) console.log(`${r.ok ? '✓' : '✗'} ${r.name}${r.ok || !r.detail ? '' : `  (${r.detail})`}`);
+const failed = results.filter((r) => !r.ok).length;
+console.log(failed ? `\n${failed} of ${results.length} live checks failed.` : `\nAll ${results.length} live checks pass in installed Chrome.`);
+process.exit(failed ? 1 : 0);

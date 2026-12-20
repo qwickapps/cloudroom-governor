@@ -9,6 +9,7 @@ import { explainThread } from '../../src/core/insight.js';
 import { upsertPolicy } from '../../src/core/policies.js';
 import { getPreset, upsertPreset } from '../../src/core/presets.js';
 import { input, setup } from '../helpers.js';
+import { backend } from '../app/fake-backend.js';
 
 type Row = { model: string; isDefault?: boolean };
 type Seen = { environmentId?: string; hostId?: string; providerId: string };
@@ -89,5 +90,39 @@ describe('routing scope (#19)', () => {
     await applyNew(core, { title: 'Edit preset', ops: [{ kind: 'preset', input: { id: 'two', lanes: 'claude-code:claude-sonnet-5-5, codex:gpt-6-astra' } }], who: 'you', source: 'page' });
     await core.recheck();
     expect(cloud.moved).toEqual([]);
+  });
+
+  it("never falls back to the global model lists when the thread's own catalog can't be read", async () => {
+    const { core, cloud, db, clock } = await fleet();
+    // Claude first: by the global lists it is an earlier model with room, so a fallback would move there.
+    upsertPreset(db, { id: 'two', lanes: 'claude-code:claude-sonnet-5-5, codex:gpt-6-astra' }, clock.t);
+    const unreadable = sdkPort({ sdk: { threads: { get: async () => { throw new Error('thread lookup failed'); } }, providers: { models: async () => ({}) } } } as never).threadCatalog!;
+    Object.assign(cloud, { threadCatalog: unreadable });
+    await core.decide(start());
+    expect(cloud.moved).toEqual([]);
+  });
+
+  it('control: with its machine\'s catalog read, the same thread does move to the earlier model there', async () => {
+    const { core, cloud, db, clock } = await fleet();
+    upsertPreset(db, { id: 'two', lanes: 'claude-code:claude-sonnet-5-5, codex:gpt-6-astra' }, clock.t);
+    Object.assign(cloud, { threadCatalog: envCatalog((id) => ({ models: id === 'codex' ? [{ model: 'gpt-6-astra', isDefault: true }] : [{ model: 'claude-sonnet-5-5', isDefault: true }] }), []) });
+    await core.decide(start());
+    expect(cloud.moved).toEqual([{ threadId: 't', providerId: 'claude-code', model: 'claude-sonnet-5-5' }]);
+  });
+
+  it("reading presets, a thread's preset fit, its explanation and the machines changes no thread", async () => {
+    const actions: unknown[][] = [];
+    const b = await backend({ machine: true, actions });
+    await b.dispatch('worker');
+    await b.rpc['presets.upsert']({ id: 'mixed', name: 'Mixed', lanes: 'codex:codex-mini, gateway:litellm/qwen' });
+    await b.rpc['threads.setPreset']({ threadId: 'worker', preset: 'mixed' });
+    actions.length = 0;
+    await b.rpc['presets.forThread']({ threadId: 'worker' });
+    await b.rpc['machines.catalog']({});
+    await b.rpc['machines.catalog']({ refresh: true });
+    await b.rpc['presets.list'](null);
+    await b.rpc['models.list'](null);
+    await b.rpc['threads.explain']({ threadId: 'worker' });
+    expect(actions.filter((a) => a[0] === 'update')).toEqual([]);
   });
 });
