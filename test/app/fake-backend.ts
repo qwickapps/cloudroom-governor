@@ -27,6 +27,12 @@ type BackendOptions = {
   catalogCalls?: unknown[];
   /** Descendants Cloudroom reports that the thread list leaves out (hidden or archived forks). */
   hiddenDescendants?: Record<string, string[]>;
+  /** The status threads.get reports (default active, which can't move to another harness). */
+  threadStatus?: string;
+  /** Model lists in the thread's environment, per provider, instead of the default ones. */
+  envModels?: Record<string, { model: string; displayName?: string }[]>;
+  /** Permission modes each harness supports in the thread's environment (Cloudroom's capabilities). */
+  envModes?: Record<string, string[]>;
   /** Every model list in the thread's environment fails to load (Cloudroom's modelLoadError). */
   envModelError?: boolean;
   /** Cloudroom takes this long to archive or delete, so a test can act while the request runs. */
@@ -48,7 +54,7 @@ async function backend(opts: BackendOptions = {}) {
       threads: {
         get: ({ threadId }) => {
           if (opts.removed?.has(threadId)) throw new Error('404 thread not found');
-          return { ...makeThreadResponse({ id: threadId, status: 'active' }), ...(opts.machine ? { environmentId: 'env-worker', projectId: 'project-worker' } : {}) };
+          return { ...makeThreadResponse({ id: threadId, status: (opts.threadStatus ?? 'active') as 'active' }), ...(opts.machine ? { environmentId: 'env-worker', projectId: 'project-worker' } : {}) };
         },
         experimental_listDescendants: ({threadIds}) => ({threads: threadIds.map(threadId => ({threadId, descendantIds: [...listed.filter(t => t.parentThreadId === threadId).map(t => String(t.id)), ...(opts.hiddenDescendants?.[threadId] ?? [])]}))}),
         archive: async (args) => { if (opts.actionDelayMs) await new Promise((r) => setTimeout(r, opts.actionDelayMs)); opts.actions?.push(['archive', args]); if (opts.keptLive) return { ok: true, archivedThreadIds: [], keptLiveThreadIds: [args.threadId] }; return { ok: true, archivedThreadIds: [args.threadId] }; },
@@ -76,6 +82,13 @@ async function backend(opts: BackendOptions = {}) {
           if (hostCfg) return hostCfg;
           if (opts.machine && opts.envModelError && environmentId === 'env-worker')
             return { providers: [], models: [], selectedOnlyModels: [], modelLoadError: { providerId, code: 'timeout' } };
+          if (opts.machine && environmentId === 'env-worker' && opts.envModels?.[providerId])
+            return {
+              providers: [{ id: providerId, available: true, ...(opts.envModes?.[providerId] ? { capabilities: { permissionModes: opts.envModes[providerId] } } : {}) }],
+              modelLoadError: null,
+              models: opts.envModels[providerId],
+              selectedOnlyModels: [],
+            };
           if (opts.machine && environmentId === 'env-worker' && projectId === 'project-worker')
             // Codex's real list there leaves codex-mini out; an empty list would prove nothing.
             return { providers: [{ id: providerId, available: true }], modelLoadError: null, models: providerId === 'gateway' ? [{ model: 'litellm/qwen', isDefault: true, routeProviderId: 'litellm' }] : providerId === 'codex' ? [{ model: 'gpt-6-astra', isDefault: true }] : [], selectedOnlyModels: [] };
@@ -136,13 +149,13 @@ async function backend(opts: BackendOptions = {}) {
   });
   await createPlugin({ clock, complete: opts.complete ?? null, seedPolicies: TEST_POLICIES })(host.bb);
   const hook = host.harness.registrations.hooks['message.dispatch']!;
-  const dispatch = (id: string, over: { parent?: string; origin?: string; title?: string } = {}) => {
+  const dispatch = (id: string, over: { parent?: string; origin?: string; title?: string; permissionMode?: 'accept-edits' | 'auto' | 'full' } = {}) => {
     if (!listed.some((t) => t.id === id))
       listed.push({ ...makeThreadResponse({ id, title: over.title ?? `Thread ${id}`, status: 'active', providerId: 'opencode' }), parentThreadId: over.parent ?? null, model: 'qwen3-coder-30b' });
     return hook(
       makeMessageDispatchHookContext({
         thread: { id, title: over.title ?? `Thread ${id}`, parentThreadId: over.parent ?? null, originPluginId: over.origin ?? null },
-        requestedExecution: { providerId: 'opencode', model: 'qwen3-coder-30b' },
+        requestedExecution: { providerId: 'opencode', model: 'qwen3-coder-30b', ...(over.permissionMode ? { permissionMode: over.permissionMode } : {}) },
         parentThreadId: over.parent ?? null,
         originPluginId: over.origin ?? null,
       }),

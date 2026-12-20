@@ -10,7 +10,7 @@ import { mkdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { chromium } from 'playwright';
 import { createViteServer } from 'vitest/node';
-/* global window, document, innerWidth, getComputedStyle */
+/* global window, document, innerWidth, innerHeight, getComputedStyle */
 
 const renders = process.argv[2] ? resolve(process.argv[2]) : null;
 if (renders) mkdirSync(renders, { recursive: true });
@@ -265,6 +265,92 @@ try {
     check(`refused delete ${w}px: focus returns to Delete thread`, await trigger.evaluate((el) => el === document.activeElement), await page.evaluate(() => document.activeElement?.tagName));
     await page.close();
   }
+
+  // #23 Choose model: the same containment as Archive and Delete (one shared hook). A waiting
+  // thread, 81 Codex models and one Hermes model on its machine. Browsing and Escape change nothing.
+  const waitingThread = async () => {
+    const actions = [];
+    const many = Array.from({ length: 80 }, (_, i) => ({ model: `gpt-mini-${i + 1}` }));
+    current = await backend({ machine: true, hermes: true, actions, threadStatus: 'idle', envModels: { codex: [{ model: 'gpt-6-astra', isDefault: true }, ...many], 'acp-hermes': [{ model: 'kimi-k2' }] } });
+    for (const id of ['a', 'b', 'c', 'd']) {
+      await current.dispatch(id, { parent: 'lead', title: `Subagent ${id}` });
+      current.clock.advance(2000);
+    }
+    return actions;
+  };
+  const listenKeys = (page) =>
+    page.evaluate(() => {
+      window.__keys = [];
+      window.addEventListener('keydown', (e) => window.__keys.push(`window:${e.key}`));
+      document.addEventListener('keydown', (e) => window.__keys.push(`document:${e.key}`));
+    });
+  for (const [w, h] of [
+    [1280, 900],
+    [390, 844],
+  ])
+    for (const theme of ['light', 'dark']) {
+      const where = `Choose model ${w}px ${theme}`;
+      const actions = await waitingThread();
+      const page = await browser.newPage({ viewport: { width: w, height: h } });
+      const errors = [];
+      page.on('pageerror', (e) => errors.push(e.message));
+      await page.goto(`http://127.0.0.1:${port}/test/e2e/live/index.html?path=threads/d&theme=${theme}`);
+      const trigger = page.getByRole('button', { name: 'Choose model…', exact: true });
+      await trigger.waitFor();
+      await trigger.focus();
+      await page.keyboard.press('Enter');
+      const dialog = page.getByRole('dialog', { name: 'Choose a model' });
+      await dialog.waitFor();
+      await page.waitForFunction(() => document.querySelector('dialog.op-choose')?.matches(':modal'));
+      await dialog.getByRole('radio').first().waitFor();
+      check(`${where}: the search box has initial focus`, await page.evaluate(() => document.activeElement?.getAttribute('type') === 'search'));
+      const box = await page.evaluate(() => {
+        const d = document.querySelector('dialog.op-choose').getBoundingClientRect();
+        const l = document.querySelector('.op-choose-list');
+        return { top: d.top, bottom: d.bottom, h: innerHeight, scrolls: l.scrollHeight > l.clientHeight };
+      });
+      check(`${where}: the dialog fits the viewport and its list scrolls inside it`, box.top >= 0 && box.bottom <= box.h && box.scrolls, JSON.stringify(box));
+      check(`${where}: at most 30 models drawn per group`, (await dialog.getByRole('radio').count()) <= 30);
+      if (renders) await page.screenshot({ path: `${renders}/live-choose-${w}-${theme}.png` });
+      const left = [];
+      for (const key of ['Tab', 'Shift+Tab'])
+        for (let i = 0; i < 8; i++) {
+          await page.keyboard.press(key);
+          const at = await page.evaluate(() => (document.querySelector('dialog.op-choose').contains(document.activeElement) ? null : document.activeElement?.tagName ?? 'none'));
+          if (at) left.push(`${key}#${i}:${at}`);
+        }
+      check(`${where}: Tab and Shift+Tab x8 stay inside the dialog`, left.length === 0, left.join(' '));
+      await page.addScriptTag({ path: axePath });
+      const violations = await page.evaluate(async () => (await window.axe.run(document.querySelector('dialog.op-choose'), { runOnly: { type: 'tag', values: ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa'] } })).violations.map((v) => v.id));
+      check(`${where}: axe WCAG A/AA on the open dialog`, violations.length === 0, violations.join(','));
+      check(`${where}: no horizontal overflow`, await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+      // Browse: pick one, search, then Escape. Nothing applies and Cloudroom never sees the key.
+      await dialog.getByRole('radio', { name: /gpt-6-astra/ }).check();
+      await dialog.getByRole('searchbox', { name: 'Search models' }).fill('mini-77');
+      await listenKeys(page);
+      await page.keyboard.press('Escape');
+      await page.waitForFunction(() => !document.querySelector('dialog.op-choose')?.open);
+      check(`${where}: Escape closes and focus returns to Choose model`, await trigger.evaluate((el) => el === document.activeElement));
+      check(`${where}: Escape does not reach Cloudroom's page`, (await page.evaluate(() => window.__keys)).length === 0, JSON.stringify(await page.evaluate(() => window.__keys)));
+      // Escape with focus blurred (on body) is caught too.
+      await trigger.click();
+      await dialog.waitFor();
+      await page.evaluate(() => document.activeElement?.blur());
+      await listenKeys(page);
+      await page.keyboard.press('Escape');
+      await page.waitForTimeout(100);
+      check(`${where}: blurred Escape closes the dialog`, await page.evaluate(() => !document.querySelector('dialog.op-choose')?.open));
+      check(`${where}: blurred Escape does not reach Cloudroom's page`, (await page.evaluate(() => window.__keys)).length === 0, JSON.stringify(await page.evaluate(() => window.__keys)));
+      check(`${where}: browsing and Escape changed nothing`, actions.length === 0, JSON.stringify(actions));
+      // Choosing is explicit and applies once.
+      await trigger.click();
+      await dialog.getByRole('radio', { name: /gpt-6-astra/ }).check();
+      await dialog.getByRole('button', { name: 'Use this model' }).click();
+      await page.waitForFunction(() => !document.querySelector('dialog.op-choose')?.open, null, { timeout: 5000 });
+      check(`${where}: Use this model moves it once, to Codex, naming no machine`, actions.length === 1 && actions[0][1].providerId === 'codex' && !('hostId' in actions[0][1]) && !('environmentId' in actions[0][1]), JSON.stringify(actions));
+      check(`${where}: no page errors`, errors.length === 0, errors.join(' | '));
+      await page.close();
+    }
 } finally {
   await browser.close();
   await server.close();

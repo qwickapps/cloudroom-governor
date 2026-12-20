@@ -14,8 +14,8 @@ import { GovernorCore, msg, systemClock, type Clock, type CloudroomPort, type Di
 import { ask, type AskTurn, type Complete } from './src/core/ask.js';
 import { liveFrom, type ItemEvent } from './src/core/activity.js';
 import { applyNew, applyProposed, ChangeError, describe, discard, forecast, listChanges, propose, undo, validateOps, type ChangeOp, type ChangeStatus, type NewChange } from './src/core/changes.js';
-import { explainThread, laneOpen, pools, simulate, type Change } from './src/core/insight.js';
-import { PRIORITY_NAMES } from './src/core/labels.js';
+import { explainThread, laneOpen, modelChoices, pools, simulate, type Change } from './src/core/insight.js';
+import { PRIORITY_NAMES, shortTitle } from './src/core/labels.js';
 import { listSources, SOURCE_KINDS, sourceLabel, sourceOf } from './src/core/upstreams.js';
 import { LOG_GROUPS, queryLogs } from './src/core/logs.js';
 import { loadErrorWords, machineSummary, type MachineCatalog, type MachineProvider } from './src/core/machines.js';
@@ -90,6 +90,10 @@ export const rpcContract = defineRpcContract({
   'presets.list': { input: z.null(), output: z.any() },
   /** Read only: every preset checked against one thread's own machine (its environment's catalog). */
   'presets.forThread': { input: z.object({ threadId: z.string().min(1) }).strict(), output: z.any() },
+  /** Read only: every model on the thread's own machine, eligible first, the rest with why not. */
+  'threads.modelChoices': { input: z.object({ threadId: z.string().min(1) }).strict(), output: z.any() },
+  /** Move a thread to one model of its own machine, checked again first. Names no machine: it never changes one. */
+  'threads.chooseModel': { input: z.object({ threadId: z.string().min(1), provider: z.string().min(1), model: z.string().min(1) }).strict(), output: z.any() },
   'models.list': { input: z.null(), output: z.any() },
   'sources.list': { input: z.null(), output: z.any() },
   'models.tag': { input: z.object({ provider: z.string().min(1), model: z.string().min(1), tags: z.array(z.string().max(40)).max(20) }).strict(), output: resultSchema },
@@ -611,6 +615,7 @@ export const WRITE_RPCS: Record<string, string> = {
   'threads.delete': 'Deleting a thread',
   'threads.setPriority': "Changing a thread's priority",
   'threads.setPreset': "Changing a thread's preset",
+  'threads.chooseModel': "Changing a thread's model",
   'models.tag': 'Tagging a model',
   'presets.upsert': 'Changing a preset',
   'presets.delete': 'Deleting a preset',
@@ -968,6 +973,19 @@ export function createPlugin(options: PluginOptions = {}) {
         return { threads: [...listed.map((t) => row(t.id, t)), ...extra], more };
       },
       'machines.catalog': ({ refresh }) => readMachines(refresh === true),
+      'threads.modelChoices': ({ threadId }) => modelChoices(core, threadId),
+      'threads.chooseModel': async ({ threadId, provider, model }) => {
+        // Checked again now: the machine, its list, the room and the permission mode may have changed.
+        const r = await modelChoices(core, threadId);
+        if (r.error) return { ok: false, error: r.error, change: null };
+        const pick = r.choices.find((c) => c.provider === provider && c.model === model);
+        if (!pick) return { ok: false, error: `${model} is not on this thread’s machine now`, change: null };
+        if (!pick.ok) return { ok: false, error: `Can't use ${model} now: ${pick.why}`, change: null };
+        const title = (db.prepare(`SELECT title FROM thread_class WHERE thread_id = ?`).get(threadId) as { title: string | null } | undefined)?.title ?? threadId;
+        return changeResult(() =>
+          applyNew(core, { title: `${shortTitle(title) ?? threadId}: moved to ${provider} (${model}) by hand`, ops: [{ kind: 'threadMove', threadId, provider, model }], note: null, who: 'you', source: 'page' } satisfies NewChange),
+        );
+      },
       'presets.forThread': async ({ threadId }) => {
         const c = db.prepare(`SELECT provider, model, host_id FROM thread_class WHERE thread_id = ?`).get(threadId) as { provider: string | null; model: string | null; host_id: string | null } | undefined;
         const host = c?.host_id ?? null;

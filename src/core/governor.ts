@@ -242,10 +242,18 @@ export class GovernorCore {
   }
 
   private decisions: Promise<unknown> = Promise.resolve();
+  /** Each thread's permission mode as its last message was dispatched (kept in memory only). */
+  private permissionModes = new Map<string, string>();
+
+  /** The thread's permission mode from its last dispatch since Optimus started, or null. */
+  threadPermissionMode(threadId: string): string | null {
+    return this.permissionModes.get(threadId) ?? null;
+  }
 
   private async decideNow(input: DispatchInput): Promise<Decision> {
     const now = this.clock.now();
     const settings = this.settings();
+    if (input.permissionMode) this.permissionModes.set(input.threadId, input.permissionMode);
     const src = sourceOf(input.providerId, input.model);
     if (src) noteSource(this.db, src, now);
     const policies = this.policiesFor(input.providerId, input.model);

@@ -1721,3 +1721,32 @@
 .op[data-layout='phone'] .op-ask-btn {
   margin-left: auto;
 }
+
+/* ---------------------------------------------------------------- choose model (#23) */
+.op-dialog.op-choose {
+  width: min(560px, calc(100vw - 32px));
+  max-width: min(560px, calc(100vw - 32px));
+}
+/* Bounded: a long catalog scrolls inside the dialog, never stretches the page. */
+.op .op-choose-list {
+  max-height: min(48vh, 420px);
+  overflow: auto;
+  padding-right: 4px;
+}
+.op .op-choose-group {
+  border: 0;
+  margin: 0 0 12px;
+  padding: 0;
+}
+.op .op-choose-group ul {
+  list-style: none;
+  margin: 6px 0;
+  padding: 0;
+}
+.op-choose-row {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  padding: 6px 2px;
+  min-height: 24px;
+}
