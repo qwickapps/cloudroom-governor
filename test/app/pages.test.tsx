@@ -790,6 +790,34 @@ describe("what failed on Raaj's install of 0.6.5 (Dec 19)", () => {
     expect(all.threads.find((x) => x.id === 'idle1')).toMatchObject({ priority: 1, preset: presets.presets[0]!.id });
   });
 
+  it('never lists a thread twice when the order shifts between pages (review of d49d066)', async () => {
+    const many = Array.from({ length: 450 }, (_, i) => ({ ...makeThreadResponse({ id: `t${i}`, title: `Thread number ${i}`, status: 'idle' }), model: null }));
+    // Before the second page, the thread at 350 becomes the newest: every row from 200 on shifts down.
+    let moved = false;
+    const b = await backend({ listed: many, beforeListPage: (offset, listed) => { if (offset === 200 && !moved) { moved = true; listed.unshift(...listed.splice(350, 1)); } } });
+    const ids = ((await b.host.harness.callRpc('threads.all', null)) as { threads: { id: string }[] }).threads.map((t) => t.id);
+    expect(new Set(ids).size).toBe(ids.length);
+  });
+
+  it("says when it stopped at the cap, and not when there are exactly as many as the cap (review of d49d066)", async () => {
+    const make = (n: number) => Array.from({ length: n }, (_, i) => ({ ...makeThreadResponse({ id: `t${i}`, title: `Thread number ${i}`, status: 'idle' }), model: null }));
+    const at = (await (await backend({ listed: make(2000) })).host.harness.callRpc('threads.all', null)) as { threads: unknown[]; more: boolean };
+    expect(at).toMatchObject({ more: false });
+    expect(at.threads).toHaveLength(2000);
+    const over = (await (await backend({ listed: make(2001) })).host.harness.callRpc('threads.all', null)) as { threads: unknown[]; more: boolean };
+    expect(over).toMatchObject({ more: true });
+    expect(over.threads).toHaveLength(2000);
+  });
+
+  it('shows the newest-threads notice at the cap, and finds a thread past the first 200 rows by search (review of d49d066)', { timeout: 60_000 }, async () => {
+    const many = Array.from({ length: 2001 }, (_, i) => ({ ...makeThreadResponse({ id: `t${i}`, title: `Thread number ${i}`, status: 'idle' }), lastActivityAt: 5000 - i }));
+    await open('threads/t0', await backend({ listed: many }));
+    expect(await screen.findByText(/^The 2000 newest threads · /, {}, { timeout: 20_000 })).toBeTruthy();
+    fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'Thread number 1234' } });
+    const list = screen.getByRole('list', { name: 'Threads, live' });
+    await waitFor(() => expect(within(list).getAllByRole('button', { name: /^Open / }).map((x) => x.getAttribute('aria-label'))).toEqual(['Open Thread number 1234']));
+  });
+
   it('lists threads past the first page of 200 (review on #10)', async () => {
     const many = Array.from({ length: 450 }, (_, i) => ({ ...makeThreadResponse({ id: `t${i}`, title: `Thread number ${i}`, status: 'idle' }), model: null }));
     const b = await backend({ listed: many });

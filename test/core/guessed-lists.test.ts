@@ -23,6 +23,20 @@ describe('a model list guessed from threads', () => {
   });
 });
 
+describe('a model list made from threads, over time (review of d49d066)', () => {
+  it('follows what threads run now, while the harness reports no list of its own', async () => {
+    const { core, cloud, db } = setup();
+    cloud.ready = ['claude-code', 'codex', 'opencode'];
+    let model = 'm-y';
+    Object.assign(cloud, { listThreads: async () => [{ id: 't1', title: null, status: 'idle', providerId: 'opencode', model }] });
+    await core.syncProviders();
+    model = 'm-z';
+    await core.syncProviders();
+    const listed = (db.prepare(`SELECT model FROM model_caps WHERE provider = 'opencode' AND in_catalog = 1`).all() as { model: string }[]).map((r) => r.model);
+    expect(listed).toEqual(['m-z']);
+  });
+});
+
 describe("an empty list from the thread's own machine", () => {
   it('never moves the thread', async () => {
     const { core, cloud, db, clock } = setup();
@@ -58,6 +72,11 @@ describe('short titles', () => {
     expect(shortTitle('Fix thread_class migration')).toBe('Fix thread_class migration');
     expect(shortTitle('Rename max_concurrent_slots and src/**/*.ts')).toBe('Rename max_concurrent_slots and src/**/*.ts');
     expect(shortTitle('Check the parser, e.g. the lane parser')).toBe('Check the parser, e.g. the lane parser');
+  });
+  it('drop emphasis that starts the title (review of d49d066)', () => {
+    expect(shortTitle('**Fix the flaky test**')).toBe('Fix the flaky test');
+    expect(shortTitle('**Important:** fix the login')).toBe('Important: fix the login');
+    expect(shortTitle('*Note*: check the cache')).toBe('Note: check the cache');
   });
   it('still drop markdown emphasis and keep the first sentence', () => {
     expect(shortTitle('**Fix** the _flaky_ test. Then open a PR.')).toBe('Fix the flaky test');

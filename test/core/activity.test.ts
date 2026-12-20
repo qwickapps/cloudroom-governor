@@ -39,6 +39,15 @@ describe('what a thread is doing, in plain words', () => {
 });
 
 describe('review on #10', () => {
+  it('reads git after a newline, sudo, env vars or -C as git (review of d49d066)', () => {
+    expect(commandWords('cd repo\ngit push origin x')).toBe('Syncing with GitHub');
+    expect(commandWords('GIT_PAGER=cat git push')).toBe('Syncing with GitHub');
+    expect(commandWords('sudo git pull')).toBe('Syncing with GitHub');
+    expect(commandWords("cd repo\ngit commit -m 'make it work'")).toBe('Saving its work in git');
+    expect(commandWords('git -C repo commit -m "make"')).toBe('Saving its work in git');
+    expect(commandWords('make build')).toBe('Building');
+  });
+
   it('reads a git command as git, whatever its message says', () => {
     expect(commandWords('git commit -m "make it work"')).toBe('Saving its work in git');
     expect(commandWords('cd repo && git push origin x')).toBe('Syncing with GitHub');

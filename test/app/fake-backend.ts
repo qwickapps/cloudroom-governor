@@ -33,6 +33,8 @@ type BackendOptions = {
   actionDelayMs?: number;
   /** Cloudroom takes this long to list its machines. */
   hostsDelayMs?: number;
+  /** Called before each threads.list page is served, e.g. to move a thread to the top mid-read. */
+  beforeListPage?: (offset: number, listed: Record<string, unknown>[]) => void;
 };
 
 /** A real plugin backend in the SDK's fake host; the pages talk to it through rpc. */
@@ -57,7 +59,11 @@ async function backend(opts: BackendOptions = {}) {
         send: () => ({ ok: true }),
         getPluginMetadata: () => ({}),
         // Pages as Cloudroom's GET /threads does (parsePaginationQuery: limit and offset).
-        list: (({ archived, limit, offset }: { archived?: boolean; limit?: number; offset?: number }) => (archived ? [] : listed.slice(offset ?? 0, (offset ?? 0) + (limit ?? 50)))) as never,
+        list: (({ archived, limit, offset }: { archived?: boolean; limit?: number; offset?: number }) => {
+          if (archived) return [];
+          opts.beforeListPage?.(offset ?? 0, listed);
+          return listed.slice(offset ?? 0, (offset ?? 0) + (limit ?? 50));
+        }) as never,
         events: { list: (({ threadId, types }: { threadId: string; types?: readonly string[] }) => (types?.includes('item/started') && types.includes('item/completed') ? (opts.activityReads?.push(threadId), opts.events?.[threadId] ?? []) : [])) as never },
       },
       hosts: {
