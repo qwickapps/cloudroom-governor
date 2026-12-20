@@ -34,9 +34,11 @@ export function commandWords(command: string): string {
   if (/\b(vitest|jest|pytest|mocha|playwright|go test|cargo test|npm (run )?test|pnpm (run )?test|yarn test|bun test)\b/.test(c)) return 'Running tests';
   if (/\b(eslint|prettier|ruff|tsc|lint|typecheck|mypy)\b/.test(c)) return 'Checking the code';
   if (/\b(npm|pnpm|yarn|bun) (i|install|add|ci)\b|\bpip install\b|\bbrew install\b|\bapt(-get)? install\b/.test(c)) return 'Installing packages';
-  // git first: a commit message can say "make" or "build".
-  if (/(^|[;&|])\s*git (push|pull|fetch)\b/.test(c)) return 'Syncing with GitHub';
-  if (/(^|[;&|])\s*git (commit|add|merge|rebase|checkout|switch)\b/.test(c)) return 'Saving its work in git';
+  // git first: a commit message can say "make" or "build". A git command starts the line or follows
+  // a separator (; & | or a newline), maybe after sudo, env assignments and options such as -C dir.
+  const git = (verbs: string) => new RegExp(`(^|[;&|\\n])\\s*(sudo\\s+)?([a-z_][a-z0-9_]*=\\S*\\s+)*git(\\s+-c\\s+\\S+|\\s+-C\\s+\\S+|\\s+--?[a-z-]+(=\\S+)?)*\\s+(${verbs})\\b`, 'i');
+  if (git('push|pull|fetch').test(c)) return 'Syncing with GitHub';
+  if (git('commit|add|merge|rebase|checkout|switch').test(c)) return 'Saving its work in git';
   if (/\b(build|webpack|vite build|esbuild|cargo build|make)\b/.test(c)) return 'Building';
   if (/\bgh (pr|api|run|issue)\b/.test(c)) return 'Working on GitHub';
   if (/\b(curl|wget)\b/.test(c)) return 'Fetching from the web';
