@@ -171,12 +171,10 @@ export interface ModelChoice {
   why: string;
 }
 
-const PERMISSION_MODES = ['accept-edits', 'auto', 'full'];
-
 /**
  * Every model the thread's own machine lists (Cloudroom's catalog for its environment, or its
- * host), each checked for this thread: a harness that lacks its permission mode (or, when the
- * mode isn't known, any of them), an account Optimus can't see, no room for its tier now. The
+ * host), each checked for this thread: a harness that lacks its permission mode (when the mode
+ * isn't known, a reload since its last message, Cloudroom decides), an account Optimus can't see, no room for its tier now. The
  * ones it could start on now come first. Only its own machine is asked, so no choice changes
  * machine. Reads only.
  */
@@ -217,7 +215,6 @@ export async function modelChoices(core: GovernorCore, threadId: string): Promis
       const modes = m.permissionModes ?? null;
       let why: string | null = null;
       if (modes?.length && mode && !modes.includes(mode)) why = `its harness does not support ${mode} permission`;
-      else if (modes?.length && !mode && PERMISSION_MODES.some((x) => !modes.includes(x))) why = `its harness supports only ${modes.join(' and ')} permission, and this thread’s mode isn’t known`;
       else if (core.laneKind(lane, host) === 'unverified') why = 'its account is unknown, so Optimus can’t tell what it would spend';
       if (why) {
         out.choices.push({ provider, model: m.model, ok: false, why });
