@@ -17,7 +17,7 @@ afterEach(() => {
 });
 
 /** A real plugin backend in the SDK's fake host; the pages talk to it through rpc. */
-async function backend(opts: { activityReads?: string[]; actions?: unknown[]; complete?: Complete | null; harnesses?: boolean; hermes?: boolean; events?: Record<string, unknown[]>; listed?: Record<string, unknown>[] } = {}) {
+async function backend(opts: { activityReads?: string[]; actions?: unknown[]; removed?: Set<string>; keptLive?: boolean; refuse?: boolean; complete?: Complete | null; harnesses?: boolean; hermes?: boolean; events?: Record<string, unknown[]>; listed?: Record<string, unknown>[] } = {}) {
   const clock = new FakeClock(Date.now());
   // Cloudroom's GET /threads: ThreadResponse-shaped entries plus the picked model (domain/thread.ts threadListEntrySchema).
   const listed: Record<string, unknown>[] = [...(opts.listed ?? [])];
@@ -25,9 +25,13 @@ async function backend(opts: { activityReads?: string[]; actions?: unknown[]; co
     pluginId: 'usage-governor',
     sdk: {
       threads: {
-        get: ({ threadId }) => makeThreadResponse({ id: threadId, status: 'active' }),
-        archive: (args) => { opts.actions?.push(['archive', args]); return { ok: true, archivedThreadIds: [args.threadId] }; },
-        delete: (args) => { opts.actions?.push(['delete', args]); return { ok: true }; },
+        get: ({ threadId }) => {
+          if (opts.removed?.has(threadId)) throw new Error('404 thread not found');
+          return makeThreadResponse({ id: threadId, status: 'active' });
+        },
+        experimental_listDescendants: ({threadIds}) => ({threads: threadIds.map(threadId => ({threadId, descendantIds: listed.filter(t => t.parentThreadId === threadId).map(t => String(t.id))}))}),
+        archive: (args) => { opts.actions?.push(['archive', args]); if (opts.keptLive) return { ok: true, archivedThreadIds: [], keptLiveThreadIds: [args.threadId] }; return { ok: true, archivedThreadIds: [args.threadId] }; },
+        delete: (args) => { opts.actions?.push(['delete', args]); if (opts.refuse) throw new Error('Cloudroom refused deletion'); return { ok: true }; },
         stop: () => ({ ok: true }),
         send: () => ({ ok: true }),
         getPluginMetadata: () => ({}),
@@ -312,12 +316,61 @@ describe("what failed on Raaj's install of 0.6.5 (Dec 19)", () => {
     fireEvent.click(await screen.findByRole('button', { name: action === 'archive' ? 'Archive thread' : 'Delete thread' }));
     if (action === 'delete') {
       expect(calls).toEqual([]);
-      fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+      fireEvent.click(await screen.findByRole('button', { name: 'Cancel' }));
+      expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Delete thread' }));
       expect(calls).toEqual([]);
       fireEvent.click(screen.getByRole('button', { name: 'Delete thread' }));
-      fireEvent.click(screen.getByRole('button', { name: 'Confirm delete' }));
     }
-    await waitFor(() => expect(calls).toEqual([[action, action === 'delete' ? { threadId: 'target', childThreadsConfirmed: true } : { threadId: 'target' }]]));
+    fireEvent.click(await screen.findByRole('button', { name: `Confirm ${action}` }));
+    await waitFor(() => expect(calls).toEqual([[action, action === 'delete' ? { threadId: 'target', childThreadsConfirmed: false } : { threadId: 'target' }]]));
+  });
+
+  it('keeps the original action target after live rows reorder and checks the family again before deleting', async () => {
+    const calls: unknown[] = [];
+    const b = await backend({ actions: calls, listed: ['First', 'Other'].map((id, i) => ({
+      ...makeThreadResponse({id, title: id, status: 'idle'}), lastActivityAt: 2-i,
+    })) });
+    await open('threads', b);
+    await screen.findByRole('heading', {level: 2, name: 'First'});
+    b.listed[1] = { ...b.listed[1], status: 'active' };
+    const list = await screen.findByRole('list', {name: 'Threads, live'});
+    await waitFor(() => expect(within(list).getAllByRole('button', {name:/^Open /})[0]?.getAttribute('aria-label')).toBe('Open Other'), {timeout: 7500});
+    expect(screen.getByRole('heading', {level: 2, name: 'First'})).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', {name: 'Delete thread'}));
+    const confirm = await screen.findByRole('button', {name: 'Confirm delete'});
+    b.listed.push({...makeThreadResponse({id: 'new-child'}), parentThreadId: 'First'});
+    fireEvent.click(confirm);
+    await screen.findByText(/thread family changed/);
+    expect(calls).toEqual([]);
+    fireEvent.click(screen.getByRole('button', {name: 'Delete thread'}));
+    await screen.findByText(/1 descendant thread/);
+    fireEvent.click(screen.getByRole('button', {name: 'Confirm delete'}));
+    await waitFor(() => expect(calls).toEqual([['delete', {threadId: 'First', childThreadsConfirmed: true}]]));
+  });
+
+  it('keeps a deleted family absent during the gap before lifecycle events arrive', async () => {
+    const removed = new Set<string>();
+    const b = await backend({ removed });
+    await b.dispatch('parent');
+    await b.dispatch('child', { parent: 'parent' });
+    await b.dispatch('hidden');
+    await b.rpc['threads.delete']({ threadId: 'parent', confirmed: true, descendantIds: ['child'] });
+    // Cloudroom deleted the family; a third, still-live held thread is outside the list page.
+    removed.add('parent');
+    removed.add('child');
+    b.listed.splice(0);
+    const result = await b.rpc['threads.all'](null);
+    expect(result.threads.map((t: { id: string }) => t.id)).toEqual(['hidden']);
+  });
+
+  it.each(['archive', 'delete'])('keeps the thread visible when Cloudroom declines %s', async action => {
+    const b = await backend({ keptLive: true, refuse: true });
+    await b.dispatch('target', { title: 'Keep this work' });
+    await open('threads/target', b);
+    fireEvent.click(await screen.findByRole('button', { name: action === 'archive' ? 'Archive thread' : 'Delete thread' }));
+    fireEvent.click(await screen.findByRole('button', { name: `Confirm ${action}` }));
+    await screen.findByText(action === 'archive' ? /Cloudroom kept this thread live/ : /Cloudroom refused deletion/);
+    expect(screen.getByRole('heading', { level: 2, name: 'Keep this work' })).toBeTruthy();
   });
 
   it('groups a busy child under its idle parent and keeps the parent during search', async () => {
@@ -650,6 +703,10 @@ describe('accessibility (axe, WCAG 2.1 AA)', () => {
     ['overview', ''],
     ['threads', 'threads/d'],
     ['thread-live', 'threads/a'],
+    ['confirm-archive', 'threads/a', async () => {
+      fireEvent.click(await screen.findByRole('button', { name: 'Archive thread' }));
+      await screen.findByRole('button', { name: 'Confirm archive' });
+    }],
     ['confirm-delete', 'threads/a', async () => {
       fireEvent.click(await screen.findByRole('button', { name: 'Delete thread' }));
       await screen.findByRole('button', { name: 'Confirm delete' });
