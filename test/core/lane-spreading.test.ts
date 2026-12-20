@@ -38,6 +38,9 @@ async function held(machine: Machine = HEALTHY, spread = `${QWEN}, ${AG}`) {
   cloud.quota.set('claude-code', week(40, reset));
   cloud.quota.set('codex', week(95, reset));
   cloud.quota.set('acp-antigravity', week(0, reset));
+  // The governor reads a machine's accounts once a thread there has been seen.
+  await core.decide(input('seen', { hostId: 'mac-1' }));
+  await core.threadEnded('seen', 'thread idle');
   await core.pollQuotas(clock.t, undefined, true);
   updateSettings(db, { spread_lanes: spread });
   const asked: { threadId: string; providers: string[]; hostId: string | null | undefined }[] = [];

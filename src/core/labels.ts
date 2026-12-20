@@ -85,6 +85,7 @@ export const SETTING_LABELS: Record<keyof GovernorSettings, [string, string?]> =
   account_day_cap_pct: ['Most P2/P3 work may use of an account per day (points)'],
   thread_day_cap_pct: ['Most one P2/P3 thread may use of an account per day (points)'],
   reroute_enabled: ["Move held work to a policy's fallback models", 'only messages from agents, never a model you picked'],
+  spread_lanes: ['Also move held agent work to these models', 'provider:model, comma separated; a local model goes first; each is checked on the thread’s machine'],
   return_ticks: ['Move back home after this many checks with home eligible'],
   return_tick_gap_ms: ['…counting at most one check per (ms)'],
   min_dwell_ms: ['…and not before this long on the fallback (ms)'],

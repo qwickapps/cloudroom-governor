@@ -13,7 +13,7 @@ function scenario(): Scenario {
   return s;
 }
 const policies = [{ id: 'antigravity', provider: 'acp-antigravity', model_pattern: '*', quota_provider: 'acp-antigravity', max_concurrent: 4 }];
-const r: Record<string, Result> = {};
+const r = {} as { off: Result; on: Result };
 
 beforeAll(async () => {
   r.off = await replay(scenario(), 'full', { policies });

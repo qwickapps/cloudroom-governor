@@ -82,6 +82,11 @@ export interface GovernorSettings {
   thread_day_cap_pct: number;
   /** Move held work to a policy's fallback lanes when one can take it now. */
   reroute_enabled: boolean;
+  /**
+   * More lanes (provider:model, comma separated) that held agent work may move to after its
+   * policy's fallbacks, each checked on the thread's own machine. A local lane goes first. Empty: none.
+   */
+  spread_lanes: string;
   /** A rerouted thread goes home after this many checks in a row with its home lane eligible... */
   return_ticks: number;
   /** ...counted at most once per this many ms... */
@@ -174,6 +179,7 @@ export const DEFAULT_SETTINGS: GovernorSettings = {
   account_day_cap_pct: 14,
   thread_day_cap_pct: 6,
   reroute_enabled: true,
+  spread_lanes: '',
   return_ticks: 2,
   return_tick_gap_ms: 240_000,
   min_dwell_ms: 1_800_000,
@@ -247,6 +253,10 @@ const VALIDATORS: Record<keyof GovernorSettings, Validator> = {
   account_day_cap_pct: isInt(1, 100),
   thread_day_cap_pct: isInt(1, 100),
   reroute_enabled: isBool,
+  spread_lanes: (v) =>
+    typeof v === 'string' && v.length <= 2000 && v.split(',').every((x) => x.trim() === '' || /^[a-z0-9][a-z0-9._-]*(:\S+)?$/i.test(x.trim()))
+      ? null
+      : 'must be comma-separated provider or provider:model entries, or empty',
   return_ticks: isInt(1, 20),
   return_tick_gap_ms: isInt(0),
   min_dwell_ms: isInt(0),

@@ -291,15 +291,17 @@ export function sdkPort(bb: RoomPluginApi, clock: Clock = systemClock): Cloudroo
         try {
           const options = await bb.sdk.providers.models({ ...scope, projectId: thread.projectId, providerId, signal });
           if (options.modelLoadError) return;
-          if (!options.providers.some(p => p.id === providerId && p.available)) {
+          const info = options.providers.find(p => p.id === providerId && p.available);
+          if (!info) {
             result.set(providerId, []);
             return;
           }
+          const permissionModes = (info as { capabilities?: { permissionModes?: string[] } }).capabilities?.permissionModes ?? null;
           // routeProviderId identifies the upstream inside the harness (e.g. Pi).
           // The scoped execution-options query identifies the Cloudroom provider.
           const convert = (m: typeof options.models[number], selectedOnly: boolean): CatalogModel => ({
             model: m.model, isDefault: m.isDefault, selectedOnly,
-            vision: m.modelInfo?.vision, contextWindow: m.modelInfo?.contextWindow,
+            vision: m.modelInfo?.vision, contextWindow: m.modelInfo?.contextWindow, permissionModes,
           });
           result.set(providerId, [
             ...options.models.map(m => convert(m, false)),
@@ -520,6 +522,7 @@ export function toDispatchInput(ctx: MessageDispatchHookContext, metadata: Recor
     pinned: ctx.executionSources?.providerId === 'explicit' || ctx.executionSources?.model === 'explicit',
     initiator: ctx.initiator ?? null,
     hostId: ctx.host?.id ?? null,
+    permissionMode: ctx.requestedExecution.permissionMode ?? null,
   };
 }
 
