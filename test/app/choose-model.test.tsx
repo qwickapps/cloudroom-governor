@@ -63,10 +63,12 @@ describe("choose model (#23): never another machine, never a permission mode the
     expect(actions).toEqual([]);
   });
 
-  it("refuses a harness that lacks a mode when the thread's own mode isn't known", async () => {
+  it("leaves the mode to Cloudroom when the thread's own mode isn't known (after a reload)", async () => {
     const { b, actions } = await waiting(undefined, { codexModes: ['accept-edits', 'full'] });
-    expect(await b.rpc['threads.chooseModel']({ threadId: 'd', provider: 'codex', model: 'gpt-6-astra' })).toMatchObject({ ok: false, error: expect.stringMatching(/mode isn’t known/) });
-    expect(actions).toEqual([]);
+    const r = await b.rpc['threads.modelChoices']({ threadId: 'd' });
+    expect(r.choices.find((c: { model: string }) => c.model === 'gpt-6-astra')).toMatchObject({ ok: true });
+    expect(await b.rpc['threads.chooseModel']({ threadId: 'd', provider: 'codex', model: 'gpt-6-astra' })).toMatchObject({ ok: true });
+    expect(actions).toEqual([['update', expect.objectContaining({ threadId: 'd', providerId: 'codex', model: 'gpt-6-astra' })]]);
   });
 
   it('takes a harness that supports the mode', async () => {
