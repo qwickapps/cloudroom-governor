@@ -110,4 +110,27 @@ describe('Machines grouped (#24)', () => {
     };
     expect(machineSummary(m)).toMatch(/Hermes couldn't be checked \(it isn't installed on this machine\)\. To set up Hermes on Machine A: in Cloudroom, open Settings → Agents, choose Machine A/);
   });
+
+  it('keeps a harness that reports no models and no error, or is not available, and says so to Ask', async () => {
+    const quiet = () =>
+      backend({
+        hosts: { a: makeHostResponse({ id: 'host-a', name: 'Machine A' }) },
+        hostProviders: { 'host-a': [{ id: 'codex', displayName: 'Codex' }, { id: 'acp-hermes', displayName: 'Hermes' }, { id: 'acp-opencode', displayName: 'OpenCode' }] },
+        hostModels: {
+          'host-a': {
+            codex: ok('codex', [{ model: 'gpt-6-astra', displayName: 'Astra' }]),
+            'acp-hermes': ok('acp-hermes', []),
+            'acp-opencode': { ...ok('acp-opencode', []), providers: [{ id: 'acp-opencode', available: false, capabilities: { modelCatalogScope: 'host' } }] },
+          },
+        },
+      });
+    const b = await quiet();
+    await open('machines/host-a', b);
+    const items = within(await screen.findByRole('list', { name: 'Harnesses that need attention on Machine A' })).getAllByRole('listitem');
+    expect(items.map((i) => i.textContent)).toEqual([expect.stringContaining('Hermes: it reports no models on this machine'), expect.stringContaining("OpenCode: it isn't available on this machine")]);
+    expect(within(items[0]!).getByRole('button', { name: 'Check again for Hermes on Machine A' })).toBeTruthy();
+    expect(within(items[1]!).getByRole('button', { name: 'How to set up OpenCode on Machine A' })).toBeTruthy();
+    const m = ((await b.rpc['machines.catalog']({})) as { machines: MachineCatalog[] }).machines[0]!;
+    expect(machineSummary(m)).toContain("Hermes couldn't be checked (it reports no models on this machine)");
+  });
 });

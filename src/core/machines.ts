@@ -53,6 +53,17 @@ export function fixForCode(code: string | null | undefined): HarnessFix {
 }
 
 /**
+ * A harness that offers no models on a machine, as one that needs attention: its list failed, it
+ * isn't available there, or it lists nothing without saying why. Null when it lists models.
+ */
+export function needsAttention<P extends Pick<MachineProvider, 'available' | 'error' | 'fix' | 'models'>>(p: P): (P & { error: string; fix: HarnessFix }) | null {
+  if (p.error) return { ...p, error: p.error, fix: p.fix ?? 'recheck' };
+  if (!p.available) return { ...p, error: "it isn't available on this machine", fix: 'setup' };
+  if (!p.models.length) return { ...p, error: 'it reports no models on this machine', fix: 'recheck' };
+  return null;
+}
+
+/**
  * What a person can do about a failed harness on one machine, in words. Setting up and signing in
  * happen in Cloudroom, by the person: Optimus only says where.
  */
@@ -98,11 +109,11 @@ export function machineSummary(m: MachineCatalog, limit = 60): string {
   const other: string[] = [];
   const guides: string[] = [];
   for (const p of m.providers) {
-    if (p.error) {
-      other.push(`${p.name} couldn't be checked (${p.error})`);
-      guides.push(fixWords(m, p));
+    const bad = needsAttention(p);
+    if (bad) {
+      other.push(p.error || p.available ? `${p.name} couldn't be checked (${bad.error})` : `${p.name} isn't available there`);
+      guides.push(fixWords(m, bad));
     }
-    else if (!p.available) other.push(`${p.name} isn't available there`);
     else
       for (const x of p.models) {
         const name = `${x.displayName ?? x.model} (${p.name})`;
