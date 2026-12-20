@@ -164,7 +164,7 @@ describe('capacity (#19)', () => {
     const row = slots.closest('.op-pool')!;
     expect(row.textContent).toContain('Urgent only');
     expect(row.textContent).not.toContain('Room to spare');
-    expect(row.textContent).toContain('Your own machine · no quota');
+    expect(row.textContent).toContain('Your own machine · starts counted by Optimus, not account quota');
   });
 });
 

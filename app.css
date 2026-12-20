@@ -539,6 +539,10 @@
 .op-bar-used {
   background: var(--op-accent);
 }
+.op-bar-unknown {
+  background: none;
+  border: 1px dashed var(--op-btn-border);
+}
 .op-bar-used.op-over {
   background: var(--op-warn);
 }

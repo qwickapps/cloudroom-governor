@@ -3,7 +3,7 @@ import { modelLabel, providerLabel, PRIORITY_NAMES, shortTitle } from '../core/l
 import type { PolicyStats, StatusSnapshot, ThreadRow } from '../core/stats.js';
 import { ChangeCard } from './ChangeCard.js';
 import { useAsk } from './OptimusAsk.js';
-import { ago, at, count, pct0, when } from './format.js';
+import { ago, at, count, pct0, usedPct, when } from './format.js';
 import { isRoute } from '../core/upstreams.js';
 import { Card, ErrorNote, Loading, UsageBar, useGov, useLive, type Go } from './shared.js';
 
@@ -23,6 +23,8 @@ export interface AccountRow {
   tone: Tone;
   /** Busy slots, all slots, and how many free ones only Urgent work may take. */
   slots?: { busy: number; max: number; kept?: number };
+  /** False when there is no measured use to draw (unread, out of date, or no use recorded). */
+  known: boolean;
   weekly: boolean;
   order: number;
 }
@@ -34,6 +36,25 @@ function windowName(label: string): { name: string; weekly: boolean; order: numb
   if (/^(30d|month)/.test(l)) return { name: 'this month', weekly: false, order: 0.5 };
   if (/^(1d|24h|day)/.test(l)) return { name: 'today', weekly: false, order: 0.8 };
   return { name: `${label} window`, weekly: false, order: 2 };
+}
+
+/** "the Cloudroom server and mac-1" for the machines an account is read on. */
+function machineWords(machines: string[]): string {
+  const names = machines.map((m) => (m === '' ? 'Cloudroom server' : m));
+  return names.length <= 1 ? (names[0] ?? '') : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
+}
+
+/** Which account a reading is, where it is read, when, and from where. */
+function accountWhere(q: NonNullable<PolicyStats['quota']>): string {
+  return [
+    'Account quota',
+    q.email ?? providerLabel(q.provider),
+    q.machines.length ? `on ${machineWords(q.machines)}` : null,
+    q.observedAt ? `read ${ago(Date.now() - q.observedAt)} ago` : 'not read yet',
+    'reported by Cloudroom',
+  ]
+    .filter(Boolean)
+    .join(' · ');
 }
 
 /** One row per account window (counted once however many lanes spend it), then local and token lanes. */
@@ -54,9 +75,22 @@ export function accountRows(snap: StatusSnapshot): AccountRow[] {
         if (seen.has(key)) continue;
         const pace = w.pace ? Math.max(0, Math.min(1, w.pace.allowance / 100)) : null;
         const projected = w.projected !== null ? Math.min(1.2, w.projected) : null;
-        let state = `${pct0(w.used)} used`;
+        let state = `${usedPct(w.used)} used`;
         let tone: Tone = 'quiet';
-        if (projected !== null && projected >= 1 && w.limitAt !== null && (w.resetsAt === null || w.limitAt < w.resetsAt)) {
+        let left = `${usedPct(w.used)} used${projected !== null ? `, about ${pct0(Math.min(projected, 1.5))} by the reset` : ''}`;
+        let reset = w.resetsAt ? `Resets ${at(w.resetsAt)}` : 'Reset time unknown';
+        let known = true;
+        if (q.state === 'stale') {
+          // An old reading is not today's use: say how old it is.
+          state = 'Reading out of date';
+          left = `Last read ${q.observedAt ? ago(Date.now() - q.observedAt) : 'long'} ago: ${usedPct(w.used)} used`;
+          known = false;
+        } else if (w.noUseRecorded) {
+          state = 'No use recorded';
+          left = 'No use recorded';
+          reset = 'Reset moves with each read';
+          known = false;
+        } else if (projected !== null && projected >= 1 && w.limitAt !== null && (w.resetsAt === null || w.limitAt < w.resetsAt)) {
           state = `Runs out ${at(w.limitAt)} at this pace`;
           tone = 'bad';
         } else if (w.pace) {
@@ -71,15 +105,16 @@ export function accountRows(snap: StatusSnapshot): AccountRow[] {
         const row: AccountRow = {
           key,
           name: `${providerLabel(q.provider)}${w.model ? ` ${modelLabel(w.model)}` : ''} ${wn.name}`,
-          sub: q.state === 'stale' ? 'Reading is out of date; using the token budget' : q.throttled ? `The provider paused usage checks; using the reading from ${q.observedAt ? ago(Date.now() - q.observedAt) : 'earlier'} ago` : '',
+          sub: `${accountWhere(q)}${q.state === 'stale' ? ' · using the token budget meanwhile' : q.throttled ? ' · the provider paused usage checks' : ''}`,
           kind: 'window',
-          used: w.used,
-          forecast: projected,
-          pace,
-          left: `${pct0(w.used)} used${projected !== null ? `, about ${pct0(Math.min(projected, 1.5))} by the reset` : ''}`,
-          reset: w.resetsAt ? `Resets ${at(w.resetsAt)}` : 'Reset time unknown',
+          used: known ? w.used : 0,
+          forecast: known ? projected : null,
+          pace: known ? pace : null,
+          left,
+          reset,
           state,
           tone,
+          known,
           weekly: wn.weekly,
           order: wn.order,
         };
@@ -91,7 +126,7 @@ export function accountRows(snap: StatusSnapshot): AccountRow[] {
   for (const r of rows) {
     const provider = r.key.split('|')[0]!;
     const lanes = lanesOf.get(provider) ?? [];
-    r.sub = r.sub || `Account · ${lanes.length > 3 ? `${lanes.slice(0, 3).join(', ')} and ${lanes.length - 3} more` : lanes.join(', ')}`;
+    if (lanes.length) r.sub += ` · used by ${lanes.length > 3 ? `${lanes.slice(0, 3).join(', ')} and ${lanes.length - 3} more` : lanes.join(', ')}`;
   }
   rows.sort((a, b) => a.key.split('|')[0]!.localeCompare(b.key.split('|')[0]!) || a.order - b.order);
   for (const p of snap.policies) {
@@ -123,12 +158,25 @@ function slotCapacity(p: PolicyStats): { left: string; state: string; tone: Tone
 function laneRow(p: PolicyStats): AccountRow {
   const busy = p.active;
   const max = p.policy.max_concurrent;
-  const base = { key: p.policy.id, name: p.policy.display_name, forecast: null, pace: null, weekly: false, order: 9 };
+  const base = { key: p.policy.id, name: p.policy.display_name, forecast: null, pace: null, weekly: false, order: 9, known: true };
+  // An account it could not read: no measured use to show, and no token-budget 0% in its place.
+  if (p.poolKind === 'account' && p.quota)
+    return {
+      ...base,
+      sub: accountWhere(p.quota),
+      kind: 'window',
+      used: 0,
+      known: false,
+      left: 'Usage unknown',
+      reset: 'Reset time unknown',
+      state: p.quota.state === 'stale' ? 'Reading out of date' : `Not read${p.quota.error ? `: ${p.quota.error}` : ''}`,
+      tone: 'warn',
+    };
   if (p.poolKind === 'unverified')
     return { ...base, sub: "Account unknown · runs only when someone picks it", kind: 'unverified', used: max ? busy / max : 0, left: `${busy} of ${max} slots busy`, reset: 'Never used as a fallback', state: 'Say which account in Settings', tone: 'warn', slots: { busy, max } };
   const cap = slotCapacity(p);
   if (p.poolKind === 'local')
-    return { ...base, sub: 'Your own machine · no quota', kind: 'slots', used: max ? busy / max : 0, left: cap.left, reset: 'Always available', state: cap.state, tone: cap.tone, slots: { busy, max, kept: p.urgentOnlySlots } };
+    return { ...base, sub: 'Your own machine · starts counted by Optimus, not account quota', kind: 'slots', used: max ? busy / max : 0, left: cap.left, reset: 'Always available', state: cap.state, tone: cap.tone, slots: { busy, max, kept: p.urgentOnlySlots } };
   return {
     ...base,
     // The bar shows the budget; the slot sentence goes under the name, so a budget with room is not
@@ -153,7 +201,7 @@ function headline(snap: StatusSnapshot, rows: AccountRow[], pending: number): { 
     running === 0 && waiting === 0
       ? 'Nothing is running right now.'
       : `${count(running, 'thread')} running.${waiting ? ` ${waiting === 1 ? '1 is' : `${waiting} are`} waiting.` : ' Nothing is waiting.'}`;
-  const weekly = rows.filter((r) => r.kind === 'window' && r.weekly).sort((a, b) => b.used - a.used);
+  const weekly = rows.filter((r) => r.kind === 'window' && r.weekly && r.known).sort((a, b) => b.used - a.used);
   const busiest = weekly[0];
   const parts: string[] = [];
   if (busiest) {
@@ -226,8 +274,10 @@ export function Overview({ go }: { go: Go }) {
                       <span key={i} className={`op-slot${i < r.slots!.busy ? ' op-on' : i >= r.slots!.max - (r.slots!.kept ?? 0) ? ' op-kept' : ''}`} />
                     ))}
                   </div>
-                ) : (
+                ) : r.known ? (
                   <UsageBar used={r.used} forecast={r.forecast} pace={r.pace} label={`${r.name}: ${r.left}`} />
+                ) : (
+                  <div className="op-bar op-bar-unknown" role="img" aria-label={`${r.name}: ${r.left}`} />
                 )}
                 <div className="op-bar-foot">
                   <span>{r.left}</span>

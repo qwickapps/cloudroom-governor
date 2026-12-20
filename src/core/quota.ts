@@ -33,6 +33,11 @@ export interface QuotaWindowView {
   lengthMs: number | null;
   /** The stepped pace line (allowance, slack, reopening time); null when the length is unknown. */
   pace: PaceLine | null;
+  /**
+   * The reset moves with each read (it is always the same time after the read) and nothing is
+   * used: the provider records no use in this window, so its 0% is not a measurement.
+   */
+  noUseRecorded: boolean;
 }
 
 export interface QuotaView {
@@ -58,6 +63,10 @@ export interface QuotaView {
   tightest: (PaceLine & { label: string }) | null;
   /** The last check was throttled by the provider: the last good reading is kept for longer. */
   throttled: boolean;
+  /** The email the account is signed in with, when the provider says. */
+  email: string | null;
+  /** The machines it is read on ('' is the Cloudroom server). */
+  machines: string[];
 }
 
 /** A failed usage check that only means "not now": the provider throttled it, nothing is wrong with the account. */
@@ -342,7 +351,12 @@ export function quotaView(db: DB, provider: string, now: number, s: GovernorSett
     paceReason: null,
     tightest: null,
     throttled: !!state && state.status === 'unavailable' && THROTTLED.test(state.error ?? ''),
+    email: null,
+    machines: [],
   };
+  const on = db.prepare(`SELECT host, email FROM host_accounts WHERE account = ? ORDER BY host`).all(provider) as { host: string; email: string | null }[];
+  view.email = on.find((h) => h.email)?.email ?? null;
+  view.machines = on.map((h) => h.host);
   if (!state || state.observed_at <= 0) return view;
   const rows = db.prepare(`SELECT * FROM quota_window_state WHERE provider = ? ORDER BY label`).all(provider) as WindowState[];
   view.windows = rows
@@ -365,6 +379,7 @@ export function quotaView(db: DB, provider: string, now: number, s: GovernorSett
         holdsP2: r.latch_p2 === 1,
         model: r.model,
         applies: !r.model || !policy || (policy.model_pattern !== '*' && globMatch(policy.model_pattern, r.model)),
+        noUseRecorded: r.accepted_pct === 0 && resetMovesWithReads(db, provider, r.label),
       };
     });
   // A failed read after a good one keeps using the good one until it is quota_stale_ms old, or
@@ -439,6 +454,24 @@ export function readingFromUsageLimits(entry: unknown): QuotaReading {
   }
   const account = typeof (e as { accountEmail?: unknown }).accountEmail === 'string' && (e as { accountEmail: string }).accountEmail ? (e as { accountEmail: string }).accountEmail : null;
   return windows.length ? { status: 'ok', windows, account } : { status: 'unavailable', error: 'usage windows could not be read' };
+}
+
+/**
+ * The latest reads of a window name two or more resets, each the same time (within two minutes)
+ * after the first read that gave it, and none of them recorded use.
+ */
+function resetMovesWithReads(db: DB, provider: string, label: string): boolean {
+  const rows = db.prepare(`SELECT at, used_pct, resets_at FROM quota_samples WHERE provider = ? AND label = ? ORDER BY at DESC LIMIT 12`).all(provider, label) as {
+    at: number;
+    used_pct: number;
+    resets_at: number | null;
+  }[];
+  if (rows.some((r) => r.resets_at === null || r.used_pct !== 0)) return false;
+  const firstRead = new Map<number, number>();
+  for (const r of rows) firstRead.set(r.resets_at!, r.at); // newest first: the last set is the earliest read
+  if (firstRead.size < 2) return false;
+  const offsets = [...firstRead].map(([reset, at]) => reset - at);
+  return Math.max(...offsets) - Math.min(...offsets) <= 120_000;
 }
 
 function clamp01(x: number): number {
