@@ -51,7 +51,8 @@ describe('routing scope (#19)', () => {
     const { core, cloud } = await fleet();
     const seen: Seen[] = [];
     // Its machine has the preset's second model, not the first.
-    Object.assign(cloud, { threadCatalog: envCatalog((id) => (id === 'codex' ? { models: [] } : { models: [{ model: 'claude-sonnet-5-5', isDefault: true }] }), seen) });
+    // A real list that leaves gpt-6-astra out (an empty list proves nothing: see guessed-lists.test.ts).
+    Object.assign(cloud, { threadCatalog: envCatalog((id) => (id === 'codex' ? { models: [{ model: 'codex-mini' }] } : { models: [{ model: 'claude-sonnet-5-5', isDefault: true }] }), seen) });
     await core.decide(start());
     expect(cloud.moved).toEqual([{ threadId: 't', providerId: 'claude-code', model: 'claude-sonnet-5-5' }]);
     // Eligibility came from that thread's own environment, never another machine.

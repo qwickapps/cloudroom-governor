@@ -70,7 +70,8 @@ async function backend(opts: BackendOptions = {}) {
           if (opts.machine && opts.envModelError && environmentId === 'env-worker')
             return { providers: [], models: [], selectedOnlyModels: [], modelLoadError: { providerId, code: 'timeout' } };
           if (opts.machine && environmentId === 'env-worker' && projectId === 'project-worker')
-            return { providers: [{ id: providerId, available: true }], modelLoadError: null, models: providerId === 'gateway' ? [{ model: 'litellm/qwen', isDefault: true, routeProviderId: 'litellm' }] : [], selectedOnlyModels: [] };
+            // Codex's real list there leaves codex-mini out; an empty list would prove nothing.
+            return { providers: [{ id: providerId, available: true }], modelLoadError: null, models: providerId === 'gateway' ? [{ model: 'litellm/qwen', isDefault: true, routeProviderId: 'litellm' }] : providerId === 'codex' ? [{ model: 'gpt-6-astra', isDefault: true }] : [], selectedOnlyModels: [] };
           if (providerId === 'codex')
             return { models: [
               { model: 'gpt-6-astra', displayName: '6.3-Astra', isDefault: true },

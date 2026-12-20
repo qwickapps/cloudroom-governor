@@ -162,9 +162,13 @@ export function modelCaps(db: DB, provider: string, model: string): ModelCaps | 
   return db.prepare(`SELECT * FROM model_caps WHERE provider = ? AND model = ?`).get(provider, model) as ModelCaps | undefined;
 }
 
-/** Whether a provider's catalog has been read at all. */
+/**
+ * Whether a provider's real catalog has been read. A list guessed from the models its threads run
+ * on (observed_from 'threads', for a harness that reports none) is not its catalog: it must not
+ * make every other model "not in its list".
+ */
 export function catalogKnown(db: DB, provider: string): boolean {
-  return !!db.prepare(`SELECT 1 FROM model_caps WHERE provider = ? AND in_catalog = 1`).get(provider);
+  return !!db.prepare(`SELECT 1 FROM model_caps WHERE provider = ? AND in_catalog = 1 AND observed_from IS NULL`).get(provider);
 }
 
 /**

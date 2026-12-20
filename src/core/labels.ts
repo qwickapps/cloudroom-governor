@@ -136,7 +136,7 @@ export function providerLabel(provider: string): string {
   if (PROVIDER_NAMES[provider]) return PROVIDER_NAMES[provider];
   const base = provider.replace(/^acp-/, '').replace(/[-_]+/g, ' ').trim();
   if (!base) return provider;
-  // Brand names keep their own spelling: acp-opencode-rupa is "OpenCode rupa".
+  // Brand names keep their own spelling: acp-opencode-review is "OpenCode review".
   const [first = '', ...rest] = base.split(' ');
   const brand = BRANDS[first.toLowerCase()] ?? first.charAt(0).toUpperCase() + first.slice(1);
   return [brand, ...rest].join(' ');
@@ -173,12 +173,21 @@ export function shortTitle(title: string | null | undefined, max = 64): string |
     .replace(/`([^`]*)`/g, '$1')
     .replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1')
     .replace(/https?:\/\/\S+/g, ' ')
-    .replace(/^[\s#>*-]+/gm, '')
-    .replace(/[*_~]+/g, '');
+    // Emphasis markers only, so thread_class and src/**/*.ts keep their underscores and stars.
+    .replace(/(\*\*|__|~~)(?=\S)([^\n]*?\S)\1/g, '$2')
+    .replace(/(^|[\s(])([*_])(?=\S)([^\n*_]*?\S)\2(?=[\s).,!?:;]|$)/gm, '$1$3')
+    .replace(/^[\s#>*-]+/gm, '');
   let line = plain.split(/\n+/).map((l) => l.trim()).find(Boolean) ?? '';
   line = line.replace(/^(hey|hi|hello)\b[^,.!]{0,20}[,.!]\s*/i, '');
-  const sentence = /^(.+?[.!?])(\s|$)/.exec(line);
-  let s = (sentence && sentence[1]!.length >= 12 ? sentence[1]! : line).replace(/\s+/g, ' ').trim();
+  // The first sentence end that isn't an abbreviation such as "e.g." or "etc.".
+  let sentence: string | null = null;
+  for (const m of line.matchAll(/[.!?](?=\s|$)/g)) {
+    const upto = line.slice(0, m.index + 1);
+    if (/\b(e\.g|i\.e|etc|vs|cf|approx|incl)\.$/i.test(upto)) continue;
+    sentence = upto;
+    break;
+  }
+  let s = (sentence && sentence.length >= 12 ? sentence : line).replace(/\s+/g, ' ').trim();
   s = s.replace(/[.:;,]+$/, '');
   if (s.length > max) {
     const cut = s.slice(0, max + 1);

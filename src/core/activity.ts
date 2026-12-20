@@ -1,5 +1,5 @@
-// What a thread is doing right now, in plain words, from its newest item events (Raaj, Dec 19: "a
-// live view of the thread's activity, with the option to go to the thread"). Items are Cloudroom's
+// What a thread is doing right now, in plain words, from its newest item events: a live view of the
+// thread's activity, with a way to go to the thread. Items are Cloudroom's
 // thread items: commandExecution, fileChange, fileRead, search, webSearch, webFetch, toolCall,
 // reasoning, agentMessage, planSteps, delegation, contextCompaction, imageView, imageGeneration.
 

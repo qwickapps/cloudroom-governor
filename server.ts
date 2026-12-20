@@ -260,8 +260,11 @@ export function sdkPort(bb: RoomPluginApi, clock: Clock = systemClock): Cloudroo
     },
     async updateThread(threadId, providerId, model, effort) {
       if (!model) throw new Error(`no model to pick on ${providerId}`);
-      const current = (await bb.sdk.threads.get({ threadId })) as { providerId?: string | null };
+      const current = (await bb.sdk.threads.get({ threadId })) as { providerId?: string | null; status?: string | null };
       const sameHarness = !current?.providerId || current.providerId === providerId;
+      // The move to another harness goes without idleSessionOnly, which is what refused a busy
+      // thread. Refuse it here as Cloudroom would: it counts starting and active as running.
+      if (!sameHarness && (current?.status === 'active' || current?.status === 'starting')) throw new Error('thread is busy; it moves to another harness only when idle');
       // Same harness: Cloudroom's idle-session shortcut changes the model on the live session, so
       // nothing is carried over. Another harness: Cloudroom moves the thread in place (its ADR 0211),
       // a new session of that harness that reads the earlier conversation; the shortcut refuses that

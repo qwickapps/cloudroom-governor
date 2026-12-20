@@ -674,7 +674,9 @@ export class GovernorCore {
         if (out.some((x) => sameLane(x.lane, lane))) continue;
         let why: string | null = null;
         if (catalog) {
-          const models = catalog.get(lane.provider)?.filter(m => !m.selectedOnly || (current?.provider === lane.provider && current.model === m.model));
+          // An empty list (no error) proves nothing: Cloudroom returns one when it resolves no host.
+          const listed = catalog.get(lane.provider);
+          const models = listed?.length ? listed.filter(m => !m.selectedOnly || (current?.provider === lane.provider && current.model === m.model)) : undefined;
           const preferred = lane.model ?? (current?.provider === lane.provider ? current.model : null);
           let match = models?.find(m => m.model === preferred);
           if (!match && !lane.model) match = models?.find(m => m.isDefault) ?? models?.[0];
@@ -718,7 +720,7 @@ export class GovernorCore {
     const current: Lane = { provider: input.providerId, model: input.model };
     const catalog = await this.catalogForPreset(input.threadId, preset, host);
     const candidates = this.presetCandidates(preset, host, catalog, current);
-    if (catalog && !catalog.has(current.provider) && candidates.some(c => covers(c.lane, current))) return null;
+    if (catalog && !catalog.get(current.provider)?.length && candidates.some(c => covers(c.lane, current))) return null;
     const cands = candidates.filter(c => c.usable);
     if (!cands.length) return null;
     const own = cands.filter((c) => !c.stepDown);
@@ -984,7 +986,7 @@ export class GovernorCore {
           seen.set(t.providerId, set);
         }
         for (const [provider, models] of seen) {
-          if (catalogKnown(this.db, provider) && !this.db.prepare(`SELECT 1 FROM model_caps WHERE provider = ? AND in_catalog = 1 AND observed_from = 'threads'`).get(provider)) continue;
+          if (catalogKnown(this.db, provider)) continue;
           recordCatalog(this.db, provider, [...models].map((model) => ({ model })), now, 'threads');
           noteSourcesFor(this.db, provider, [...models], now);
         }
@@ -2253,7 +2255,8 @@ export class GovernorCore {
     if (sameLane(current, target)) return;
     if (this.threadPreset(threadId) && this.port.threadCatalog) {
       const catalog = await this.port.threadCatalog(threadId, [target.provider], this.threadHost(threadId));
-      const models = catalog.get(target.provider)?.filter(m => !m.selectedOnly);
+      const listed = catalog.get(target.provider);
+      const models = listed?.length ? listed.filter(m => !m.selectedOnly) : undefined;
       if (!models) throw new Error("Could not verify availability on this thread’s machine");
       const model = target.model ? models?.find(m => m.model === target.model) : models?.find(m => m.isDefault) ?? models?.[0];
       if (!model) throw new Error('Model unavailable on this thread’s machine');

@@ -58,6 +58,8 @@ export function laneOnMachine(m: MachineCatalog, lane: { provider: string; model
   if (!p) return { state: 'absent', why: `${lane.provider} isn't set up on ${m.name}` };
   if (p.error) return { state: 'unknown', why: p.error };
   if (!p.available) return { state: 'absent', why: `${p.name} isn't available on ${m.name}` };
+  // An empty list with no error proves nothing (Cloudroom gives one when it resolves no host).
+  if (!p.models.length) return { state: 'unknown', why: `${p.name} reports no model list on ${m.name}` };
   const normal = p.models.filter((x) => !x.selectedOnly);
   if (lane.model === null) return normal.length ? { state: 'available', why: null } : { state: 'absent', why: `${p.name} lists no models on ${m.name}` };
   const hit = p.models.find((x) => x.model === lane.model);
