@@ -49,6 +49,8 @@ describe('choose model (#23): the server', () => {
     expect(await b.rpc['threads.chooseModel']({ threadId: 'd', provider: 'codex', model: 'gpt-6-astra' })).toMatchObject({ ok: true });
     expect(actions).toEqual([['update', expect.objectContaining({ threadId: 'd', providerId: 'codex', model: 'gpt-6-astra' })]]);
     expect((await b.rpc['changes.list']({ status: ['applied'] })).changes[0].title).toMatch(/codex/i);
+    // An explicit choice: the thread stays there (pinned), whatever its preset or old home.
+    expect((await b.rpc['threads.explain']({ threadId: 'd' })).pinned).toBe(true);
   });
 });
 
