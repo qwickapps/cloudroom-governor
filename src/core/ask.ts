@@ -72,7 +72,7 @@ const OPS_HELP = `Operations (json is the object without "kind"):
 - presetDelete: {"id": "<preset id>"}
 - threadPriority: {"threadId": "<id>", "priority": 0|1|2|3, "reason": "<why>"}  (0 Urgent, 1 Normal, 2 Background, 3 Low)
 - threadPreset: {"threadId": "<id>", "preset": "<preset id>"|null}
-- threadMove: {"threadId": "<id>", "provider": "<provider>", "model": "<model>"}  (moves its next start to that model; it goes back home later)
+- threadMove: {"threadId": "<id>", "provider": "<provider>", "model": "<model>"}  (moves its next start to that model and keeps it there until it is given a preset or another model)
 - source: {"id": "<source id>", "sourceKind": "account"|"local"|"free"|"api"|"unknown", "quota_provider": "claude-code"|"codex"|null}  (where a source's models are spent, for every harness that uses it)
 "How hard to use each account" is the setting pace_reserve_pct: 25 Careful (ends near 75%), 10 Balanced (ends near 90%), 2 Use it all (ends near 98%).`;
 

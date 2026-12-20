@@ -83,7 +83,8 @@ describe('thread-scoped preset routing', () => {
       upsertPreset(db, { id: 'home', lanes: 'gateway:litellm/qwen, codex:gpt-6-astra' }, clock.t);
     core.setThreadPreset('t', 'home');
       await core.decide(on('gateway', 'litellm/qwen'));
-      await core.moveThread('t', { provider: 'codex', model: 'gpt-6-astra' }, 'page');
+      // As if Optimus had placed it there (a move by hand pins the thread, so it would never return).
+      await core.moveThread('t', { provider: 'codex', model: 'gpt-6-astra' }, 'page', { pinned: false, home: { provider: 'gateway', model: 'litellm/qwen' } });
       for (let i = 0; i < 40; i++) { clock.t += 120_000; await core.tick(); }
       await core.threadEnded('t', 'thread idle');
       clock.t += 3_600_000;
