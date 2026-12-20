@@ -27,6 +27,8 @@ type BackendOptions = {
   catalogCalls?: unknown[];
   /** Descendants Cloudroom reports that the thread list leaves out (hidden or archived forks). */
   hiddenDescendants?: Record<string, string[]>;
+  /** Model lists in the thread's environment, per provider, instead of the default ones. */
+  envModels?: Record<string, { model: string; displayName?: string }[]>;
   /** Every model list in the thread's environment fails to load (Cloudroom's modelLoadError). */
   envModelError?: boolean;
   /** Cloudroom takes this long to archive or delete, so a test can act while the request runs. */
@@ -76,6 +78,8 @@ async function backend(opts: BackendOptions = {}) {
           if (hostCfg) return hostCfg;
           if (opts.machine && opts.envModelError && environmentId === 'env-worker')
             return { providers: [], models: [], selectedOnlyModels: [], modelLoadError: { providerId, code: 'timeout' } };
+          if (opts.machine && environmentId === 'env-worker' && opts.envModels?.[providerId])
+            return { providers: [{ id: providerId, available: true }], modelLoadError: null, models: opts.envModels[providerId], selectedOnlyModels: [] };
           if (opts.machine && environmentId === 'env-worker' && projectId === 'project-worker')
             // Codex's real list there leaves codex-mini out; an empty list would prove nothing.
             return { providers: [{ id: providerId, available: true }], modelLoadError: null, models: providerId === 'gateway' ? [{ model: 'litellm/qwen', isDefault: true, routeProviderId: 'litellm' }] : providerId === 'codex' ? [{ model: 'gpt-6-astra', isDefault: true }] : [], selectedOnlyModels: [] };
