@@ -194,6 +194,26 @@ export type Decision = { action: 'proceed' } | { action: 'wait'; reason: string;
 /** Prefix on every reason the queued-message card shows. */
 export const REASON_PREFIX = 'Optimus';
 
+/** The longest wait reason Cloudroom takes: a longer one fails the message. */
+export const MAX_WAIT_REASON = 200;
+
+/**
+ * A wait reason cut to fit Cloudroom (a string length of at most MAX_WAIT_REASON, counted as
+ * JavaScript counts it, so a character outside the basic plane counts 2), at a word where it can,
+ * ending in "…", never splitting a character. The full reason stays in the waiter row, the log
+ * and threads.explain.
+ */
+export function clipReason(text: string, max = MAX_WAIT_REASON): string {
+  if (text.length <= max) return text;
+  let cut = '';
+  for (const ch of text) {
+    if (cut.length + ch.length > max - 1) break;
+    cut += ch;
+  }
+  const space = cut.lastIndexOf(' ');
+  return `${(space >= max * 0.6 ? cut.slice(0, space) : cut).trimEnd()}…`;
+}
+
 const TERMINAL = new Set(['idle', 'error']);
 
 /** thread_class.source of a row made by giving a thread a preset before the governor saw it start. */
@@ -532,7 +552,7 @@ export class GovernorCore {
       this.event('held', { policy_id: waiter.policy_id, thread_id: waiter.thread_id, priority: waiter.priority, detail: reason });
     }
     void now;
-    return { action: 'wait', reason: `${REASON_PREFIX}: ${reason}`, ...(sendAt !== null ? { sendAt } : {}) };
+    return { action: 'wait', reason: clipReason(`${REASON_PREFIX}: ${reason}`), ...(sendAt !== null ? { sendAt } : {}) };
   }
 
   /**
