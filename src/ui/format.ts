@@ -23,6 +23,11 @@ export function clock(t: number): string {
   return new Date(t).toLocaleTimeString();
 }
 
+/** Use 0..1 as a whole percent that never rounds small use down to 0%: 0.3% is "<1%". */
+export function usedPct(x: number): string {
+  return x > 0 && Math.round(x * 100) === 0 ? '<1%' : pct0(x);
+}
+
 /** 0..1 as a whole percent, or a dash. */
 export function pct0(x: number | null | undefined): string {
   return x === null || x === undefined || !Number.isFinite(x) ? '–' : `${Math.round(x * 100)}%`;
