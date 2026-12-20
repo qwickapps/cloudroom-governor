@@ -510,7 +510,7 @@ export function failedTurn(event: PluginTurnFailedEvent): FailedTurn {
 }
 
 /** Map Cloudroom's checkpoint context onto the governor's input. */
-export function toDispatchInput(ctx: MessageDispatchHookContext, metadata: Record<string, unknown> | null): DispatchInput {
+export function toDispatchInput(ctx: MessageDispatchHookContext, metadata: Record<string, unknown> | null, originMetadata: DispatchInput['originMetadata'] = null): DispatchInput {
   return {
     threadId: ctx.thread.id,
     attempt: ctx.attempt === 'join-turn' ? 'join-turn' : 'start-turn',
@@ -522,6 +522,7 @@ export function toDispatchInput(ctx: MessageDispatchHookContext, metadata: Recor
     parentThreadId: ctx.thread.parentThreadId ?? ctx.parentThreadId ?? null,
     originPluginId: ctx.thread.originPluginId ?? (typeof ctx.originPluginId === 'string' && ctx.originPluginId !== 'mixed' ? ctx.originPluginId : null),
     metadata,
+    originMetadata,
     // A provider or model chosen explicitly for this message is never moved to another lane.
     pinned: ctx.executionSources?.providerId === 'explicit' || ctx.executionSources?.model === 'explicit',
     initiator: ctx.initiator ?? null,
@@ -728,15 +729,27 @@ export function createPlugin(options: PluginOptions = {}) {
     bb.experimental_hooks.on('message.dispatch', async (ctx): Promise<MessageDispatchHookDecision> => {
       try {
         let metadata: Record<string, unknown> | null = null;
-        const known = db.prepare(`SELECT 1 FROM thread_class WHERE thread_id = ?`).get(ctx.thread.id);
-        if (!known && ctx.attempt !== 'join-turn') {
+        let originMetadata: DispatchInput['originMetadata'] = null;
+        // Metadata is read only for a thread never classified, so it can't change a class later.
+        if (core.firstSeen(ctx.thread.id) && ctx.attempt !== 'join-turn') {
           try {
             metadata = (await bb.sdk.threads.getPluginMetadata({ threadId: ctx.thread.id })) as Record<string, unknown>;
           } catch {
             metadata = null;
           }
+          // The origin stamped on the thread, not the message's. Whoever starts a thread can claim
+          // an origin, so this is routing, not a security boundary (and never priority 0).
+          const origin = ctx.thread.originPluginId ?? null;
+          if (origin && getSettings(db).tier_metadata_plugins.includes(origin)) {
+            try {
+              const data = (await bb.sdk.threads.getPluginMetadata({ threadId: ctx.thread.id, pluginId: origin })) as unknown;
+              if (data && typeof data === 'object' && !Array.isArray(data)) originMetadata = { pluginId: origin, data: data as Record<string, unknown> };
+            } catch {
+              originMetadata = null;
+            }
+          }
         }
-        const decision = await core.decide(toDispatchInput(ctx, metadata));
+        const decision = await core.decide(toDispatchInput(ctx, metadata, originMetadata));
         changed();
         return decision;
       } catch (err) {
@@ -745,9 +758,9 @@ export function createPlugin(options: PluginOptions = {}) {
       }
     });
 
-    const ended = (why: string, gone = false) => async ({ thread }: { thread: { id: string } }) => {
+    const ended = (why: string, gone = false, deleted = false) => async ({ thread }: { thread: { id: string } }) => {
       try {
-        await core.threadEnded(thread.id, why, { gone });
+        await core.threadEnded(thread.id, why, { gone, deleted });
         changed();
       } catch (err) {
         bb.log.warn(`releasing ${thread.id} failed: ${msg(err)}`);
@@ -756,7 +769,7 @@ export function createPlugin(options: PluginOptions = {}) {
     bb.events.on('thread.idle', ended('thread idle'));
     bb.events.on('thread.failed', ended('thread failed'));
     bb.events.on('thread.archived', ended('thread archived', true));
-    bb.events.on('thread.deleted', ended('thread deleted', true));
+    bb.events.on('thread.deleted', ended('thread deleted', true, true));
     bb.events.on('message.cancelled', ({ entry }) => {
       const w = entry.waitingOn as { kind?: string; pluginId?: string } | null;
       if (w?.kind === 'plugin' && w.pluginId === bb.pluginId) {

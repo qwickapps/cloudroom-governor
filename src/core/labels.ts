@@ -59,6 +59,7 @@ export const SETTING_LABELS: Record<keyof GovernorSettings, [string, string?]> =
   resume_message: ['Message sent to a stopped thread'],
   p0_origin_plugins: ['Plugins whose threads are P0', 'comma separated plugin ids'],
   p3_origin_plugins: ['Plugins whose threads are P3', 'comma separated plugin ids'],
+  tier_metadata_plugins: ['Plugins whose metadata sets the tier and preset of threads they start', 'comma separated plugin ids; priority 1 or 2 only'],
   subagent_priority: ['Tier for subagents (threads with a parent)'],
   default_priority: ['Tier for other threads'],
   composer_priority: ['A message you send from the app is at least tier'],

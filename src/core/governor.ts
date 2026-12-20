@@ -1,5 +1,5 @@
 import { admit, allows, CAPACITY_HOLDS, holdKindFor, type Admission, type ModelLoad } from './admission.js';
-import { classify, type ClassifyInput } from './classify.js';
+import { classify, type ClassifyInput, ORIGIN_PRESETS } from './classify.js';
 import { launchIntervalFactor } from './pace.js';
 import { backoffMs, classifyFailure, countsAsOutage, type FailedTurn } from './recovery.js';
 import {
@@ -362,6 +362,25 @@ export class GovernorCore {
 
   private classifyThread(input: DispatchInput, policyId: string | null, settings: GovernorSettings, now: number) {
     const row = this.db.prepare(`SELECT * FROM thread_class WHERE thread_id = ?`).get(input.threadId) as ThreadClassRow | undefined;
+    const seen = !row || row.source === UNCLASSIFIED ? this.seenClass(input.threadId) : undefined;
+    if (seen) {
+      // Classified before and its row since removed (archived, pruned): it keeps that class and its
+      // metadata is not read again. A preset given to it since then wins over the one it had.
+      const preset = row ? row.preset : seen.preset && getPreset(this.db, seen.preset) ? seen.preset : null;
+      if (row) {
+        this.db
+          .prepare(`UPDATE thread_class SET policy_id = ?, priority = ?, role = ?, source = ?, priority_reason = ?, title = ?, project_id = ?, provider = ?, model = ?, host_id = ? WHERE thread_id = ?`)
+          .run(policyId, seen.priority, seen.role, seen.source, seen.priority_reason, input.title, input.projectId, input.providerId, input.model, input.hostId ?? null, input.threadId);
+      } else {
+        this.db
+          .prepare(
+            `INSERT INTO thread_class (thread_id, policy_id, priority, role, source, priority_reason, title, project_id, provider, model, first_seen_at, host_id, preset)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          )
+          .run(input.threadId, policyId, seen.priority, seen.role, seen.source, seen.priority_reason, input.title, input.projectId, input.providerId, input.model, now, input.hostId ?? null, preset);
+      }
+      return { priority: seen.priority, role: seen.role };
+    }
     if (row?.source === UNCLASSIFIED) {
       // Given a preset before its first start: classify it now, keeping the preset.
       const c = classify(input, settings);
@@ -378,8 +397,17 @@ export class GovernorCore {
       return { priority: row.priority, role: row.role };
     }
     const c = classify(input, settings);
+    // This plugin's own metadata, then a trusted origin plugin's (standard presets only), then the default.
     const mp = input.metadata?.preset;
-    const preset = typeof mp === 'string' && getPreset(this.db, mp) ? mp : settings.default_preset && getPreset(this.db, settings.default_preset) ? settings.default_preset : null;
+    const op = input.originMetadata?.data.preset;
+    const preset =
+      typeof mp === 'string' && getPreset(this.db, mp)
+        ? mp
+        : typeof op === 'string' && ORIGIN_PRESETS.includes(op) && getPreset(this.db, op)
+          ? op
+          : settings.default_preset && getPreset(this.db, settings.default_preset)
+            ? settings.default_preset
+            : null;
     this.db
       .prepare(
         `INSERT INTO thread_class (thread_id, policy_id, priority, role, source, title, project_id, provider, model, first_seen_at, host_id, preset)
@@ -388,6 +416,32 @@ export class GovernorCore {
       .run(input.threadId, policyId, c.priority, c.role, c.source, input.title, input.projectId, input.providerId, input.model, now, input.hostId ?? null, preset);
 
     return c;
+  }
+
+  private seenClass(threadId: string) {
+    return this.db.prepare(`SELECT priority, role, source, preset, priority_reason FROM thread_seen WHERE thread_id = ?`).get(threadId) as
+      | { priority: Priority; role: Role; source: string; preset: string | null; priority_reason: string | null }
+      | undefined;
+  }
+
+  /**
+   * True when the governor has never classified this thread (no row, or only a preset given before
+   * its first start, and no class kept from before). Its metadata is read only then.
+   */
+  firstSeen(threadId: string): boolean {
+    const row = this.db.prepare(`SELECT source FROM thread_class WHERE thread_id = ?`).get(threadId) as { source: string } | undefined;
+    if (row && row.source !== UNCLASSIFIED) return false;
+    return !this.db.prepare(`SELECT 1 FROM thread_seen WHERE thread_id = ?`).get(threadId);
+  }
+
+  /** Keep the class of the thread_class rows matching `where` before they are removed. */
+  private keepClass(where: string, ...args: unknown[]): void {
+    this.db
+      .prepare(
+        `INSERT OR REPLACE INTO thread_seen (thread_id, priority, role, source, preset, priority_reason, saved_at)
+         SELECT thread_id, priority, role, source, preset, priority_reason, ? FROM thread_class WHERE source != '${UNCLASSIFIED}' AND ${where}`,
+      )
+      .run(this.clock.now(), ...args);
   }
 
   /** A thread's recorded tier, or null when the governor hasn't seen it. */
@@ -1140,8 +1194,11 @@ export class GovernorCore {
 
   // ---------------------------------------------------------------- lifecycle events
 
-  /** A thread's turn ended (idle/failed), or it was archived or deleted. Frees its slot. */
-  async threadEnded(threadId: string, why: string, opts: { gone?: boolean } = {}): Promise<void> {
+  /**
+   * A thread's turn ended (idle/failed), or it was archived or deleted. Frees its slot. A thread
+   * that is gone keeps its class in thread_seen unless it was deleted.
+   */
+  async threadEnded(threadId: string, why: string, opts: { gone?: boolean; deleted?: boolean } = {}): Promise<void> {
     if (this.endOfStalledTurn(threadId, opts.gone ?? false)) return;
     const lease = this.lease(threadId);
     if (lease) {
@@ -1156,6 +1213,8 @@ export class GovernorCore {
       this.db.transaction(() => {
         this.removeWaiter(threadId);
         this.db.prepare(`DELETE FROM resume_pending WHERE thread_id = ?`).run(threadId);
+        if (opts.deleted) this.db.prepare(`DELETE FROM thread_seen WHERE thread_id = ?`).run(threadId);
+        else this.keepClass('thread_id = ?', threadId);
         this.db.prepare(`DELETE FROM thread_class WHERE thread_id = ?`).run(threadId);
       })();
     } else {
@@ -2412,12 +2471,13 @@ export class GovernorCore {
     this.db.prepare(`DELETE FROM recovery_attempts WHERE at < ?`).run(cutoff);
     this.db.prepare(`DELETE FROM thread_tokens WHERE updated_at < ? AND thread_id NOT IN (SELECT thread_id FROM leases)`).run(cutoff);
     this.db.prepare(`DELETE FROM quota_samples WHERE at < ?`).run(now - 86_400_000);
-    this.db
-      .prepare(
-        `DELETE FROM thread_class WHERE first_seen_at < ? AND source != 'set by hand' AND pinned = 0
-           AND thread_id NOT IN (SELECT thread_id FROM leases UNION SELECT thread_id FROM waiters UNION SELECT thread_id FROM resume_pending)`,
-      )
-      .run(cutoff);
+    const old = `first_seen_at < ? AND source != 'set by hand' AND pinned = 0
+      AND thread_id NOT IN (SELECT thread_id FROM leases UNION SELECT thread_id FROM waiters UNION SELECT thread_id FROM resume_pending)`;
+    this.db.transaction(() => {
+      // thread_seen is not pruned: a thread comes back with the class it had.
+      this.keepClass(old, cutoff);
+      this.db.prepare(`DELETE FROM thread_class WHERE ${old}`).run(cutoff);
+    })();
   }
 }
 
