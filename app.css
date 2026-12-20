@@ -2,13 +2,13 @@
    follow the approved mockups; the dark set is picked from the host's background at runtime. */
 
 .op {
-  --op-bg: #f6f6f3;
+  --op-bg: #f1f3f7;
   --op-surface: #ffffff;
-  --op-border: #e4e4df;
-  --op-rule: #ededE8;
-  --op-ink: #18181b;
-  --op-ink2: #4a4a52;
-  --op-ink3: #5b5b63;
+  --op-border: #d6dce6;
+  --op-rule: #e3e7ee;
+  --op-ink: #182335;
+  --op-ink2: #465468;
+  --op-ink3: #505e73;
   --op-accent: #2f54c7;
   --op-accent-ink: #213d94;
   --op-accent-bg: #eef1fb;
@@ -26,11 +26,11 @@
   --op-hero-ink: #ffffff;
   --op-hero-ink2: #d6e0f4;
   --op-hero-accent: #ffda96;
-  --op-chip: #f1f1ec;
-  --op-track: #ededE8;
-  --op-field: #85857f;
-  --op-btn-border: #cfcfc8;
-  --op-pace: #18181b;
+  --op-chip: #e9edf3;
+  --op-track: #e3e7ee;
+  --op-field: #727e91;
+  --op-btn-border: #c4ccd8;
+  --op-pace: #182335;
   --op-shadow: 0 1px 2px rgba(24, 24, 27, 0.04);
   box-sizing: border-box;
   min-height: 100%;
@@ -42,13 +42,13 @@
   -webkit-font-smoothing: antialiased;
 }
 .op[data-op-theme='dark'] {
-  --op-bg: #141416;
-  --op-surface: #1c1c1f;
-  --op-border: #2e2e33;
-  --op-rule: #26262a;
-  --op-ink: #ededef;
-  --op-ink2: #b9b9c0;
-  --op-ink3: #9a9aa2;
+  --op-bg: #101721;
+  --op-surface: #192332;
+  --op-border: #2f3b50;
+  --op-rule: #263245;
+  --op-ink: #eff4ff;
+  --op-ink2: #c3cfdf;
+  --op-ink3: #a9b7ca;
   --op-accent: #7c9bff;
   --op-accent-ink: #c9d5ff;
   --op-accent-bg: #232b45;
@@ -66,11 +66,11 @@
   --op-hero-ink: #ffffff;
   --op-hero-ink2: #d7e2f4;
   --op-hero-accent: #ffda96;
-  --op-chip: #26262a;
-  --op-track: #2a2a2f;
-  --op-field: #707079;
-  --op-btn-border: #3a3a40;
-  --op-pace: #ededef;
+  --op-chip: #222e41;
+  --op-track: #263245;
+  --op-field: #8d9bb2;
+  --op-btn-border: #39475e;
+  --op-pace: #eff4ff;
   --op-shadow: none;
 }
 .op *,

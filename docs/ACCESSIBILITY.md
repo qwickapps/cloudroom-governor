@@ -29,6 +29,9 @@ npm run a11y                              # checks 2 and 3 locally
 npx playwright install chromium           # once, for check 3
 ```
 
+The page list includes Machines (normal and offline), a folded thread family, presets checked on
+one machine with the editor open, and both confirmation dialogs.
+
 ## Rules that keep pages passing
 
 - Every colour comes from a theme token; no fixed colours in rules.

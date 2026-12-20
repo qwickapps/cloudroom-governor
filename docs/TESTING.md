@@ -180,7 +180,14 @@ headline, account windows and local slots, realtime refresh, sending a question 
 thread waits and changing its priority, then undoing it; a proposed change from Ask (with a fake
 model) applied and undone from History, and Ask's answer when the model fails; editing a preset;
 how hard to use each account; logs filtered by kind and new events added live; and the advanced
-lane and settings forms. `test/core/changes.test.ts` covers the change log, undo, proposals,
+lane and settings forms. For #19 they also cover the seven destinations and one header Ask on
+each, the machine catalog (offline machines never asked, unreadable lists never absent, no raw
+error detail, one shared cached read), reserved versus open slots, folded families and search,
+the Archive and Delete dialogs (names, Cancel focus, Escape, focus return, server safeguards),
+presets per machine, and Ask about a machine. `test/core/machines.test.ts`,
+`test/core/lane-open.test.ts` and `test/core/routing-scope.test.ts` cover the availability rule,
+honest room, and that a thread is only ever placed on its own machine's models.
+`test/core/changes.test.ts` covers the change log, undo, proposals,
 forecasts, the log query and Ask without the pages.
 
 ## Spec 7.6 scenario

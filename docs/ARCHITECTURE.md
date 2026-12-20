@@ -29,7 +29,7 @@
        - at a policy's hard stop, stops its running P2/P3 threads (they resume later)
        - drops held entries Cloudroom stopped asking about; rechecks while anything waits
 
-     Pages (app.tsx): navPanel "governor" (Overview | Threads | Presets | Settings | History | Logs, with the Ask panel beside every page) + a settings section
+     Pages (app.tsx): navPanel "governor" (Overview | Threads | Machines | Presets | Settings | History | Logs, with the Ask panel beside every page) + a settings section
        └── useRpc → rpc contract in server.ts → snapshot / policies / settings / setPriority
        └── useRealtime("changed") → refresh
 ```
@@ -46,6 +46,7 @@
 | `src/core/governor.ts` | `GovernorCore`: decide, preempt, release, resume, rate-limit holds, tick, pools and reservations. Talks to Cloudroom only through `CloudroomPort`. |
 | `src/core/insight.ts` | Read-only views: the pool registry, `explain` and `simulate`. |
 | `src/core/presets.ts` | Presets, model catalogs and tags, and whether a lane fits a preset's needs. |
+| `src/core/machines.ts` | Each Cloudroom machine's catalog (`machines.catalog`, read only, cached a minute) and whether a lane is available, absent or unknown on one machine. |
 | `src/core/policies.ts`, `settings.ts` | Validation and storage. |
 | `src/core/recovery.ts` | Failed turns: what kind of failure, whether to retry, and the backoff (pure). |
 | `src/core/quota.ts` | Account usage windows: reading checks, storage, staleness, projection, pace line per window, daily burn. |

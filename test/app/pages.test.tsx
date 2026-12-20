@@ -14,6 +14,32 @@ afterEach(() => {
   sessionStorage.clear();
 });
 
+const ok = (id: string, models: { model: string; displayName: string; isDefault?: boolean }[], selected: { model: string; displayName: string }[] = []) => ({
+  providers: [{ id, available: true, capabilities: { modelCatalogScope: 'host' } }],
+  models,
+  selectedOnlyModels: selected,
+  modelLoadError: null,
+});
+/** Anonymized: two machines, a generic registered gateway on both, an account harness on one, and one offline. */
+const machineFleet = () => ({
+  hosts: {
+    a: makeHostResponse({ id: 'host-a', name: 'Machine A' }),
+    b: makeHostResponse({ id: 'host-b', name: 'Machine B' }),
+    c: makeHostResponse({ id: 'host-c', name: 'Machine C', status: 'disconnected' as const }),
+  },
+  hostProviders: {
+    'host-a': [{ id: 'codex', displayName: 'Codex' }, { id: 'gateway', displayName: 'Team gateway' }],
+    'host-b': [{ id: 'gateway', displayName: 'Team gateway' }, { id: 'codex', displayName: 'Codex' }],
+  },
+  hostModels: {
+    'host-a': { codex: ok('codex', [{ model: 'codex-mini', displayName: 'Codex Mini' }]), gateway: ok('gateway', [{ model: 'team/coder', displayName: 'Team Coder', isDefault: true }]) },
+    'host-b': {
+      gateway: ok('gateway', [{ model: 'team/coder', displayName: 'Team Coder', isDefault: true }, { model: 'team/vision', displayName: 'Team Vision' }], [{ model: 'team/old', displayName: 'Team Old' }]),
+      codex: { providers: [], models: [], selectedOnlyModels: [], modelLoadError: { providerId: 'codex', code: 'timeout', detail: 'private detail /Users/someone/secret' } },
+    },
+  },
+});
+
 /** The confirm button of the open Archive or Delete dialog. */
 async function confirmIn(action: string) {
   const dialog = await screen.findByRole('dialog');
@@ -161,33 +187,7 @@ describe('thread families (#19)', () => {
 });
 
 describe('machines (#19)', () => {
-  const ok = (id: string, models: { model: string; displayName: string; isDefault?: boolean }[], selected: { model: string; displayName: string }[] = []) => ({
-    providers: [{ id, available: true, capabilities: { modelCatalogScope: 'host' } }],
-    models,
-    selectedOnlyModels: selected,
-    modelLoadError: null,
-  });
-  // Anonymized: two machines, a generic registered gateway on both, an account harness on one.
-  const fleet = (catalogCalls: unknown[] = []) =>
-    backend({
-      catalogCalls,
-      hosts: {
-        a: makeHostResponse({ id: 'host-a', name: 'Machine A' }),
-        b: makeHostResponse({ id: 'host-b', name: 'Machine B' }),
-        c: makeHostResponse({ id: 'host-c', name: 'Machine C', status: 'disconnected' }),
-      },
-      hostProviders: {
-        'host-a': [{ id: 'codex', displayName: 'Codex' }, { id: 'gateway', displayName: 'Team gateway' }],
-        'host-b': [{ id: 'gateway', displayName: 'Team gateway' }, { id: 'codex', displayName: 'Codex' }],
-      },
-      hostModels: {
-        'host-a': { codex: ok('codex', [{ model: 'codex-mini', displayName: 'Codex Mini' }]), gateway: ok('gateway', [{ model: 'team/coder', displayName: 'Team Coder', isDefault: true }]) },
-        'host-b': {
-          gateway: ok('gateway', [{ model: 'team/coder', displayName: 'Team Coder', isDefault: true }, { model: 'team/vision', displayName: 'Team Vision' }], [{ model: 'team/old', displayName: 'Team Old' }]),
-          codex: { providers: [], models: [], selectedOnlyModels: [], modelLoadError: { providerId: 'codex', code: 'timeout', detail: 'private detail /Users/someone/secret' } },
-        },
-      },
-    });
+  const fleet = (catalogCalls: unknown[] = []) => backend({ catalogCalls, ...machineFleet() });
 
   it('reads each connected machine once, never the offline one, and never passes raw error detail', async () => {
     const calls: { method: string; hostId?: string; environmentId?: string }[] = [];
@@ -919,6 +919,16 @@ describe('accessibility (axe, WCAG 2.1 AA)', () => {
       await screen.findByRole('dialog', { name: /^Delete Thread a\?$/ });
     }],
     ['presets', 'presets'],
+    ['machines', 'machines/host-b'],
+    ['machines-offline', 'machines/host-c'],
+    ['family-collapsed', 'threads', async () => {
+      fireEvent.click(await screen.findByRole('button', { name: /^Family: Lead/ }));
+    }],
+    ['preset-machine', 'presets', async () => {
+      fireEvent.click(await screen.findByRole('button', { name: 'Machine B' }));
+      await waitFor(() => expect(screen.getAllByText(/^On Machine B:/).length).toBeGreaterThan(0));
+      fireEvent.click(within(screen.getByRole('heading', { level: 2, name: 'Average' }).closest('article')!).getByText('Edit'));
+    }],
     [
       'model-picker',
       'presets',
@@ -959,7 +969,13 @@ describe('accessibility (axe, WCAG 2.1 AA)', () => {
             { type: 'item/started', seq: 3, createdAt: now - 3000, data: { item: { type: 'commandExecution', id: 'c', command: 'npm test', cwd: '/r' } } },
           ],
         };
-        const b = await backend({ harnesses: true, events, machine: name === 'machine-preset' });
+        const b = await backend({
+          harnesses: true,
+          events,
+          machine: name === 'machine-preset',
+          ...(['machines', 'machines-offline', 'preset-machine'].includes(name) ? machineFleet() : {}),
+          ...(name === 'family-collapsed' ? { listed: [makeThreadResponse({ id: 'lead', title: 'Lead', status: 'idle' })] } : {}),
+        });
         for (const id of ['a', 'b', 'c', 'd']) await b.dispatch(id, { parent: 'lead' });
         await readQuota(b.host);
         if (name === 'machine-preset') {

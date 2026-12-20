@@ -9,8 +9,8 @@ Optimus and Wall-E look and behave the same in these places. Copy the shared fil
    has) and, on the right, a status line (what happens to changes; "Saved" after one) and an
    **Open <plugin>** button. It ends with `BrandFooter compact`, and has the Ask button
    (no ⌘K there).
-2. **Sidebar page.** Header with mark and name, tabs, a live badge. Ends with `BrandFooter`, then
-   the sticky bottom bar with the Ask button. `OpRoot`-style root measures the panel and sets
+2. **Sidebar page.** Header with mark and name, tabs (they wrap on a phone-sized panel), a live
+   badge and the one Ask button, all in the sticky header. Ends with `BrandFooter`. `OpRoot`-style root measures the panel and sets
    `data-layout` (phone, tablet, desktop) and `--ask-view-h` / `--ask-panel-w`; nothing is fixed
    to the window and no `@media` depends on it.
 3. **Ask.** `AskDock` and `AskLauncher`: docked beside the page on a wide panel, over it when

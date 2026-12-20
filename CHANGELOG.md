@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.6.11 (test build, unreleased)
+
+- **Machines:** a new page, between Threads and Presets, shows what each of your Cloudroom
+  machines can run, read from Cloudroom's own lists (a registered gateway is a provider like
+  any other). A model reads Available, Only on <machine>, Only for threads already using it, or
+  Couldn't check with the plain reason. An offline machine is never woken, and a list that
+  couldn't be read is never called absent. Looking changes nothing.
+- **Waiting versus room:** a free slot kept for Urgent no longer reads as room. The Overview says
+  "3 of 3 shared slots busy · 1 free slot kept for Urgent" and "Urgent only", and a thread's
+  options and the Presets page no longer offer such a lane as having room. Routing is unchanged.
+- **Thread workspace:** Threads opens on the selected thread (why it waits, its next step, Ask
+  and Open) beside its machine's models, then the queue, then the details. Families fold; a
+  folded family still shows every waiting subagent, and search keeps each family's fold state.
+- **Archive and Delete** confirm in a dialog that names the thread and every descendant, with
+  Cancel focused first; Delete is marked as dangerous. Cloudroom's family check is unchanged.
+- **Presets per machine:** check a preset's models on one machine and pick that machine's own
+  models; a thread's preset menu says how many of each preset's models its machine has.
+  Choosing one changes only the preset; nothing moves a thread to another machine.
+- **Ask** is one button in every page's header. Asking about a thread or a machine puts the
+  question in the box, and Ask answers about a machine from its catalog.
+- The pages use the approved cooler palette in light and dark (all pairs WCAG AA).
+
 ## 0.6.6 (unreleased)
 
 - **Every thread on the Threads page:** the list shows every thread that isn't archived, idle ones
