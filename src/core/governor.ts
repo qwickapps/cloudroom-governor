@@ -381,26 +381,10 @@ export class GovernorCore {
   }
 
   private classifyThread(input: DispatchInput, policyId: string | null, settings: GovernorSettings, now: number) {
+    // Classified before and its row since removed (archived, pruned): it keeps that class, and its
+    // metadata is not read again.
+    if (this.restoreSeen(input.threadId, now)) this.db.prepare(`UPDATE thread_class SET project_id = ? WHERE thread_id = ?`).run(input.projectId, input.threadId);
     const row = this.db.prepare(`SELECT * FROM thread_class WHERE thread_id = ?`).get(input.threadId) as ThreadClassRow | undefined;
-    const seen = !row || row.source === UNCLASSIFIED ? this.seenClass(input.threadId) : undefined;
-    if (seen) {
-      // Classified before and its row since removed (archived, pruned): it keeps that class and its
-      // metadata is not read again. A preset given to it since then wins over the one it had.
-      const preset = row ? row.preset : seen.preset && getPreset(this.db, seen.preset) ? seen.preset : null;
-      if (row) {
-        this.db
-          .prepare(`UPDATE thread_class SET policy_id = ?, priority = ?, role = ?, source = ?, priority_reason = ?, title = ?, project_id = ?, provider = ?, model = ?, host_id = ? WHERE thread_id = ?`)
-          .run(policyId, seen.priority, seen.role, seen.source, seen.priority_reason, input.title, input.projectId, input.providerId, input.model, input.hostId ?? null, input.threadId);
-      } else {
-        this.db
-          .prepare(
-            `INSERT INTO thread_class (thread_id, policy_id, priority, role, source, priority_reason, title, project_id, provider, model, first_seen_at, host_id, preset)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-          )
-          .run(input.threadId, policyId, seen.priority, seen.role, seen.source, seen.priority_reason, input.title, input.projectId, input.providerId, input.model, now, input.hostId ?? null, preset);
-      }
-      return { priority: seen.priority, role: seen.role };
-    }
     if (row?.source === UNCLASSIFIED) {
       // Given a preset before its first start: classify it now, keeping the preset.
       const c = classify(input, settings);
@@ -438,10 +422,28 @@ export class GovernorCore {
     return c;
   }
 
+  /** The class kept for a thread whose row was removed, unless it has a row again. */
   private seenClass(threadId: string) {
-    return this.db.prepare(`SELECT priority, role, source, preset, priority_reason FROM thread_seen WHERE thread_id = ?`).get(threadId) as
-      | { priority: Priority; role: Role; source: string; preset: string | null; priority_reason: string | null }
-      | undefined;
+    return this.db
+      .prepare(
+        `SELECT priority, role, source, preset, priority_reason, pinned FROM thread_seen
+         WHERE thread_id = ? AND NOT EXISTS (SELECT 1 FROM thread_class c WHERE c.thread_id = thread_seen.thread_id)`,
+      )
+      .get(threadId) as { priority: Priority; role: Role; source: string; preset: string | null; priority_reason: string | null; pinned: number } | undefined;
+  }
+
+  /**
+   * Put back the row of a thread that was archived or pruned, as it was. Call it before anything
+   * writes to a thread's row, so setting one field never resets the others. True when it did.
+   */
+  restoreSeen(threadId: string, now = this.clock.now()): boolean {
+    const c = this.seenClass(threadId);
+    if (!c) return false;
+    const preset = c.preset && getPreset(this.db, c.preset) ? c.preset : null;
+    this.db
+      .prepare(`INSERT INTO thread_class (thread_id, policy_id, priority, role, source, first_seen_at, preset, priority_reason, pinned) VALUES (?, NULL, ?, ?, ?, ?, ?, ?, ?)`)
+      .run(threadId, c.priority, c.role, c.source, now, preset, c.priority_reason, c.pinned);
+    return true;
   }
 
   /**
@@ -458,8 +460,8 @@ export class GovernorCore {
   private keepClass(where: string, ...args: unknown[]): void {
     this.db
       .prepare(
-        `INSERT OR REPLACE INTO thread_seen (thread_id, priority, role, source, preset, priority_reason, saved_at)
-         SELECT thread_id, priority, role, source, preset, priority_reason, ? FROM thread_class WHERE source != '${UNCLASSIFIED}' AND ${where}`,
+        `INSERT OR REPLACE INTO thread_seen (thread_id, priority, role, source, preset, priority_reason, pinned, saved_at)
+         SELECT thread_id, priority, role, source, preset, priority_reason, pinned, ? FROM thread_class WHERE source != '${UNCLASSIFIED}' AND ${where}`,
       )
       .run(this.clock.now(), ...args);
   }
@@ -467,7 +469,7 @@ export class GovernorCore {
   /** A thread's recorded tier, or null when the governor hasn't seen it. */
   threadPriority(threadId: string): Priority | null {
     const r = this.db.prepare(`SELECT priority FROM thread_class WHERE thread_id = ?`).get(threadId) as { priority: Priority } | undefined;
-    return r?.priority ?? null;
+    return r?.priority ?? this.seenClass(threadId)?.priority ?? null;
   }
 
   /** Change a thread's tier (from the CLI, the dashboard, or metadata). Takes effect on its next start. */
@@ -475,6 +477,7 @@ export class GovernorCore {
     const r: Role = role ?? (priority === 0 ? 'emergency' : priority === 3 ? 'loop' : 'worker');
     const now = this.clock.now();
     const why = reason?.trim() ? reason.trim().slice(0, 300) : null;
+    this.restoreSeen(threadId, now);
     this.db
       .prepare(
         `INSERT INTO thread_class (thread_id, policy_id, priority, role, source, first_seen_at, priority_reason) VALUES (?, NULL, ?, ?, 'set by hand', ?, ?)
@@ -488,7 +491,7 @@ export class GovernorCore {
   /** A thread's preset id, or null. */
   threadPreset(threadId: string): string | null {
     const r = this.db.prepare(`SELECT preset FROM thread_class WHERE thread_id = ?`).get(threadId) as { preset: string | null } | undefined;
-    return r?.preset ?? null;
+    return r ? r.preset : (this.seenClass(threadId)?.preset ?? null);
   }
 
   /**
@@ -500,6 +503,7 @@ export class GovernorCore {
     if (presetId !== null && !getPreset(this.db, presetId)) throw new Error(`no preset named ${presetId}`);
     const now = this.clock.now();
     this.db.transaction(() => {
+      this.restoreSeen(threadId, now);
       this.db
         .prepare(
           `INSERT INTO thread_class (thread_id, policy_id, priority, role, source, first_seen_at, preset) VALUES (?, NULL, ?, 'worker', '${UNCLASSIFIED}', ?, ?)

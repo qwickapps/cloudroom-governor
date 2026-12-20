@@ -230,7 +230,7 @@ export function validateOps(core: GovernorCore, ops: unknown): ChangeOp[] {
   if (ops.length > 30) throw new ChangeError('a change has at most 30 operations');
   const out: ChangeOp[] = [];
   // A thread Optimus has seen start, or one Cloudroom listed (Threads shows every thread, idle ones too).
-  const hasThread = (id: unknown) => typeof id === 'string' && (core.listedThreads.has(id) || !!core.db.prepare(`SELECT 1 FROM thread_class WHERE thread_id = ?`).get(id));
+  const hasThread = (id: unknown) => typeof id === 'string' && (core.listedThreads.has(id) || core.threadPriority(id) !== null);
   for (const raw of ops as Record<string, unknown>[]) {
     const kind = raw?.kind;
     switch (kind) {
@@ -287,6 +287,8 @@ function withoutStamp<T extends { updated_at: number }>(row: T): Omit<T, 'update
 /** What undoes each operation, from the state now (before it is applied). Null: no undo. */
 function inverseOf(core: GovernorCore, op: ChangeOp): ChangeOp | null {
   const db = core.db;
+  // An archived thread's class is read from its row, put back first.
+  if ('threadId' in op) core.restoreSeen(op.threadId);
   switch (op.kind) {
     case 'settings': {
       const s = core.settings() as unknown as Record<string, unknown>;

@@ -341,6 +341,7 @@ export const MIGRATIONS: string[] = [
     source TEXT NOT NULL,
     preset TEXT,
     priority_reason TEXT,
+    pinned INTEGER NOT NULL DEFAULT 0,
     saved_at INTEGER NOT NULL
   )`,
 ];
