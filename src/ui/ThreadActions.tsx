@@ -116,8 +116,17 @@ export function ThreadActions({
         className="op-dialog"
         aria-labelledby="op-confirm-h"
         aria-describedby="op-confirm-d"
+        onKeyDown={(e) => {
+          // Escape is ours: Cloudroom listens for it above the plugin and would leave the page.
+          // Stop it here (as AskDock does), keep the browser from closing the dialog itself, and
+          // close it ourselves, never while the action runs.
+          if (e.key !== 'Escape') return;
+          e.preventDefault();
+          e.stopPropagation();
+          if (c && !busy) close(c.action);
+        }}
         onCancel={(e) => {
-          // Escape: closes and goes back, but never while the action runs.
+          // Any other close request (such as a back gesture): the same rule.
           e.preventDefault();
           if (c && !busy) close(c.action);
         }}

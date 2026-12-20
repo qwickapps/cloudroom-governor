@@ -113,7 +113,7 @@ export function ErrorNote({ error }: { error: string | null | undefined }) {
 
 export function Loading({ lines = 3 }: { lines?: number }) {
   return (
-    <div className="op-stack" aria-busy="true" aria-label="Loading">
+    <div className="op-stack" role="status" aria-busy="true" aria-label="Loading">
       {Array.from({ length: lines }, (_, i) => (
         <div key={i} className="op-skeleton" style={{ width: `${90 - i * 18}%` }} />
       ))}
