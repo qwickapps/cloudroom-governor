@@ -17,6 +17,7 @@ import { OPTIMUS, OPTIMUS_LEGAL, OptimusMark } from './src/ui/product.js';
 import { LegalPage } from './src/ui/brand/LegalPage.js';
 import { useGov, useHostTheme, useLive, usePanelBox, type Go, type PanelBox } from './src/ui/shared.js';
 import { Threads } from './src/ui/Threads.js';
+import { Machines } from './src/ui/Machines.js';
 import { shortTitle } from './src/core/labels.js';
 
 export const PANEL_PATH = 'governor';
@@ -24,6 +25,7 @@ export const PANEL_PATH = 'governor';
 const TABS = [
   { id: '', name: 'Overview' },
   { id: 'threads', name: 'Threads' },
+  { id: 'machines', name: 'Machines' },
   { id: 'presets', name: 'Presets' },
   { id: 'settings', name: 'Settings' },
   { id: 'history', name: 'History' },
@@ -143,7 +145,7 @@ function Shell({ subPath, parts }: { subPath: string; parts: OpParts }) {
   const snap = counts.data?.snap ?? null;
   const thread = route.tab === 'threads' && route.rest ? [...(snap?.running ?? []), ...(snap?.waiting ?? [])].find((t) => t.thread_id === route.rest) : undefined;
   const tabName = TABS.find((t) => t.id === route.tab)?.name ?? 'Overview';
-  const looking = route.tab === 'threads' && route.rest ? `the Threads page, thread ${route.rest}${thread?.title ? ` ("${thread.title}")` : ''}` : `the ${tabName} page`;
+  const looking = route.tab === 'threads' && route.rest ? `the Threads page, thread ${route.rest}${thread?.title ? ` ("${thread.title}")` : ''}` : route.tab === 'machines' && route.rest ? `the Machines page, machine ${route.rest}` : `the ${tabName} page`;
   const contextLabel = route.tab === 'threads' && route.rest ? `Thread: ${shortTitle(thread?.title) ?? 'this thread'}` : null;
   const badge = (id: string) => (id === 'threads' ? (counts.data?.waiting ?? 0) : id === 'history' ? (counts.data?.proposed ?? 0) : 0);
 
@@ -151,6 +153,9 @@ function Shell({ subPath, parts }: { subPath: string; parts: OpParts }) {
   switch (route.tab) {
     case 'threads':
       page = <Threads go={go} selected={route.rest} />;
+      break;
+    case 'machines':
+      page = <Machines go={go} selected={route.rest} />;
       break;
     case 'presets':
       page = <Presets />;

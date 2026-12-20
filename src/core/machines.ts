@@ -1,0 +1,66 @@
+// What each of Cloudroom's machines can run: its providers and their models, as Cloudroom's own
+// catalog reports them (hosts.list, then providers.list and providers.models per machine). Read
+// only; nothing here wakes, moves or changes a machine or a thread.
+
+export interface MachineModel {
+  model: string;
+  displayName: string | null;
+  isDefault: boolean;
+  /** Listed only for a thread already using it; a new start can't pick it. */
+  selectedOnly: boolean;
+}
+
+export interface MachineProvider {
+  /** Cloudroom's provider id (a registered gateway is a provider like any other). */
+  id: string;
+  name: string;
+  available: boolean;
+  /** 'workspace': the list can differ per project. */
+  scope: 'host' | 'workspace' | null;
+  /** Why its list couldn't be read, in plain words; null when it was read. */
+  error: string | null;
+  models: MachineModel[];
+}
+
+export interface MachineCatalog {
+  id: string;
+  name: string;
+  online: boolean;
+  /** Why it is offline or couldn't be read; null when its catalog was read. */
+  reason: string | null;
+  providers: MachineProvider[];
+}
+
+export type LaneAvailability = { state: 'available' | 'selected-only' | 'absent' | 'unknown'; why: string | null };
+
+const LOAD_ERRORS: Record<string, string> = {
+  auth_required: 'it needs signing in on this machine',
+  failed: "its model list couldn't be read",
+  missing_executable: "it isn't installed on this machine",
+  provider_unavailable: "it isn't available on this machine",
+  timeout: 'reading its model list timed out',
+};
+
+/** Cloudroom's modelLoadError in plain words. Never the raw detail. */
+export function loadErrorWords(err: { code: string; hostUnavailable?: string | null }): string {
+  if (err.hostUnavailable) return `the machine is ${err.hostUnavailable}`;
+  return LOAD_ERRORS[err.code] ?? "its model list couldn't be read";
+}
+
+/**
+ * Whether a lane (`provider` or `provider:model`) can run on one machine. A list that couldn't be
+ * read is 'unknown', never 'absent': only a list read successfully can say a model isn't there.
+ */
+export function laneOnMachine(m: MachineCatalog, lane: { provider: string; model: string | null }): LaneAvailability {
+  if (!m.online) return { state: 'unknown', why: m.reason ?? `${m.name} is offline` };
+  if (m.reason) return { state: 'unknown', why: m.reason };
+  const p = m.providers.find((x) => x.id === lane.provider);
+  if (!p) return { state: 'absent', why: `${lane.provider} isn't set up on ${m.name}` };
+  if (p.error) return { state: 'unknown', why: p.error };
+  if (!p.available) return { state: 'absent', why: `${p.name} isn't available on ${m.name}` };
+  const normal = p.models.filter((x) => !x.selectedOnly);
+  if (lane.model === null) return normal.length ? { state: 'available', why: null } : { state: 'absent', why: `${p.name} lists no models on ${m.name}` };
+  const hit = p.models.find((x) => x.model === lane.model);
+  if (!hit) return { state: 'absent', why: `${lane.model} isn't in ${p.name}'s list on ${m.name}` };
+  return hit.selectedOnly ? { state: 'selected-only', why: 'Only for threads already using it' } : { state: 'available', why: null };
+}

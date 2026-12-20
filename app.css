@@ -1521,3 +1521,48 @@
   align-items: center;
   gap: 6px;
 }
+
+/* ---------------------------------------------------------------- machines */
+.op-machines {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 4px;
+  border-radius: 10px;
+  background: var(--op-chip);
+}
+.op-machines button {
+  flex: 1 1 auto;
+  min-height: 36px;
+  padding: 6px 12px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: none;
+  color: var(--op-ink2);
+  font-weight: 600;
+  cursor: pointer;
+}
+.op-machines button[aria-pressed='true'] {
+  background: var(--op-surface);
+  border-color: var(--op-field);
+  color: var(--op-ink);
+}
+.op-catalog-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--op-rule);
+}
+.op-catalog-row:last-child {
+  border-bottom: 0;
+}
+.op-catalog-row .op-pill {
+  flex: none;
+  white-space: normal;
+  text-align: right;
+}
+.op-slot.op-kept {
+  background: none;
+  border: 1.5px dashed var(--op-warn);
+}

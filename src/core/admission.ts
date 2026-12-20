@@ -167,6 +167,18 @@ export function admit(policy: ModelPolicy, load: ModelLoad, now = 0): Admission 
   return { p0, p0Kind, maxNonP0Priority: st.max, holdReason: st.reason, kind: st.kind, retryInMs: st.retry };
 }
 
+/**
+ * Free capacity on the policy's shared slot pool: free slots, how many of those are taken by
+ * non-P0 threads (sharedBusy), how many are open to all tiers (open), and how many are kept
+ * for Urgent only (urgentOnly = free - open).
+ */
+export function slotRoom(policy: ModelPolicy, load: ModelLoad): { free: number; sharedBusy: number; open: number; urgentOnly: number } {
+  const free = Math.max(0, policy.max_concurrent - load.active);
+  const sharedBusy = load.active - load.activeP0;
+  const open = Math.max(0, Math.min(free, policy.max_concurrent - policy.reserved_slots - sharedBusy));
+  return { free, sharedBusy, open, urgentOnly: free - open };
+}
+
 /** Whether a thread of this priority may start under this admission. */
 export function allows(adm: Admission, priority: Priority): boolean {
   return priority === 0 ? adm.p0 : adm.maxNonP0Priority >= priority;

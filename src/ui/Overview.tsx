@@ -21,7 +21,8 @@ export interface AccountRow {
   reset: string;
   state: string;
   tone: Tone;
-  slots?: { busy: number; max: number };
+  /** Busy slots, all slots, and how many free ones only Urgent work may take. */
+  slots?: { busy: number; max: number; kept?: number };
   weekly: boolean;
   order: number;
 }
@@ -102,23 +103,41 @@ export function accountRows(snap: StatusSnapshot): AccountRow[] {
   return rows;
 }
 
+function slotCapacity(p: PolicyStats): { left: string; state: string; tone: Tone } {
+  const max = p.policy.max_concurrent;
+  if (p.openSlots === 0 && p.urgentOnlySlots === 0) {
+    return { left: `${p.active} of ${max} slots busy`, state: 'All slots busy', tone: 'warn' };
+  }
+  const sharedCap = max - p.policy.reserved_slots;
+  const left = `${p.sharedBusy} of ${sharedCap} shared slots busy${p.urgentOnlySlots > 0 ? ` · ${p.urgentOnlySlots} free slot kept for Urgent` : ''}`;
+  if (p.openSlots === 0) return { left, state: 'Urgent only', tone: 'warn' };
+  if (p.holdKind === 'interval') return { left, state: 'Room; next start in a few seconds', tone: 'ok' };
+  if (!p.admits[1]) return { left, state: `Holding: ${p.holdReason ?? 'held'}`, tone: 'warn' };
+  if (p.admits.every(Boolean)) return { left, state: 'Room to spare', tone: 'ok' };
+  const background = !p.admits[2] || !p.admits[3] ? ' · Background held' : '';
+  return { left, state: 'Room for Normal work' + background, tone: 'ok' };
+}
+
 function laneRow(p: PolicyStats): AccountRow {
   const busy = p.active;
   const max = p.policy.max_concurrent;
   const base = { key: p.policy.id, name: p.policy.display_name, forecast: null, pace: null, weekly: false, order: 9 };
-  if (p.poolKind === 'local')
-    return { ...base, sub: 'Your own machine · no quota', kind: 'slots', used: max ? busy / max : 0, left: `${busy} of ${max} slots busy`, reset: 'Always available', state: busy >= max ? 'All slots busy' : 'Room to spare', tone: busy >= max ? 'warn' : 'ok', slots: { busy, max } };
   if (p.poolKind === 'unverified')
     return { ...base, sub: "Account unknown · runs only when someone picks it", kind: 'unverified', used: max ? busy / max : 0, left: `${busy} of ${max} slots busy`, reset: 'Never used as a fallback', state: 'Say which account in Settings', tone: 'warn', slots: { busy, max } };
+  const cap = slotCapacity(p);
+  if (p.poolKind === 'local')
+    return { ...base, sub: 'Your own machine · no quota', kind: 'slots', used: max ? busy / max : 0, left: cap.left, reset: 'Always available', state: cap.state, tone: cap.tone, slots: { busy, max, kept: p.urgentOnlySlots } };
   return {
     ...base,
-    sub: p.budgetNote ?? 'Its own token budget',
+    // The bar shows the budget; the slot sentence goes under the name, so a budget with room is not
+    // read as a slot open to every tier.
+    sub: `${p.budgetNote ?? 'Its own token budget'} · ${cap.left}`,
     kind: 'tokens',
     used: p.utilization,
     left: `${pct0(p.utilization)} of its budget`,
     reset: `${Math.round(p.policy.window_seconds / 3600)}-hour window`,
-    state: p.holdReason ? `Holding: ${p.holdReason}` : p.utilization >= p.policy.p2_pause_pct ? 'Busy' : 'Room to spare',
-    tone: p.holdReason ? 'warn' : 'ok',
+    state: cap.state,
+    tone: cap.tone,
   };
 }
 
@@ -202,7 +221,7 @@ export function Overview({ go }: { go: Go }) {
                 {r.slots ? (
                   <div className="op-slots" role="img" aria-label={r.left}>
                     {Array.from({ length: Math.max(1, Math.min(r.slots.max, 16)) }, (_, i) => (
-                      <span key={i} className={`op-slot${i < r.slots!.busy ? ' op-on' : ''}`} />
+                      <span key={i} className={`op-slot${i < r.slots!.busy ? ' op-on' : i >= r.slots!.max - (r.slots!.kept ?? 0) ? ' op-kept' : ''}`} />
                     ))}
                   </div>
                 ) : (

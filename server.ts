@@ -18,6 +18,7 @@ import { explainThread, pools, simulate, type Change } from './src/core/insight.
 import { PRIORITY_NAMES } from './src/core/labels.js';
 import { listSources, SOURCE_KINDS, sourceLabel, sourceOf } from './src/core/upstreams.js';
 import { LOG_GROUPS, queryLogs } from './src/core/logs.js';
+import { loadErrorWords, type MachineCatalog, type MachineProvider } from './src/core/machines.js';
 import { deletePreset, EFFORTS, getPreset, knownContext, listPresets, PresetError, tagModel, upsertPreset, type CatalogModel } from './src/core/presets.js';
 import { STORE_MAX_AGE_MS, STORE_METHOD, STORE_PLUGIN, UsageSource } from './src/core/cloudroom-usage.js';
 import type { FailedTurn } from './src/core/recovery.js';
@@ -117,6 +118,8 @@ export const rpcContract = defineRpcContract({
   'threads.archive': { input: z.object({ threadId: z.string().min(1), descendantIds: z.array(z.string()) }), output: z.any() },
   'threads.delete': { input: z.object({ threadId: z.string().min(1), confirmed: z.literal(true), descendantIds: z.array(z.string()) }), output: z.any() },
   'threads.all': { input: z.null(), output: z.any() },
+  /** Read only: each Cloudroom machine, its providers and their models, from Cloudroom's own catalog. */
+  'machines.catalog': { input: z.object({ refresh: z.boolean().optional() }).strict(), output: z.any() },
   // The change log: apply now, or preview, propose, apply a proposal, discard, undo.
   'changes.list': {
     input: z.object({ status: z.array(z.enum(['proposed', 'applied', 'undone', 'discarded'])).optional(), before: z.number().int().optional(), limit: z.number().int().optional() }).strict(),
@@ -513,6 +516,59 @@ export function toDispatchInput(ctx: MessageDispatchHookContext, metadata: Recor
   };
 }
 
+/**
+ * Every machine Cloudroom knows and what it can run. Only machines that are connected and active
+ * are asked (a suspended one is never woken). One provider failing hides nothing else: its list
+ * is reported as unknown with a plain reason, never Cloudroom's raw error detail.
+ */
+export async function machineCatalogs(bb: RoomPluginApi): Promise<MachineCatalog[]> {
+  let hosts: Awaited<ReturnType<RoomPluginApi['sdk']['hosts']['list']>>;
+  try {
+    hosts = await bb.sdk.hosts.list();
+  } catch (err) {
+    throw new Error(`Couldn't list Cloudroom's machines: ${msg(err)}`);
+  }
+  return Promise.all(
+    hosts.map(async (h): Promise<MachineCatalog> => {
+      const base = { id: h.id, name: h.name?.trim() || h.id };
+      const phase = h.lifecycle?.phase ?? 'active';
+      if (h.status !== 'connected') return { ...base, online: false, reason: `${base.name} is disconnected`, providers: [] };
+      if (phase !== 'active') return { ...base, online: false, reason: `${base.name} is ${phase}`, providers: [] };
+      let list: { id: string; displayName?: string }[];
+      try {
+        list = (await bb.sdk.providers.list({ hostId: h.id, signal: AbortSignal.timeout(5000) })) as { id: string; displayName?: string }[];
+      } catch {
+        return { ...base, online: true, reason: `Couldn't list the providers on ${base.name}`, providers: [] };
+      }
+      const providers = await Promise.all(
+        list.map(async (p): Promise<MachineProvider> => {
+          const row: MachineProvider = { id: p.id, name: p.displayName?.trim() || p.id, available: false, scope: null, error: null, models: [] };
+          try {
+            const r = (await bb.sdk.providers.models({ hostId: h.id, providerId: p.id, signal: AbortSignal.timeout(5000) })) as {
+              modelLoadError?: { code: string; hostUnavailable?: string } | null;
+              providers?: { id: string; available?: boolean; capabilities?: { modelCatalogScope?: 'host' | 'workspace' } }[];
+              models?: { model: string; displayName?: string; isDefault?: boolean }[];
+              selectedOnlyModels?: { model: string; displayName?: string; isDefault?: boolean }[];
+            };
+            if (r.modelLoadError) return { ...row, error: loadErrorWords(r.modelLoadError) };
+            const entry = r.providers?.find((x) => x.id === p.id);
+            const model = (m: { model: string; displayName?: string; isDefault?: boolean }, selectedOnly: boolean) => ({ model: m.model, displayName: m.displayName?.trim() || null, isDefault: m.isDefault === true, selectedOnly });
+            return {
+              ...row,
+              available: entry ? entry.available !== false : true,
+              scope: entry?.capabilities?.modelCatalogScope ?? null,
+              models: [...(r.models ?? []).map((m) => model(m, false)), ...(r.selectedOnlyModels ?? []).map((m) => model(m, true))],
+            };
+          } catch {
+            return { ...row, error: "its model list couldn't be read" };
+          }
+        }),
+      );
+      return { ...base, online: true, reason: null, providers };
+    }),
+  );
+}
+
 // ------------------------------------------------------------------ plugin factory
 
 export interface PluginOptions {
@@ -614,6 +670,18 @@ export function createPlugin(options: PluginOptions = {}) {
       await core.recheck();
       changed();
       return c;
+    };
+    // Machines' catalogs, read at most once a minute and once at a time: pages reload on every change.
+    let machinesRead: { at: number; value: Promise<{ readAt: number; machines: MachineCatalog[] }> } | null = null;
+    const readMachines = (refresh: boolean) => {
+      const now = clock.now();
+      if (!refresh && machinesRead && now - machinesRead.at < 60_000) return machinesRead.value;
+      const value = machineCatalogs(bb).then((machines) => ({ readAt: clock.now(), machines }));
+      machinesRead = { at: now, value };
+      value.catch(() => {
+        if (machinesRead?.value === value) machinesRead = null;
+      });
+      return value;
     };
     const threadTitle = (id: string) => (db.prepare(`SELECT title FROM thread_class WHERE thread_id = ?`).get(id) as { title: string | null } | undefined)?.title ?? 'A thread';
     const changeResult = async <T>(f: () => Promise<T> | T) => {
@@ -874,6 +942,7 @@ export function createPlugin(options: PluginOptions = {}) {
         }
         return { threads: [...listed.map((t) => row(t.id, t)), ...extra] };
       },
+      'machines.catalog': ({ refresh }) => readMachines(refresh === true),
       'threads.live': async ({ threadIds }) => {
         const live = await Promise.all(
           threadIds.map(async (threadId) => {

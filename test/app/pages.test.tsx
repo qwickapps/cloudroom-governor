@@ -1,10 +1,11 @@
 // @vitest-environment jsdom
-import { makeThreadResponse } from '@cloudroom-dev/plugin-sdk/testing';
+import { makeHostResponse, makeThreadResponse } from '@cloudroom-dev/plugin-sdk/testing';
 import { loadPluginApp, renderSlot } from '@cloudroom-dev/plugin-sdk/testing/app';
 import { cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { VERSION } from '../../src/version.js';
 import app, { parseRoute } from '../../app.js';
+import { WRITE_RPCS } from '../../server.js';
 import type { Complete } from '../../src/core/ask.js';
 import { backend, open, readQuota } from './backend.js';
 
@@ -14,12 +15,127 @@ afterEach(() => {
 });
 
 
+describe('capacity (#19)', () => {
+  it('never shows a free slot kept for Urgent as room for the Background thread waiting on it', async () => {
+    const b = await backend();
+    for (const id of ['a', 'b', 'c', 'd']) {
+      await b.dispatch(id, { parent: 'lead' });
+      b.clock.advance(2000);
+    }
+    expect((await b.rpc['threads.explain']({ threadId: 'd' })).state).toBe('waiting');
+    await open('', b);
+    await screen.findByTestId('optimus-overview');
+    const slots = await screen.findByRole('img', { name: '3 of 3 shared slots busy · 1 free slot kept for Urgent' });
+    expect(slots.querySelectorAll('.op-slot.op-on')).toHaveLength(3);
+    expect(slots.querySelectorAll('.op-slot.op-kept')).toHaveLength(1);
+    const row = slots.closest('.op-pool')!;
+    expect(row.textContent).toContain('Urgent only');
+    expect(row.textContent).not.toContain('Room to spare');
+    expect(row.textContent).toContain('Your own machine · no quota');
+  });
+});
+
+describe('machines (#19)', () => {
+  const ok = (id: string, models: { model: string; displayName: string; isDefault?: boolean }[], selected: { model: string; displayName: string }[] = []) => ({
+    providers: [{ id, available: true, capabilities: { modelCatalogScope: 'host' } }],
+    models,
+    selectedOnlyModels: selected,
+    modelLoadError: null,
+  });
+  // Anonymized: two machines, a generic registered gateway on both, an account harness on one.
+  const fleet = (catalogCalls: unknown[] = []) =>
+    backend({
+      catalogCalls,
+      hosts: {
+        a: makeHostResponse({ id: 'host-a', name: 'Machine A' }),
+        b: makeHostResponse({ id: 'host-b', name: 'Machine B' }),
+        c: makeHostResponse({ id: 'host-c', name: 'Machine C', status: 'disconnected' }),
+      },
+      hostProviders: {
+        'host-a': [{ id: 'codex', displayName: 'Codex' }, { id: 'gateway', displayName: 'Team gateway' }],
+        'host-b': [{ id: 'gateway', displayName: 'Team gateway' }, { id: 'codex', displayName: 'Codex' }],
+      },
+      hostModels: {
+        'host-a': { codex: ok('codex', [{ model: 'codex-mini', displayName: 'Codex Mini' }]), gateway: ok('gateway', [{ model: 'team/coder', displayName: 'Team Coder', isDefault: true }]) },
+        'host-b': {
+          gateway: ok('gateway', [{ model: 'team/coder', displayName: 'Team Coder', isDefault: true }, { model: 'team/vision', displayName: 'Team Vision' }], [{ model: 'team/old', displayName: 'Team Old' }]),
+          codex: { providers: [], models: [], selectedOnlyModels: [], modelLoadError: { providerId: 'codex', code: 'timeout', detail: 'private detail /Users/someone/secret' } },
+        },
+      },
+    });
+
+  it('reads each connected machine once, never the offline one, and never passes raw error detail', async () => {
+    const calls: { method: string; hostId?: string; environmentId?: string }[] = [];
+    const b = await fleet(calls);
+    const [r1, r2] = await Promise.all([b.rpc['machines.catalog']({}), b.rpc['machines.catalog']({})]);
+    expect(r1).toEqual(r2);
+    const once = calls.length;
+    expect(once).toBe(6); // two provider lists and four model lists, shared by both calls
+    expect(calls.some((c) => c.hostId === 'host-c')).toBe(false);
+    expect(calls.some((c) => c.hostId && c.environmentId)).toBe(false);
+    const byId = Object.fromEntries(r1.machines.map((m: { id: string }) => [m.id, m]));
+    expect(byId['host-c']).toMatchObject({ online: false, reason: 'Machine C is disconnected', providers: [] });
+    expect(byId['host-b'].providers.find((p: { id: string }) => p.id === 'codex')).toMatchObject({ error: 'reading its model list timed out', models: [] });
+    expect(JSON.stringify(r1)).not.toContain('private detail');
+    await b.rpc['machines.catalog']({});
+    expect(calls.length).toBe(once); // cached
+    await b.rpc['machines.catalog']({ refresh: true });
+    expect(calls.length).toBe(once * 2); // refresh reads again
+  });
+
+  it('shows what each machine can run, where else a model is, and why a list could not be checked', async () => {
+    const b = await fleet();
+    const view = await open('machines/host-b', b);
+    await screen.findByTestId('optimus-machines');
+    const list = await screen.findByRole('list', { name: 'Models on Machine B' });
+    const state = (name: string) => within(list).getByText(name).closest('li')!.querySelector('.op-pill')!.textContent;
+    expect(screen.getByRole('button', { name: 'Machine B' }).getAttribute('aria-pressed')).toBe('true');
+    expect(state('Team Vision')).toBe('Available');
+    expect(state('Team Coder')).toBe('Available');
+    expect(state('Team Old')).toBe('Only for threads already using it');
+    expect(state('Codex Mini')).toBe("Couldn't check: reading its model list timed out");
+    cleanup();
+    await open('machines/host-a', b);
+    const a = await screen.findByRole('list', { name: 'Models on Machine A' });
+    expect(within(a).getByText('Team Vision').closest('li')!.querySelector('.op-pill')!.textContent).toBe('Only on Machine B');
+    expect(within(a).getByText('Codex Mini').closest('li')!.querySelector('.op-pill')!.textContent).toBe('Available');
+    cleanup();
+    const c = await open('machines/host-c', b);
+    await screen.findByText("Machine C is disconnected. Its models can't be checked until it is back.");
+    expect(within(screen.getByRole('list', { name: 'Models on Machine C' })).getAllByText("Couldn't check: Machine C is disconnected").length).toBeGreaterThan(0);
+    // Switching machine only navigates: no write, and no thread changes.
+    fireEvent.click(screen.getByRole('button', { name: 'Machine A' }));
+    expect(JSON.stringify(c.inspection.navigateCalls.at(-1))).toContain('machines/host-a');
+    const writes = [...view.inspection.rpcCalls, ...c.inspection.rpcCalls].filter((x) => Object.hasOwn(WRITE_RPCS, x.method));
+    expect(writes).toEqual([]);
+  });
+
+  it('opens Overview for the empty and unknown routes, and Machines for its own', async () => {
+    const b = await backend();
+    await open('nonsense', b);
+    await screen.findByTestId('optimus-overview');
+    cleanup();
+    await open('machines', b);
+    await screen.findByTestId('optimus-machines');
+    expect(await screen.findByText('Cloudroom reports no machines yet.')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Machines' }).getAttribute('aria-current')).toBe('page');
+  });
+});
+
 describe('route parsing', () => {
   it('splits the tab, the rest and the query', () => {
     expect(parseRoute('threads/abc%20d')).toMatchObject({ tab: 'threads', rest: 'abc d' });
     expect(parseRoute('ask?q=why').params.get('q')).toBe('why');
     expect(parseRoute('logs?thread=t1').params.get('thread')).toBe('t1');
     expect(parseRoute('nonsense').tab).toBe('');
+  });
+});
+
+describe('app registration', () => {
+  it('adds a nav panel and a settings section', async () => {
+    const captured = await loadPluginApp(app);
+    expect(captured.navPanels.map((p) => ({ id: p.id, path: p.path }))).toEqual([{ id: 'governor', path: 'governor' }]);
+    expect(captured.settingsSections).toHaveLength(1);
   });
 });
 

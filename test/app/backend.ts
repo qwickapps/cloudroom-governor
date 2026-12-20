@@ -24,6 +24,8 @@ type BackendOptions = {
   hosts?: Record<string, HostEntry>;
   hostProviders?: Record<string, unknown[]>;
   hostModels?: Record<string, Record<string, unknown>>;
+  /** Every providers.models and providers.list call with a hostId or environmentId, as made. */
+  catalogCalls?: unknown[];
 };
 
 // jsdom has no HTMLDialogElement.showModal; test-only stub that sets or removes `open`.
@@ -62,6 +64,7 @@ async function backend(opts: BackendOptions = {}) {
       },
       providers: {
         models: ({ hostId, providerId, environmentId, projectId }: { hostId?: string; providerId: string; environmentId?: string; projectId?: string }) => {
+          if (hostId || environmentId) opts.catalogCalls?.push({ method: 'models', hostId, environmentId, providerId });
           const hostCfg = hostId ? opts.hostModels?.[hostId]?.[providerId] : undefined;
           if (hostCfg) return hostCfg;
           if (opts.machine && environmentId === 'env-worker' && projectId === 'project-worker')
@@ -80,6 +83,7 @@ async function backend(opts: BackendOptions = {}) {
           return { models: [] };
         },
         list: ({ hostId }: { hostId?: string } = {}) => {
+          if (hostId) opts.catalogCalls?.push({ method: 'list', hostId });
           if (hostId && opts.hostProviders?.[hostId]) return opts.hostProviders[hostId]!;
           return opts.hermes
             ? [{ id: 'acp-hermes', displayName: 'Hermes', logoUrl: null, pluginId: 'provider-acp' }]

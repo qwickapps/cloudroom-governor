@@ -1,9 +1,10 @@
-import { admit } from './admission.js';
+import { admit, allows, slotRoom } from './admission.js';
 import type { GovernorCore } from './governor.js';
 import { governsProvider, listPolicies } from './policies.js';
 import { accountDayBurn, type QuotaView } from './quota.js';
 import { getSettings } from './settings.js';
-import type { GovernorEvent, ModelPolicy } from './types.js';
+import type { GovernorEvent, ModelPolicy, Priority } from './types.js';
+import type { HoldKind } from './admission.js';
 
 export interface PolicyStats {
   policy: ModelPolicy;
@@ -42,6 +43,16 @@ export interface PolicyStats {
   auto: boolean;
   /** What the policy's work is spent from: an account, a local machine, its own token budget, or an unknown upstream. */
   poolKind: 'account' | 'local' | 'tokens' | 'unverified';
+  /** How many slots are busy with non-P0 work (the shared pool minus P0 holds). */
+  sharedBusy: number;
+  /** How many slots are open to all tiers (held only for Urgent when urgentOnly is positive). */
+  openSlots: number;
+  /** How many open slots are kept for Urgent only. */
+  urgentOnlySlots: number;
+  /** The kind of hold on this lane, or null when its tiers may start. */
+  holdKind: HoldKind | null;
+  /** Whether each priority (0..3) may start under this lane's admission. */
+  admits: [boolean, boolean, boolean, boolean];
 }
 
 export interface LaneRow {
@@ -117,6 +128,7 @@ export function snapshot(gov: GovernorCore, opts: { eventsLimit?: number; hostPr
     const burnRatePerHour = recent * 4;
     const remaining = policy.window_token_budget * policy.hard_stop_pct - windowTokens;
     const adm = admit(policy, load, now);
+    const room = slotRoom(policy, load);
     const qp = gov.quotaProviderFor(policy);
     const day = qp && budget.source === 'account' ? accountDayBurn(db, qp, now) : null;
     const count = (kind: string) =>
@@ -178,6 +190,11 @@ export function snapshot(gov: GovernorCore, opts: { eventsLimit?: number; hostPr
       today: day ? { pct: day.pct, cap: settings.account_day_cap_pct, endsAt: day.day.endsAt } : null,
       auto: !!db.prepare(`SELECT 1 FROM auto_policy_seen WHERE policy_id = ?`).get(policy.id),
       poolKind: gov.poolKind(policy),
+      sharedBusy: room.sharedBusy,
+      openSlots: room.open,
+      urgentOnlySlots: room.urgentOnly,
+      holdKind: policy.enabled ? adm.kind : null,
+      admits: policy.enabled ? ([0, 1, 2, 3].map((p) => allows(adm, p as Priority)) as [boolean, boolean, boolean, boolean]) : [false, false, false, false],
     });
   }
 
