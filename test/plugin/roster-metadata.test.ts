@@ -316,4 +316,14 @@ describe('a thread seen before', () => {
     await t.host.harness.callRpc('threads.setPreset', { threadId: 'a', preset: 'lightweight' });
     expect(pinned()).toBe(0);
   });
+
+  it('keeps its preset when threads.setPriority (the page and CLI path) is used on it while archived', async () => {
+    const t = await load();
+    t.set('a', 'roster', { priority: 2, preset: 'smart' });
+    await t.dispatch('a', { stamped: 'roster' });
+    await t.event('thread.archived', 'a');
+    expect(t.row('a')).toBeUndefined();
+    expect(await t.host.harness.callRpc('threads.setPriority', { threadId: 'a', priority: 3, reason: 'by hand' })).toMatchObject({ ok: true });
+    expect(t.row('a')).toMatchObject({ priority: 3, source: 'set by hand', preset: 'smart' });
+  });
 });
