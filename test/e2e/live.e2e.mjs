@@ -118,6 +118,31 @@ try {
         await page.close();
       }
 
+  // Real-shaped long titles on a phone-sized panel: nothing may widen the page (the list's
+  // screen-reader text included).
+  for (const theme of ['light', 'dark']) {
+    const lead = 'Hi, can you look at the failing CI on the governor repo and fix the flaky delivery test that fails about one run in five';
+    const listed = [
+      { ...makeThreadResponse({ id: 'long', title: lead, status: 'idle' }), lastActivityAt: 9 },
+      ...['Investigate the intermittent timeout in the delivery integration test suite on macOS runners', 'Rewrite the parser error messages so they name the file, the line and the expected token'].map((title, i) => ({
+        ...makeThreadResponse({ id: `long-kid${i}`, title, status: 'idle' }),
+        parentThreadId: 'long',
+        lastActivityAt: 8 - i,
+      })),
+    ];
+    current = await backend({ listed });
+    const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
+    await page.goto(`http://127.0.0.1:${port}/test/e2e/live/index.html?path=threads/long&theme=${theme}`);
+    await page.getByRole('list', { name: 'Threads, live' }).getByRole('button', { name: /^Open Investigate/ }).waitFor();
+    const widths = await page.evaluate(() => {
+      const op = document.querySelector('.op');
+      return { op: op.scrollWidth, opClient: op.clientWidth, doc: document.documentElement.scrollWidth, view: innerWidth };
+    });
+    check(`long titles 390px ${theme}: Threads does not scroll sideways`, widths.op <= widths.opClient && widths.doc <= widths.view, JSON.stringify(widths));
+    if (renders) await page.screenshot({ path: `${renders}/live-long-titles-390-${theme}.png`, fullPage: true });
+    await page.close();
+  }
+
   // While Cloudroom works on the request, Escape neither closes the dialog nor reaches the page.
   for (const action of ['Archive', 'Delete']) {
     const actions = await family({ actionDelayMs: 800 });

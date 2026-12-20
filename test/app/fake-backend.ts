@@ -31,6 +31,8 @@ type BackendOptions = {
   envModelError?: boolean;
   /** Cloudroom takes this long to archive or delete, so a test can act while the request runs. */
   actionDelayMs?: number;
+  /** Cloudroom takes this long to list its machines. */
+  hostsDelayMs?: number;
 };
 
 /** A real plugin backend in the SDK's fake host; the pages talk to it through rpc. */
@@ -58,7 +60,7 @@ async function backend(opts: BackendOptions = {}) {
         events: { list: (({ threadId, types }: { threadId: string; types?: readonly string[] }) => (types?.includes('item/started') && types.includes('item/completed') ? (opts.activityReads?.push(threadId), opts.events?.[threadId] ?? []) : [])) as never },
       },
       hosts: {
-        list: () => Object.values(opts.hosts ?? {}),
+        list: async () => { if (opts.hostsDelayMs) await new Promise((r) => setTimeout(r, opts.hostsDelayMs)); return Object.values(opts.hosts ?? {}); },
       },
       providers: {
         models: ({ hostId, providerId, environmentId, projectId }: { hostId?: string; providerId: string; environmentId?: string; projectId?: string }) => {

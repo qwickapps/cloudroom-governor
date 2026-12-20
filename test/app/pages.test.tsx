@@ -105,6 +105,15 @@ describe('review of 26869d8 (PR #20)', () => {
     expect((await screen.findByRole('button', { name: 'Machine B' })).getAttribute('aria-pressed')).toBe('true');
   });
 
+  it("says it is checking the thread's machine while Cloudroom's machine list loads", async () => {
+    const listed = [{ ...makeThreadResponse({ id: 'on-b', title: 'Work on B', status: 'idle' }), environmentHostId: 'host-b' }];
+    await open('threads/on-b', await backend({ listed, ...machineFleet(), hostsDelayMs: 400 }));
+    const focus = (await screen.findByRole('heading', { level: 2, name: 'Work on B' })).closest('section')!;
+    expect(focus.textContent).toContain('Checking its machine…');
+    expect(focus.textContent).not.toContain('not reported');
+    await waitFor(() => expect(focus.textContent).toContain('Machine B'), { timeout: 3000 });
+  });
+
   it("does not present any machine as the thread's own when its machine is unknown", async () => {
     const listed = [makeThreadResponse({ id: 'nowhere', title: 'Unplaced work', status: 'idle' })];
     await open('threads/nowhere', await backend({ listed, ...machineFleet() }));
