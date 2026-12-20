@@ -75,10 +75,10 @@ export function orderThreads(rows: ListedRow[]): ListedRow[] {
 export function Threads({ go, selected }: { go: Go; selected: string | null }) {
   const rpc = useGov();
   const nav = useBbNavigate();
-  const all = useLive(async () => ((await rpc.call('threads.all', null)) as { threads: ListedRow[] }).threads, [rpc], 5_000);
+  const all = useLive(async () => (await rpc.call('threads.all', null)) as { threads: ListedRow[]; more?: boolean }, [rpc], 5_000);
   const presets = useLive(async () => ((await rpc.call('presets.list', null)) as { presets: Preset[] }).presets, [rpc], 0);
   const [find, setFind] = useState('');
-  const rows = orderThreads(all.data ?? []);
+  const rows = orderThreads(all.data?.threads ?? []);
   const q = find.trim().toLowerCase();
   const shown = q ? rows.filter((t) => (t.title ?? '').toLowerCase().includes(q)) : rows;
   const live = useThreadLive(shown.slice(0, 40).map((t) => t.id));
@@ -100,7 +100,7 @@ export function Threads({ go, selected }: { go: Go; selected: string | null }) {
               Threads
             </h1>
             <span className="op-muted">
-              {rows.length} {rows.length === 1 ? 'thread' : 'threads'} · {busy} busy
+              {all.data.more ? `The ${rows.length} newest threads` : `${rows.length} ${rows.length === 1 ? 'thread' : 'threads'}`} · {busy} busy
             </span>
           </div>
           <label className="op-field">

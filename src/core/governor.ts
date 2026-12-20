@@ -943,7 +943,7 @@ export class GovernorCore {
           seen.set(t.providerId, set);
         }
         for (const [provider, models] of seen) {
-          if (catalogKnown(this.db, provider) && !this.db.prepare(`SELECT 1 FROM model_caps WHERE provider = ? AND in_catalog = 1 AND observed_from = 'threads'`).get(provider)) continue;
+          if (catalogKnown(this.db, provider)) continue;
           recordCatalog(this.db, provider, [...models].map((model) => ({ model })), now, 'threads');
           noteSourcesFor(this.db, provider, [...models], now);
         }

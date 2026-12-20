@@ -769,7 +769,16 @@ export function createPlugin(options: PluginOptions = {}) {
       },
       'threads.explain': ({ threadId }) => explain(core, threadId),
       'threads.all': async () => {
-        const listed = (await bb.sdk.threads.list({ archived: false, sort: 'updated', limit: 200 } as Parameters<typeof bb.sdk.threads.list>[0])) as unknown as ListedThread[];
+        // Cloudroom pages its list (limit and offset): read pages until one comes back short, up to a cap.
+        const PAGE = 200;
+        const CAP = 2000;
+        const listed: ListedThread[] = [];
+        for (let offset = 0; offset < CAP; offset += PAGE) {
+          const page = (await bb.sdk.threads.list({ archived: false, sort: 'updated', limit: PAGE, offset } as Parameters<typeof bb.sdk.threads.list>[0])) as unknown as ListedThread[];
+          listed.push(...page);
+          if (page.length < PAGE) break;
+        }
+        const more = listed.length >= CAP;
         const classOf = db.prepare(`SELECT title, provider, model, priority, preset FROM thread_class WHERE thread_id = ?`);
         const held = new Map<string, { governed: 'running' | 'waiting' | 'stopping'; since: number }>();
         for (const l of db.prepare(`SELECT thread_id, status, acquired_at FROM leases`).all() as { thread_id: string; status: string; acquired_at: number }[])
@@ -798,7 +807,7 @@ export function createPlugin(options: PluginOptions = {}) {
         const seen = new Set(listed.map((t) => t.id));
         // A thread Optimus holds that the list leaves out (hidden, or past its first page) still shows.
         const extra = [...held.keys()].filter((id) => !seen.has(id)).map((id) => row(id, null));
-        return { threads: [...listed.map((t) => row(t.id, t)), ...extra] };
+        return { threads: [...listed.map((t) => row(t.id, t)), ...extra], more };
       },
       'threads.live': async ({ threadIds }) => {
         const live = await Promise.all(

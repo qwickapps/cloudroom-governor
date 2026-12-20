@@ -29,7 +29,8 @@ async function backend(opts: { complete?: Complete | null; harnesses?: boolean; 
         stop: () => ({ ok: true }),
         send: () => ({ ok: true }),
         getPluginMetadata: () => ({}),
-        list: (({ archived }: { archived?: boolean }) => (archived ? [] : listed)) as never,
+        // Pages as Cloudroom's GET /threads does (parsePaginationQuery: limit and offset).
+        list: (({ archived, limit, offset }: { archived?: boolean; limit?: number; offset?: number }) => (archived ? [] : listed.slice(offset ?? 0, (offset ?? 0) + (limit ?? 50)))) as never,
         events: { list: (({ threadId, types }: { threadId: string; types?: readonly string[] }) => (types?.includes('item/started') && types.includes('item/completed') ? (opts.events?.[threadId] ?? []) : [])) as never },
       },
       providers: {
@@ -326,6 +327,14 @@ describe("what failed on Raaj's install of 0.6.5 (Dec 19)", () => {
     await waitFor(() => expect(screen.getByRole('status').textContent).toMatch(/Preset is /));
     const all = (await b.host.harness.callRpc('threads.all', null)) as { threads: { id: string; priority: number | null; preset: string | null }[] };
     expect(all.threads.find((x) => x.id === 'idle1')).toMatchObject({ priority: 1, preset: presets.presets[0]!.id });
+  });
+
+  it('lists threads past the first page of 200 (review on #10)', async () => {
+    const many = Array.from({ length: 450 }, (_, i) => ({ ...makeThreadResponse({ id: `t${i}`, title: `Thread number ${i}`, status: 'idle' }), model: null }));
+    const b = await backend({ listed: many });
+    const all = (await b.host.harness.callRpc('threads.all', null)) as { threads: { id: string }[]; more: boolean };
+    expect(all.threads).toHaveLength(450);
+    expect(all.more).toBe(false);
   });
 
   it("offers a Hermes model in Presets when Hermes reports no model list, from the model its threads run on", async () => {

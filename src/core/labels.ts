@@ -174,10 +174,13 @@ export function shortTitle(title: string | null | undefined, max = 64): string |
     .replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1')
     .replace(/https?:\/\/\S+/g, ' ')
     .replace(/^[\s#>*-]+/gm, '')
-    .replace(/[*_~]+/g, '');
+    // Emphasis only where it is paired around words, so thread_class and src/**/*.ts keep theirs.
+    .replace(/(\*\*|__|~~)(?=\S)(.+?)(?<=\S)\1/g, '$2')
+    .replace(/(^|[\s(])([*_])(?=\S)([^*_\n]+?)(?<=\S)\2(?=[\s).,!?:;]|$)/g, '$1$3');
   let line = plain.split(/\n+/).map((l) => l.trim()).find(Boolean) ?? '';
   line = line.replace(/^(hey|hi|hello)\b[^,.!]{0,20}[,.!]\s*/i, '');
-  const sentence = /^(.+?[.!?])(\s|$)/.exec(line);
+  // The first sentence, not cut at an abbreviation such as "e.g." or "etc.".
+  const sentence = /^(.+?(?<!\b(?:e\.g|i\.e|etc|vs|cf|approx|incl|Mr|Ms|Mrs|Dr|St|No))[.!?])(\s|$)/i.exec(line);
   let s = (sentence && sentence[1]!.length >= 12 ? sentence[1]! : line).replace(/\s+/g, ' ').trim();
   s = s.replace(/[.:;,]+$/, '');
   if (s.length > max) {
