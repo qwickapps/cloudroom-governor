@@ -7,6 +7,9 @@ import type { GovernorSettings } from '../core/settings.js';
 import type { StatusSnapshot } from '../core/stats.js';
 import type { Priority } from '../core/types.js';
 import { count } from './format.js';
+import { availabilityWords, useMachines } from './Machines.js';
+import type { MachineCatalog } from '../core/machines.js';
+import { sourceOf as laneSource } from '../core/upstreams.js';
 import { Card, ErrorNote, Loading, Pill, useGov, useLive } from './shared.js';
 
 interface LaneDetail {
@@ -67,6 +70,39 @@ function parseLane(s: string): { provider: string; model: string | null } {
   return i < 0 ? { provider: s, model: null } : { provider: s.slice(0, i), model: s.slice(i + 1) };
 }
 
+/** One machine's models as the picker's rows, from that machine's own catalog. */
+function machineModels(m: MachineCatalog): { models: CatalogRow[]; providers: ProviderRow[]; ready: string[] } {
+  const models: CatalogRow[] = m.providers.flatMap((p) =>
+    p.models
+      .filter((x) => !x.selectedOnly)
+      .map((x) => ({ provider: p.id, model: x.model, in_catalog: 1, vision: null, context_window: null, tags: '', display_name: x.displayName, is_default: x.isDefault ? 1 : 0, source: laneSource(p.id, x.model) })),
+  );
+  const providers: ProviderRow[] = m.providers.map((p) => ({ id: p.id, name: p.name, logoUrl: null, pluginId: null }));
+  return { models, providers, ready: m.providers.filter((p) => p.available && !p.error).map((p) => p.id) };
+}
+
+/** Which machine the page checks lanes against: null is every machine, as before. */
+function MachineChoice({ machines, value, onChange }: { machines: MachineCatalog[]; value: string | null; onChange: (id: string | null) => void }) {
+  if (!machines.length) return null;
+  return (
+    <div className="op-inline" style={{ alignItems: 'center' }}>
+      <span className="op-label" id="op-preset-machine">
+        Check models on
+      </span>
+      <div className="op-machines" role="group" aria-labelledby="op-preset-machine">
+        <button type="button" aria-pressed={value === null} onClick={() => onChange(null)}>
+          All machines
+        </button>
+        {machines.map((m) => (
+          <button key={m.id} type="button" aria-pressed={value === m.id} onClick={() => onChange(m.id)}>
+            {m.name}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 export function Presets() {
   const rpc = useGov();
   const presets = useLive(async () => ((await rpc.call('presets.list', null)) as { presets: PresetRow[] }).presets, [rpc]);
@@ -92,6 +128,10 @@ export function Presets() {
   const settings = useLive(async () => ((await rpc.call('settings.get', null)) as { settings: GovernorSettings }).settings, [rpc], 0);
   const [editing, setEditing] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const machines = useMachines();
+  const [machineId, setMachineId] = useState<string | null>(null);
+  const machineList = machines.data?.machines ?? [];
+  const machine = machineList.find((m) => m.id === machineId) ?? null;
 
   if (!presets.data) return <main className="op-main">{presets.error ? <ErrorNote error={presets.error} /> : <Loading lines={6} />}</main>;
   const threads = [...(status.data?.running ?? []), ...(status.data?.waiting ?? [])];
@@ -118,6 +158,7 @@ export function Presets() {
         </button>
       </div>
       <ErrorNote error={error} />
+      <MachineChoice machines={machineList} value={machine?.id ?? null} onChange={setMachineId} />
       <Card className="op-inline" label="op-def-h">
         <label id="op-def-h" htmlFor="op-def" className="op-label">
           Preset for new threads
@@ -132,13 +173,13 @@ export function Presets() {
         </select>
       </Card>
 
-      {editing === '+new' && <PresetEditor preset={null} all={presets.data} onClose={() => setEditing(null)} onSaved={() => (setEditing(null), presets.reload())} />}
+      {editing === '+new' && <PresetEditor preset={null} all={presets.data} machine={machine} onClose={() => setEditing(null)} onSaved={() => (setEditing(null), presets.reload())} />}
 
       <div className="op-preset-grid">
         {presets.data.map((p) =>
           editing === p.id ? (
             <div key={p.id} style={{ gridColumn: '1 / -1' }}>
-              <PresetEditor preset={p} all={presets.data!} onClose={() => setEditing(null)} onSaved={() => (setEditing(null), presets.reload())} />
+              <PresetEditor preset={p} all={presets.data!} machine={machine} onClose={() => setEditing(null)} onSaved={() => (setEditing(null), presets.reload())} />
             </div>
           ) : (
             <article key={p.id} className="op-card op-stack" aria-labelledby={`op-p-${p.id}`}>
@@ -166,6 +207,7 @@ export function Presets() {
                           <Pill tone={st.tone}>{st.text}</Pill>
                         </span>
                         {why?.text && <span className="op-lane-why op-tone-bad">{why.text}</span>}
+                        {machine && <span className="op-lane-why">On {machine.name}: {availabilityWords(machineList, machine, d.lane).text}</span>}
                         {why?.need && (
                           <button type="button" className="op-link op-lane-fix" onClick={() => void tag(d, why.need!)}>
                             Mark it as having {why.need === 'long_context' ? 'a long context' : why.need === 'vision' ? 'image input' : why.need}
@@ -208,10 +250,12 @@ export function Presets() {
   );
 }
 
-function PresetEditor({ preset, all, onClose, onSaved }: { preset: PresetRow | null; all: PresetRow[]; onClose: () => void; onSaved: () => void }) {
+function PresetEditor({ preset, all, machine, onClose, onSaved }: { preset: PresetRow | null; all: PresetRow[]; machine: MachineCatalog | null; onClose: () => void; onSaved: () => void }) {
   const rpc = useGov();
   const lists = useLive(async () => (await rpc.call('models.list', null)) as { models: CatalogRow[]; ready: string[]; providers?: ProviderRow[] }, [rpc], 0);
-  const catalog = { data: lists.data?.models };
+  // With a machine chosen, the picker lists that machine's own models (a gateway registered only there included).
+  const onMachine = machine ? machineModels(machine) : null;
+  const catalog = { data: onMachine ? [...onMachine.models, ...(lists.data?.models ?? []).filter((x) => !onMachine.models.some((y) => y.provider === x.provider && y.model === x.model))] : lists.data?.models };
   const names = new Map((catalog.data ?? []).map((m) => [`${m.provider}:${m.model}`, m]));
   const [picking, setPicking] = useState(false);
   const [name, setName] = useState(preset?.name ?? '');
@@ -314,6 +358,7 @@ function PresetEditor({ preset, all, onClose, onSaved }: { preset: PresetRow | n
                 <span className="op-lane-name">
                   <span className="op-strong">{w.name}</span>
                   <span className="op-lane-why">{w.where}</span>
+                  {machine && <span className="op-lane-why">On {machine.name}: {availabilityWords([machine], machine, parseLane(l)).text}</span>}
                 </span>
                 <span className="op-inline" style={{ flexWrap: 'nowrap', gap: 4 }}>
                   <button type="button" className="op-btn op-btn-sm" aria-label={`Move ${w.name} up`} disabled={i === 0} onClick={() => move(i, -1)}>
@@ -337,9 +382,9 @@ function PresetEditor({ preset, all, onClose, onSaved }: { preset: PresetRow | n
           </button>
           {picking && (
             <ModelPicker
-              models={catalog.data ?? []}
-              providers={lists.data?.providers ?? []}
-              ready={lists.data && lists.data.ready.length ? lists.data.ready : null}
+              models={onMachine ? onMachine.models : (catalog.data ?? [])}
+              providers={onMachine ? [...onMachine.providers, ...(lists.data?.providers ?? []).filter((x) => !onMachine.providers.some((y) => y.id === x.id))] : (lists.data?.providers ?? [])}
+              ready={onMachine ? onMachine.ready : lists.data && lists.data.ready.length ? lists.data.ready : null}
               selected={lanes}
               onToggle={(l) => setLanes((x) => (x.includes(l) ? x.filter((y) => y !== l) : [...x, l]))}
               onClose={() => setPicking(false)}

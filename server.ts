@@ -14,12 +14,12 @@ import { GovernorCore, msg, systemClock, type Clock, type CloudroomPort, type Di
 import { ask, type AskTurn, type Complete } from './src/core/ask.js';
 import { liveFrom, type ItemEvent } from './src/core/activity.js';
 import { applyNew, applyProposed, ChangeError, describe, discard, forecast, listChanges, propose, undo, validateOps, type ChangeOp, type ChangeStatus, type NewChange } from './src/core/changes.js';
-import { explainThread, pools, simulate, type Change } from './src/core/insight.js';
+import { explainThread, laneOpen, pools, simulate, type Change } from './src/core/insight.js';
 import { PRIORITY_NAMES } from './src/core/labels.js';
 import { listSources, SOURCE_KINDS, sourceLabel, sourceOf } from './src/core/upstreams.js';
 import { LOG_GROUPS, queryLogs } from './src/core/logs.js';
 import { loadErrorWords, type MachineCatalog, type MachineProvider } from './src/core/machines.js';
-import { deletePreset, EFFORTS, getPreset, knownContext, listPresets, PresetError, tagModel, upsertPreset, type CatalogModel } from './src/core/presets.js';
+import { deletePreset, EFFORTS, getPreset, knownContext, listPresets, presetLanes, PresetError, tagModel, upsertPreset, type CatalogModel } from './src/core/presets.js';
 import { STORE_MAX_AGE_MS, STORE_METHOD, STORE_PLUGIN, UsageSource } from './src/core/cloudroom-usage.js';
 import type { FailedTurn } from './src/core/recovery.js';
 import type { OpenItem, TurnActivity } from './src/core/stall.js';
@@ -88,6 +88,8 @@ export const rpcContract = defineRpcContract({
   },
   'threads.setPreset': { input: z.object({ threadId: z.string().min(1), preset: z.string().nullable() }).strict(), output: resultSchema },
   'presets.list': { input: z.null(), output: z.any() },
+  /** Read only: every preset checked against one thread's own machine (its environment's catalog). */
+  'presets.forThread': { input: z.object({ threadId: z.string().min(1) }).strict(), output: z.any() },
   'models.list': { input: z.null(), output: z.any() },
   'sources.list': { input: z.null(), output: z.any() },
   'models.tag': { input: z.object({ provider: z.string().min(1), model: z.string().min(1), tags: z.array(z.string().max(40)).max(20) }).strict(), output: resultSchema },
@@ -844,7 +846,7 @@ export function createPlugin(options: PluginOptions = {}) {
       'presets.list': () => ({
         presets: listPresets(db).map((p) => ({
           ...p,
-          lanes_detail: core.presetCandidates(p).map((c) => ({ ...c, kind: core.laneKind(c.lane), room: c.usable && core.laneCapacity(c.lane, '', 1).ok })),
+          lanes_detail: core.presetCandidates(p).map((c) => ({ ...c, kind: core.laneKind(c.lane), room: c.usable && laneOpen(core, c.lane, '', 1, null).ok })),
         })),
       }),
       'models.list': () => ({
@@ -900,13 +902,13 @@ export function createPlugin(options: PluginOptions = {}) {
       },
       'threads.all': async () => {
         const listed = (await bb.sdk.threads.list({ archived: false, sort: 'updated', limit: 200 } as Parameters<typeof bb.sdk.threads.list>[0])) as unknown as ListedThread[];
-        const classOf = db.prepare(`SELECT title, provider, model, priority, preset FROM thread_class WHERE thread_id = ?`);
+        const classOf = db.prepare(`SELECT title, provider, model, priority, preset, host_id FROM thread_class WHERE thread_id = ?`);
         const held = new Map<string, { governed: 'running' | 'waiting' | 'stopping'; since: number }>();
         for (const l of db.prepare(`SELECT thread_id, status, acquired_at FROM leases`).all() as { thread_id: string; status: string; acquired_at: number }[])
           held.set(l.thread_id, { governed: l.status === 'preempting' ? 'stopping' : 'running', since: l.acquired_at });
         for (const w of db.prepare(`SELECT thread_id, first_seen_at FROM waiters`).all() as { thread_id: string; first_seen_at: number }[])
           if (!held.has(w.thread_id)) held.set(w.thread_id, { governed: 'waiting', since: w.first_seen_at });
-        type C = { title: string | null; provider: string | null; model: string | null; priority: number; preset: string | null };
+        type C = { title: string | null; provider: string | null; model: string | null; priority: number; preset: string | null; host_id: string | null };
         const row = (id: string, t: Partial<ListedThread> | null) => {
           core.listedThreads.add(id);
           const c = classOf.get(id) as C | undefined;
@@ -924,6 +926,7 @@ export function createPlugin(options: PluginOptions = {}) {
             preset: c?.preset ?? null,
             governed: h?.governed ?? null,
             since: h?.since ?? null,
+            hostId: t?.environmentHostId ?? c?.host_id ?? null,
           };
         };
         const seen = new Set(listed.map((t) => t.id));
@@ -943,6 +946,24 @@ export function createPlugin(options: PluginOptions = {}) {
         return { threads: [...listed.map((t) => row(t.id, t)), ...extra] };
       },
       'machines.catalog': ({ refresh }) => readMachines(refresh === true),
+      'presets.forThread': async ({ threadId }) => {
+        const c = db.prepare(`SELECT provider, model, host_id FROM thread_class WHERE thread_id = ?`).get(threadId) as { provider: string | null; model: string | null; host_id: string | null } | undefined;
+        const host = c?.host_id ?? null;
+        const current = c?.provider ? { provider: c.provider, model: c.model } : null;
+        const all = listPresets(db);
+        const providers = [...new Set(all.flatMap((p) => presetLanes(p).map((l) => l.provider)))];
+        // One read of the thread's own catalog for every preset; none read means the global lists.
+        let catalog: Map<string, CatalogModel[]> | undefined;
+        if (port.threadCatalog && providers.length) catalog = await port.threadCatalog(threadId, providers, host).catch(() => new Map<string, CatalogModel[]>());
+        return {
+          hostId: host,
+          scoped: !!catalog,
+          presets: all.map((p) => {
+            const lanes = core.presetCandidates(p, host, catalog, current).filter((x) => !x.stepDown).map((x) => ({ lane: x.lane, usable: x.usable, why: x.why }));
+            return { id: p.id, name: p.name, usable: lanes.filter((l) => l.usable).length, total: lanes.length, lanes };
+          }),
+        };
+      },
       'threads.live': async ({ threadIds }) => {
         const live = await Promise.all(
           threadIds.map(async (threadId) => {

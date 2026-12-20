@@ -209,6 +209,32 @@ describe('machines (#19)', () => {
     expect(writes).toEqual([]);
   });
 
+  it('edits a preset against one machine: picks a model only that machine has, and keeps an unavailable lane with its reason', async () => {
+    const b = await fleet();
+    await b.rpc['presets.upsert']({ id: 'mixed', name: 'Mixed', lanes: 'codex:codex-mini, gateway:team/none' });
+    const view = await open('presets', b);
+    await screen.findByTestId('optimus-presets');
+    const card = (await screen.findByRole('heading', { level: 2, name: 'Mixed' })).closest('article')!;
+    fireEvent.click(await screen.findByRole('button', { name: 'Machine B' }));
+    expect(screen.getByRole('button', { name: 'Machine B' }).getAttribute('aria-pressed')).toBe('true');
+    await waitFor(() => expect(card.textContent).toContain("On Machine B: Couldn't check: reading its model list timed out"));
+    expect(card.textContent).toContain('On Machine B: Not on this machine');
+    // Looking writes nothing.
+    expect(view.inspection.rpcCalls.filter((x) => Object.hasOwn(WRITE_RPCS, x.method))).toEqual([]);
+    fireEvent.click(within(card).getByText('Edit'));
+    fireEvent.click(screen.getByRole('button', { name: '+ Add models' }));
+    const picker = await screen.findByRole('dialog', { name: 'Pick models' });
+    fireEvent.change(within(picker).getByLabelText('Search models'), { target: { value: 'Team Vision' } });
+    fireEvent.click(await within(picker).findByRole('option', { name: /Team Vision/ }));
+    fireEvent.keyDown(document, { key: 'Escape' });
+    fireEvent.click(screen.getByRole('button', { name: 'Save preset' }));
+    await waitFor(async () => {
+      const list = (await b.rpc['presets.list'](null)) as { presets: { id: string; lanes: string }[] };
+      // Stored exactly as provider:model; the unavailable lanes stay, in order.
+      expect(list.presets.find((p) => p.id === 'mixed')!.lanes).toBe('codex:codex-mini, gateway:team/none, gateway:team/vision');
+    });
+  });
+
   it('opens Overview for the empty and unknown routes, and Machines for its own', async () => {
     const b = await backend();
     await open('nonsense', b);
@@ -491,6 +517,21 @@ describe("what failed on Raaj's install of 0.6.5 (Dec 19)", () => {
     expect(e.preset.lanes).toContainEqual(expect.objectContaining({ usable: true, lane: { provider: 'gateway', model: 'litellm/qwen' } }));
   });
 
+  it("labels each preset by how many of its models are on the thread's machine, and choosing one sends one preset change", async () => {
+    const b = await backend({ machine: true });
+    await b.dispatch('worker');
+    await b.rpc['presets.upsert']({ id: 'machines', name: 'Machines', lanes: 'codex:codex-mini, gateway:litellm/qwen' });
+    const view = await open('threads/worker', b);
+    const select = (await screen.findByLabelText('Preset')) as HTMLSelectElement;
+    await waitFor(() => expect([...select.options].map((o) => o.textContent)).toContain("Machines (1 of 2 models on this thread's machine)"));
+    const before = view.inspection.rpcCalls.length;
+    fireEvent.change(select, { target: { value: 'machines' } });
+    await waitFor(() => expect(screen.getByRole('status').textContent).toMatch(/Preset is Machines now/));
+    const writes = view.inspection.rpcCalls.slice(before).filter((x) => Object.hasOwn(WRITE_RPCS, x.method));
+    expect(writes).toHaveLength(1);
+    expect(writes[0]).toMatchObject({ method: 'changes.apply', input: { ops: [{ kind: 'threadPreset', threadId: 'worker', preset: 'machines' }] } });
+  });
+
   it('groups a busy child under its idle parent and keeps the parent during search', async () => {
     const listed = [
       makeThreadResponse({ id: 'other', title: 'Other work', status: 'idle' }),
@@ -544,7 +585,8 @@ describe("what failed on Raaj's install of 0.6.5 (Dec 19)", () => {
     cleanup();
     await open('threads/idle1', b);
     await screen.findByRole('heading', { level: 2, name: 'Write the release notes' });
-    fireEvent.change(screen.getByLabelText('Priority'), { target: { value: '1' } });
+    // The title shows from the list at once; the controls come with the thread's details.
+    fireEvent.change(await screen.findByLabelText('Priority'), { target: { value: '1' } });
     await waitFor(() => expect(screen.getByRole('status').textContent).toMatch(/Priority is /));
     const presets = (await b.host.harness.callRpc('presets.list', null)) as { presets: { id: string }[] };
     fireEvent.change(screen.getByLabelText('Preset'), { target: { value: presets.presets[0]!.id } });

@@ -149,6 +149,20 @@ export function checkLane(core: GovernorCore, lane: Lane, priority: Priority, ho
   });
 }
 
+/**
+ * Whether a lane could take this thread's work now, for what the page and Ask say. laneCapacity
+ * judges budget alone (routing needs that); this also asks each policy's admission, so a free slot
+ * kept for Urgent is not shown as room for Normal work. A launch-interval hold clears in seconds
+ * and counts as room.
+ */
+export function laneOpen(core: GovernorCore, lane: Lane, threadId: string, priority: Priority, host: string | null, now = core.clock.now(), s = core.settings(), scoped = false): { ok: boolean; why: string } {
+  if (!core.laneCapacity(lane, threadId, priority, now, s, host, scoped).ok) return { ok: false, why: 'has no room for this tier now' };
+  const held = checkLane(core, lane, priority, host, now, s).find((p) => !p.admits && p.hold !== 'interval');
+  if (!held) return { ok: true, why: 'has room now' };
+  if (held.hold === 'slots') return { ok: false, why: /kept for P0/.test(held.reason ?? '') ? 'no shared slot is open now; the free slot is kept for Urgent' : 'all its slots are busy' };
+  return { ok: false, why: 'has no room for this tier now' };
+}
+
 /** Why a thread is running, waiting or idle, from what the governor stores. Writes nothing. */
 export async function explainThread(core: GovernorCore, threadId: string) {
   const id = core.threadPreset(threadId);
@@ -182,8 +196,8 @@ export function explain(core: GovernorCore, threadId: string, now = core.clock.n
         alternatives.push({ lane: x.lane, kind: core.laneKind(x.lane, host), ok: false, why: x.why ?? 'not usable' });
         continue;
       }
-      const cap = core.laneCapacity(x.lane, threadId, priority, now, s, host, !!catalog);
-      alternatives.push({ lane: x.lane, kind: core.laneKind(x.lane, host), ok: cap.ok, why: `${x.stepDown ? `step-down to ${x.preset}; ` : ''}${cap.ok ? 'has room now' : 'has no room for this tier now'}` });
+      const open = laneOpen(core, x.lane, threadId, priority, host, now, s, !!catalog);
+      alternatives.push({ lane: x.lane, kind: core.laneKind(x.lane, host), ok: open.ok, why: `${x.stepDown ? `step-down to ${x.preset}; ` : ''}${open.why}` });
     }
   } else if (lane && priority !== null && !pinned) {
     const homeLane = home ?? lane;
@@ -195,8 +209,8 @@ export function explain(core: GovernorCore, threadId: string, now = core.clock.n
         alternatives.push({ lane: l, kind, ok: false, why: 'its account is unknown, so the governor never moves work there' });
         continue;
       }
-      const cap = core.laneCapacity(l, threadId, priority, now, s, host);
-      alternatives.push({ lane: l, kind, ok: cap.ok, why: cap.ok ? 'has room now' : 'has no room for this tier now' });
+      const open = laneOpen(core, l, threadId, priority, host, now, s);
+      alternatives.push({ lane: l, kind, ok: open.ok, why: open.why });
     }
   }
 

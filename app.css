@@ -22,6 +22,10 @@
   --op-bad: #b42318;
   --op-bad-bg: #fdecea;
   --op-on-bad: #ffffff;
+  --op-hero: #182641;
+  --op-hero-ink: #ffffff;
+  --op-hero-ink2: #d6e0f4;
+  --op-hero-accent: #ffda96;
   --op-chip: #f1f1ec;
   --op-track: #ededE8;
   --op-field: #85857f;
@@ -58,6 +62,10 @@
   --op-bad: #ff8a80;
   --op-bad-bg: #3b1a18;
   --op-on-bad: #2a0b09;
+  --op-hero: #202e49;
+  --op-hero-ink: #ffffff;
+  --op-hero-ink2: #d7e2f4;
+  --op-hero-accent: #ffda96;
   --op-chip: #26262a;
   --op-track: #2a2a2f;
   --op-field: #707079;
@@ -1635,4 +1643,58 @@
 }
 .op-family-toggle:focus-visible {
   outline-offset: -3px;
+}
+
+/* ---------------------------------------------------------------- thread workspace */
+.op-board {
+  display: grid;
+  grid-template-columns: minmax(0, 1.6fr) minmax(280px, 1fr);
+  gap: 18px;
+  align-items: stretch;
+}
+.op[data-layout='phone'] .op-board,
+.op[data-layout='tablet'] .op-board {
+  grid-template-columns: minmax(0, 1fr);
+}
+.op-focus {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 22px 24px;
+  border-radius: 14px;
+  background: var(--op-hero);
+  color: var(--op-hero-ink);
+  min-width: 0;
+}
+.op-focus-eyebrow {
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--op-hero-accent);
+}
+.op-focus-title {
+  font-size: 30px;
+  line-height: 1.12;
+  letter-spacing: -0.03em;
+  overflow-wrap: anywhere;
+}
+.op-focus-by,
+.op-focus-reason {
+  color: var(--op-hero-ink2);
+  max-width: 60ch;
+}
+.op-focus :focus-visible {
+  outline-color: var(--op-hero-accent);
+}
+.op-focus .op-inline {
+  margin-top: auto;
+  padding-top: 6px;
+}
+.op[data-layout='phone'] .op-focus-title {
+  font-size: 24px;
+}
+.op-queue-list {
+  max-height: 560px;
+  overflow: auto;
 }

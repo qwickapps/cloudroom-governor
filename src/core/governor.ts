@@ -54,6 +54,8 @@ export interface ListedThread {
   parentThreadId?: string | null;
   updatedAt?: number;
   lastActivityAt?: number | null;
+  /** The machine its environment is on (Cloudroom's threads.list). */
+  environmentHostId?: string | null;
 }
 
 export interface ProviderInfo {

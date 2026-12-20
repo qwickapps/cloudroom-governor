@@ -89,7 +89,7 @@ export function context(core: GovernorCore): string {
     const q = p.quota;
     const wins = q?.windows.map((w) => `${w.label} ${pctText(w.used)} used${w.resetsAt ? `, resets ${new Date(w.resetsAt).toISOString()}` : ''}`).join('; ');
     lines.push(
-      `- lane ${p.policy.id} "${p.policy.display_name}" (${laneLabel({ provider: p.policy.provider, model: p.policy.model_pattern })}): ${p.poolKind}, ${p.active} running of ${p.policy.max_concurrent}, ${p.waitingByPriority.reduce((a, b) => a + b, 0)} waiting, use ${pctText(p.utilization)}${wins ? ` (${wins})` : ''}${p.pace ? `, ${p.pace.slack >= 0 ? `${p.pace.slack.toFixed(1)} points under` : `${(-p.pace.slack).toFixed(1)} points over`} the ${p.pace.label} pace line` : ''}${p.holdReason ? `, holding: ${p.holdReason}` : ''}, kept for urgent ${pctText(p.policy.reserved_budget_pct)}, fallbacks "${p.policy.fallbacks}"`,
+      `- lane ${p.policy.id} "${p.policy.display_name}" (${laneLabel({ provider: p.policy.provider, model: p.policy.model_pattern })}): ${p.poolKind}, ${p.active} running of ${p.policy.max_concurrent} (shared slots ${p.sharedBusy} of ${p.policy.max_concurrent - p.policy.reserved_slots} busy, ${p.openSlots} open to non-urgent work, ${p.urgentOnlySlots} free only for Urgent), ${p.waitingByPriority.reduce((a, b) => a + b, 0)} waiting, use ${pctText(p.utilization)}${wins ? ` (${wins})` : ''}${p.pace ? `, ${p.pace.slack >= 0 ? `${p.pace.slack.toFixed(1)} points under` : `${(-p.pace.slack).toFixed(1)} points over`} the ${p.pace.label} pace line` : ''}${p.holdReason ? `, holding: ${p.holdReason}` : ''}, kept for urgent ${pctText(p.policy.reserved_budget_pct)}, fallbacks "${p.policy.fallbacks}"`,
     );
   }
   lines.push('', 'Pools (what each lane spends):');
