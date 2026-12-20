@@ -7,6 +7,7 @@
 import Database from 'better-sqlite3';
 import { GovernorCore, type CloudroomPort, type DispatchInput, type RateLimitWindow, type TokenCounters } from '../../src/core/governor.js';
 import { upsertPolicy } from '../../src/core/policies.js';
+import type { PolicyInput } from '../../src/core/types.js';
 import type { QuotaReading } from '../../src/core/quota.js';
 import type { CatalogModel } from '../../src/core/presets.js';
 import type { FailedTurn } from '../../src/core/recovery.js';
@@ -44,6 +45,8 @@ export interface ThreadSpec {
   turnSteps: number;
   /** Steps between the end of one turn and wanting the next (0: always busy). */
   idleSteps: number;
+  /** Its provider and model were picked by hand: the governor never moves it. */
+  pinned?: boolean;
 }
 
 export interface Scenario {
@@ -91,6 +94,10 @@ export interface Result {
   /** Most use any window reached, per provider. */
   peak: Record<string, number>;
   moves: number;
+  /** Moves the governor made, by the provider moved to. */
+  routed: Record<string, number>;
+  /** Threads the governor moved at least once. */
+  routedThreads: string[];
 }
 
 class SimCloud implements CloudroomPort {
@@ -176,7 +183,7 @@ const TIER: Record<ThreadSpec['kind'], string> = { director: 'P0', user: 'P1', a
 export async function replay(
   scenario: Scenario,
   mode: Mode,
-  opts: { fallbacks?: Record<string, string>; trace?: (line: string) => void; traceFrom?: number; traceTo?: number; settings?: Record<string, unknown> } = {},
+  opts: { fallbacks?: Record<string, string>; policies?: PolicyInput[]; trace?: (line: string) => void; traceFrom?: number; traceTo?: number; settings?: Record<string, unknown> } = {},
 ): Promise<Result> {
   const start = Date.UTC(2026, 11, 14, 0, 0, 0);
   const clock = { t: start };
@@ -188,6 +195,7 @@ export async function replay(
     seedPolicies(db, start, TEST_POLICIES);
     core = new GovernorCore(db, cloud, { now: () => clock.t });
     for (const [id, fallbacks] of Object.entries(opts.fallbacks ?? {})) upsertPolicy(db, { id, fallbacks }, start);
+    for (const p of opts.policies ?? []) upsertPolicy(db, p, start);
     updateSettings(db, { quota_poll_ms: STEP, missing_grace_ms: 0 });
     if (mode === 'static') {
       // The governor without this change's pacing: slots, tiers, budget thresholds and the hard
@@ -221,6 +229,8 @@ export async function replay(
     directorMeanWaitMin: 0,
     peak: {},
     moves: 0,
+    routed: {},
+    routedThreads: [],
   };
   const directorWaits: number[] = [];
   const end = start + scenario.days * DAY;
@@ -311,8 +321,13 @@ export async function replay(
           parentThreadId: t.kind === 'agent' ? 'lead' : null,
           originPluginId: t.kind === 'director' ? 'director' : t.kind === 'loop' ? 'automations' : null,
           metadata: null,
+          pinned: t.pinned ?? false,
         });
-        if (t.provider !== before) r.moves++;
+        if (t.provider !== before) {
+          r.moves++;
+          r.routed[t.provider] = (r.routed[t.provider] ?? 0) + 1;
+          if (!r.routedThreads.includes(t.id)) r.routedThreads.push(t.id);
+        }
         if (d.action === 'wait') {
           go = false;
           t.askAt = Math.max(clock.t + STEP, d.sendAt ?? 0);
