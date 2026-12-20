@@ -199,7 +199,27 @@ const TERMINAL = new Set(['idle', 'error']);
 /** thread_class.source of a row made by giving a thread a preset before the governor saw it start. */
 const UNCLASSIFIED = 'not seen yet';
 
+/** A thread's pin and home lane, as a move by hand found them. */
+export interface HandState {
+  pinned: boolean;
+  home: Lane | null;
+}
+
 export type PoolKind = 'account' | 'local' | 'tokens' | 'unverified';
+
+const PERMISSION_MODES = ['accept-edits', 'auto', 'full'];
+
+/**
+ * Why a harness can't take a thread for its permission mode, or null when it can. Cloudroom narrows
+ * a mode the new harness lacks to a narrower one, or refuses the move, so a lane must offer the
+ * thread's own mode. A thread whose mode isn't known takes only a harness offering every mode.
+ * Modes the machine didn't report are not checked.
+ */
+export function permissionWhy(modes: readonly string[] | null | undefined, mode: string | null): string | null {
+  if (!modes?.length) return null;
+  if (mode) return modes.includes(mode) ? null : `its harness does not support ${mode} permission`;
+  return PERMISSION_MODES.every((m) => modes.includes(m)) ? null : `its harness supports only ${modes.join(' and ')} permission, and this thread’s mode isn’t known`;
+}
 
 /** An ACP runtime (Hermes, OpenCode, ...): Cloudroom doesn't say which account it spends. */
 export function isAcp(provider: string): boolean {
@@ -734,7 +754,11 @@ export class GovernorCore {
     }
   }
 
-  presetCandidates(preset: Preset, host: string | null = null, catalog?: Map<string, CatalogModel[]>, current?: Lane | null): { lane: Lane; preset: string; stepDown: boolean; usable: boolean; why: string | null }[] {
+  /**
+   * `mode` is the thread's permission mode (null: not known); leave it out only for a view of a
+   * preset not tied to a thread. A lane whose harness lacks it on the machine can't be used.
+   */
+  presetCandidates(preset: Preset, host: string | null = null, catalog?: Map<string, CatalogModel[]>, current?: Lane | null, mode?: string | null): { lane: Lane; preset: string; stepDown: boolean; usable: boolean; why: string | null }[] {
     const out: { lane: Lane; preset: string; stepDown: boolean; usable: boolean; why: string | null }[] = [];
     const visit = (p: Preset, stepDown: boolean) => {
       const needs = presetNeeds(p);
@@ -751,7 +775,7 @@ export class GovernorCore {
           if (!match) why = models ? 'Unavailable on this thread’s machine' : 'Could not verify availability on this thread’s machine';
           else {
             lane = { ...lane, model: match.model };
-            why = this.laneKind(lane, host) === 'unverified' ? 'its account is unknown' : laneFits(this.db, lane, needs, match).why;
+            why = this.laneKind(lane, host) === 'unverified' ? 'its account is unknown' : (laneFits(this.db, lane, needs, match).why ?? (mode === undefined ? null : permissionWhy(match.permissionModes, mode)));
           }
         } else if (this.allProviderIds && !this.allProviderIds.has(lane.provider)) why = `${lane.provider} was removed from Cloudroom`;
         else if (this.readyProviders && !this.readyProviders.has(lane.provider)) why = `${lane.provider} is not ready`;
@@ -787,7 +811,7 @@ export class GovernorCore {
     const host = input.hostId ?? null;
     const current: Lane = { provider: input.providerId, model: input.model };
     const catalog = await this.catalogForPreset(input.threadId, preset, host);
-    const candidates = this.presetCandidates(preset, host, catalog, current);
+    const candidates = this.presetCandidates(preset, host, catalog, current, input.permissionMode ?? null);
     if (catalog && !catalog.get(current.provider)?.length && candidates.some(c => covers(c.lane, current))) return null;
     const cands = candidates.filter(c => c.usable);
     if (!cands.length) return null;
@@ -890,12 +914,16 @@ export class GovernorCore {
     return c?.pinned === 1;
   }
 
+  /** The last list each machine gave for a harness, by "host provider" (in memory only). */
+  private lastLists = new Map<string, CatalogModel[]>();
+
   /**
    * The lane held work should move to, and a note for every alternative: why it qualifies or not.
    * Alternatives are its home, the home policy's fallbacks, then spread_lanes. Each is checked on
    * the thread's own machine when Cloudroom can say (its model listed there, the list readable,
    * the thread's permission mode supported). When it can't, a spread lane is unknown and never
-   * chosen; its own lanes are judged as before, except that a model known only from threads someone
+   * chosen. Its own lanes go by the list its machine last gave, and fail without one; only a
+   * thread with no machine to ask has them judged as before, except that a model known only from threads someone
    * started by hand is not proof the lane runs. A lane whose account is unknown is never a target
    * (home is always allowed back). Of those that qualify, agent work (P2, P3) takes a local lane
    * with a free slot first; then the most slack per day to the reset, then a lane with no account limit, in order.
@@ -917,11 +945,13 @@ export class GovernorCore {
       } catch {
         catalog = undefined;
       }
-      // Nothing at all (the thread has no machine yet, or none could be asked): its own fallbacks
-      // are judged as before, without the machine; a spread lane is unknown. A list missing for
-      // one provider while others came back is a failure there.
+      // Nothing at all: with no machine to ask, its own fallbacks are judged as before and a spread
+      // lane is unknown. A machine that is known but answered nothing is a failure there, as is a
+      // list missing for one provider while others came back.
       if (catalog && catalog.size === 0) catalog = undefined;
+      for (const [provider, models] of catalog ?? []) if (host && models.length) this.lastLists.set(`${host} ${provider}`, models);
     }
+    const asked = !!this.port.threadCatalog && host !== null;
     const mode = input.permissionMode ?? null;
     const notes: string[] = [];
     const ok: { lane: Lane; order: number; local: boolean; score: number | null }[] = [];
@@ -931,15 +961,16 @@ export class GovernorCore {
       if (!sameLane(lane, home) && this.laneKind(lane, host) === 'unverified') why = 'its account is unknown';
       else if (!catalog && spread(listed)) why = 'could not be verified on this thread’s machine';
       else if (!catalog && this.readyProviders && !this.readyProviders.has(lane.provider)) why = `${lane.provider} is not ready`;
-      else if (catalog) {
-        const models = catalog.get(lane.provider);
+      else if (catalog || asked) {
+        // When the machine answered nothing, its own fallbacks go by the list last read there, if any.
+        const models = catalog ? catalog.get(lane.provider) : this.lastLists.get(`${host} ${lane.provider}`);
         const usable = models?.filter((m) => !m.selectedOnly);
         const match = lane.model ? usable?.find((m) => m.model === lane.model) : (usable?.find((m) => m.isDefault) ?? usable?.[0]);
         if (!models) why = 'its model list could not be read on this thread’s machine';
         else if (!match) why = 'not available on this thread’s machine';
         else {
           lane = { ...lane, model: match.model };
-          if (mode && match.permissionModes?.length && !match.permissionModes.includes(mode)) why = `it does not support ${mode} permission`;
+          why = permissionWhy(match.permissionModes, mode);
         }
       } else if (this.seenOnlyOnThreads(lane)) why = 'seen only on threads started by hand, so not known to run here';
       if (!why) {
@@ -2396,45 +2427,57 @@ export class GovernorCore {
   }
 
   /**
-   * Move a thread to another lane by hand, for its next start. Its home stays where it was, so it
-   * goes back once home has room, as after any move. Pinned threads can be moved this way too:
-   * the person chose it.
+   * Move a thread to another lane by hand, for its next start. It is an explicit choice, so it pins
+   * the thread: neither its preset nor a return home moves it again, until it is given a preset.
+   * Choosing the lane it is on pins it there. `was` (an undo) puts back the pin and home it had.
    */
-  async moveThread(threadId: string, target: Lane, by: string): Promise<void> {
+  async moveThread(threadId: string, target: Lane, by: string, was?: HandState): Promise<void> {
     const row = this.db.prepare(`SELECT provider, model FROM thread_class WHERE thread_id = ?`).get(threadId) as { provider: string | null; model: string | null } | undefined;
     if (!row?.provider) throw new Error('the governor has not seen this thread start yet');
     const current: Lane = { provider: row.provider, model: row.model };
-    if (sameLane(current, target)) return;
-    if (this.threadPreset(threadId) && this.port.threadCatalog) {
+    if (sameLane(current, target)) {
+      this.setHandState(threadId, current, was);
+      this.event('lane_manual', { thread_id: threadId, detail: `${was ? 'put back' : 'kept'} on ${laneName(current)} (${by})` });
+      return;
+    }
+    if (this.port.threadCatalog) {
       const catalog = await this.port.threadCatalog(threadId, [target.provider], this.threadHost(threadId));
       const listed = catalog.get(target.provider);
       const models = listed?.length ? listed.filter(m => !m.selectedOnly) : undefined;
       if (!models) throw new Error("Could not verify availability on this thread’s machine");
       const model = target.model ? models?.find(m => m.model === target.model) : models?.find(m => m.isDefault) ?? models?.[0];
       if (!model) throw new Error('Model unavailable on this thread’s machine');
+      const refused = permissionWhy(model.permissionModes, this.threadPermissionMode(threadId));
+      if (refused) throw new Error(refused);
       target = { provider: target.provider, model: model.model };
     }
     const pick = await this.concreteLane(target);
     if (!pick) throw new Error(`${target.provider}'s model list hasn't been read yet, so there is no model to pick`);
     target = pick;
     await this.port.updateThread(threadId, target.provider, target.model);
-    const now = this.clock.now();
+    this.setHandState(threadId, target, was);
+    this.event('moved_by_hand', { thread_id: threadId, detail: `${laneName(current)} → ${laneName(target)} (${by})` });
+  }
+
+  /** Whether a thread is pinned, and the home it would go back to: what a move by hand replaces. */
+  handState(threadId: string): HandState {
+    const c = this.db.prepare(`SELECT pinned FROM thread_class WHERE thread_id = ?`).get(threadId) as { pinned: number } | undefined;
     const lane = this.laneRow(threadId);
-    const home: Lane = lane ? { provider: lane.home_provider, model: lane.home_model } : current;
+    return { pinned: c?.pinned === 1, home: lane ? { provider: lane.home_provider, model: lane.home_model } : null };
+  }
+
+  private setHandState(threadId: string, lane: Lane, was: HandState = { pinned: true, home: null }): void {
     this.db.transaction(() => {
-      this.db.prepare(`UPDATE thread_class SET provider = ?, model = ? WHERE thread_id = ?`).run(target.provider, target.model, threadId);
-      if (sameLane(target, home)) this.db.prepare(`DELETE FROM thread_lanes WHERE thread_id = ?`).run(threadId);
-      else
+      this.db.prepare(`UPDATE thread_class SET provider = ?, model = ?, pinned = ? WHERE thread_id = ?`).run(lane.provider, lane.model, was.pinned ? 1 : 0, threadId);
+      this.db.prepare(`DELETE FROM thread_lanes WHERE thread_id = ?`).run(threadId);
+      if (was.home && !sameLane(was.home, lane))
         this.db
           .prepare(
             `INSERT INTO thread_lanes (thread_id, home_provider, home_model, current_provider, current_model, since, return_ok_ticks, last_tick_at)
-             VALUES (?, ?, ?, ?, ?, ?, 0, 0)
-             ON CONFLICT(thread_id) DO UPDATE SET current_provider = excluded.current_provider, current_model = excluded.current_model,
-               since = excluded.since, return_ok_ticks = 0, last_tick_at = 0`,
+             VALUES (?, ?, ?, ?, ?, ?, 0, 0)`,
           )
-          .run(threadId, home.provider, home.model, target.provider, target.model, now);
+          .run(threadId, was.home.provider, was.home.model, lane.provider, lane.model, this.clock.now());
     })();
-    this.event('moved_by_hand', { thread_id: threadId, detail: `${laneName(current)} → ${laneName(target)} (${by})` });
   }
 
   /**

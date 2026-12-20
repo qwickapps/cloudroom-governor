@@ -91,10 +91,21 @@ describe('lane spreading (#21)', () => {
     });
     expect((await core.decide(review('r'))).action).toBe('wait');
     expect(cloud.moved).toEqual([]);
-    expect(events(core, 'no_lane')[0]!.detail).toMatch(/acp-antigravity \(gemini-3-pro\): it does not support auto permission/);
+    expect(events(core, 'no_lane')[0]!.detail).toMatch(/acp-antigravity \(gemini-3-pro\): its harness does not support auto permission/);
     // The same lane takes a thread whose mode it supports.
     expect((await core.decide(review('s', { permissionMode: 'full' }))).action).toBe('wait');
     expect(cloud.moved).toEqual([{ threadId: 's', providerId: 'acp-antigravity', model: 'gemini-3-pro' }]);
+  });
+
+  it("applies the #23 rule when the thread's permission mode isn't known: only a harness with every mode", async () => {
+    const { core, cloud } = await held({
+      ...HEALTHY,
+      'acp-hermes-agent': 'error',
+      'acp-antigravity': [{ model: 'gemini-3-pro', isDefault: true, permissionModes: ['accept-edits', 'full'] }],
+    });
+    expect((await core.decide(review('r', { permissionMode: null }))).action).toBe('wait');
+    expect(cloud.moved).toEqual([]);
+    expect(events(core, 'no_lane')[0]!.detail).toMatch(/acp-antigravity \(gemini-3-pro\): its harness supports only accept-edits and full permission, and this thread’s mode isn’t known/);
   });
 
   it("rejects a lane whose model is not on the thread's machine, with that reason", async () => {
@@ -154,10 +165,30 @@ describe('lane spreading (#21)', () => {
       expect(detail).toMatch(/acp-antigravity \(gemini-3-pro\): could not be verified on this thread’s machine/);
     });
 
-  it("still judges a policy's own fallbacks as before when the machine can't be asked", async () => {
+  it("still judges a policy's own fallbacks as before when the thread has no machine to ask", async () => {
     const { core, cloud } = await held(HEALTHY, `${QWEN}, ${AG}`, 10);
     Object.assign(cloud, { threadCatalog: async () => new Map() });
-    await core.decide(review('r'));
+    await core.decide(review('r', { hostId: null }));
     expect(cloud.moved).toEqual([{ threadId: 'r', providerId: 'codex', model: 'gpt-6-astra' }]);
+  });
+
+  it('does not choose its only fallback blindly when the list of that harness fails on the machine', async () => {
+    const { core, cloud } = await held({ codex: 'error' }, '', 10);
+    expect((await core.decide(review('r'))).action).toBe('wait');
+    expect(cloud.moved).toEqual([]);
+    expect(events(core, 'no_lane')[0]!.detail).toMatch(/codex: its model list could not be read on this thread’s machine/);
+  });
+
+  it('uses the list it last read there for its own fallback, permission mode included, when a later read fails', async () => {
+    const machine: Machine = { codex: [{ model: 'gpt-6-astra', isDefault: true, permissionModes: ['accept-edits', 'auto'] }] };
+    const { core, cloud } = await held(machine, '', 10);
+    await core.decide(review('r'));
+    expect(cloud.moved).toHaveLength(1);
+    machine.codex = 'error';
+    await core.decide(review('s'));
+    expect(cloud.moved[1]).toEqual({ threadId: 's', providerId: 'codex', model: 'gpt-6-astra' });
+    await core.decide(review('u', { permissionMode: 'full' }));
+    expect(cloud.moved).toHaveLength(2);
+    expect(events(core, 'no_lane').at(-1)!.detail).toMatch(/its harness does not support full permission/);
   });
 });

@@ -2,7 +2,7 @@
 // Applying one records what undoes it; a change from an agent or from Ask waits as a proposal
 // until someone applies it on the page. Undo applies the recorded inverse.
 
-import { laneName, type GovernorCore } from './governor.js';
+import { laneName, type GovernorCore, type HandState } from './governor.js';
 import { checkLane, type Snapshot } from './insight.js';
 import { PRIORITY_NAMES, SETTING_LABELS, laneLabel } from './labels.js';
 import { deletePolicy, getPolicy, PolicyError, upsertPolicy, type Lane } from './policies.js';
@@ -19,7 +19,8 @@ export type ChangeOp =
   | { kind: 'presetDelete'; id: string }
   | { kind: 'threadPriority'; threadId: string; priority: Priority; reason?: string | null }
   | { kind: 'threadPreset'; threadId: string; preset: string | null }
-  | { kind: 'threadMove'; threadId: string; provider: string; model: string | null }
+  /** `was` is set only on the undo of a move: the pin and home to put back. A move asked for pins the thread. */
+  | { kind: 'threadMove'; threadId: string; provider: string; model: string | null; was?: HandState }
   | { kind: 'source'; id: string; sourceKind: SourceKind; quota_provider?: string | null };
 
 export type ChangeStatus = 'proposed' | 'applied' | 'undone' | 'discarded';
@@ -322,7 +323,7 @@ function inverseOf(core: GovernorCore, op: ChangeOp): ChangeOp | null {
       return { kind: 'threadPreset', threadId: op.threadId, preset: core.threadPreset(op.threadId) };
     case 'threadMove': {
       const l = core.threadLane(op.threadId);
-      return l ? { kind: 'threadMove', threadId: op.threadId, provider: l.provider, model: l.model } : null;
+      return l ? { kind: 'threadMove', threadId: op.threadId, provider: l.provider, model: l.model, was: core.handState(op.threadId) } : null;
     }
     case 'source': {
       const prev = getSource(db, op.id);
@@ -388,7 +389,7 @@ export async function applyOps(core: GovernorCore, ops: ChangeOp[], by: string):
   for (const op of ops) {
     if (op.kind !== 'threadMove') continue;
     try {
-      await core.moveThread(op.threadId, { provider: op.provider, model: op.model }, by);
+      await core.moveThread(op.threadId, { provider: op.provider, model: op.model }, by, op.was);
     } catch (err) {
       throw new ChangeError(`couldn't move the thread: ${err instanceof Error ? err.message : String(err)}`);
     }

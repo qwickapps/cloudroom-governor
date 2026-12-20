@@ -454,16 +454,16 @@ function WhyPanel({ threadId, listed, presets, titles, go, onOpen, onRemoved }: 
             </div>
             {okAlts.map((a) => (
               <div className="op-option" key={`${a.lane.provider}:${a.lane.model}`}>
-                <div className="op-h3">Use {laneLabel(a.lane)} this time</div>
+                <div className="op-h3">Use {laneLabel(a.lane)}</div>
                 <div className="op-small">
-                  {a.why || 'It has room now.'} It goes back to {e.lane ? laneLabel(e.lane) : 'its own model'} when that has room.
+                  {a.why || 'It has room now.'} It stays there until you give it a preset or another model.
                 </div>
                 <button
                   type="button"
                   className="op-btn"
                   disabled={!!busy}
                   onClick={() =>
-                    void apply('move', `${name}: started on ${laneLabel(a.lane)} this time`, [{ kind: 'threadMove', threadId, provider: a.lane.provider, model: a.lane.model }], `Moved to ${laneLabel(a.lane)}. It starts there when Cloudroom sends its next message. This shows in History.`)
+                    void apply('move', `${name}: moved to ${laneLabel(a.lane)} by hand`, [{ kind: 'threadMove', threadId, provider: a.lane.provider, model: a.lane.model }], `Moved to ${laneLabel(a.lane)}. It starts there when Cloudroom sends its next message, and stays there. This shows in History.`)
                   }
                 >
                   {busy === 'move' ? 'Moving…' : `Start on ${laneLabel(a.lane).split(' (')[0]}`}

@@ -198,6 +198,8 @@ slack per day to the reset of its tightest window, then lanes with no account li
 order listed. A thread away from home goes back once home has been eligible for `return_ticks`
 checks at least `return_tick_gap_ms` apart and it has been away `min_dwell_ms`. Moves use
 `threads.update` with `idleSessionOnly`, at a turn boundary, so a running turn is never cut.
+A move asked for by hand (Choose model, or a `threadMove` change) pins the thread too; undoing it
+puts back the pin and home it had, and giving the thread a preset unpins it.
 Never moved: a thread whose provider or model was picked, for its whole life (a message with
 `executionSources` explicit, including the first one at spawn, pins the thread), a thread
 switched by hand (one the governor moved that arrives on a lane it didn't pick, including

@@ -1013,7 +1013,7 @@ export function createPlugin(options: PluginOptions = {}) {
           scoped: !!catalog,
           presets: all.map((p) => {
             // A list that couldn't be read is unknown, never absent: it is counted apart.
-            const lanes = core.presetCandidates(p, host, catalog, current).filter((x) => !x.stepDown).map((x) => ({ lane: x.lane, usable: x.usable, why: x.why, unknown: !x.usable && /^Could not verify/.test(x.why ?? '') }));
+            const lanes = core.presetCandidates(p, host, catalog, current, core.threadPermissionMode(threadId)).filter((x) => !x.stepDown).map((x) => ({ lane: x.lane, usable: x.usable, why: x.why, unknown: !x.usable && /^Could not verify/.test(x.why ?? '') }));
             return { id: p.id, name: p.name, usable: lanes.filter((l) => l.usable).length, unknown: lanes.filter((l) => l.unknown).length, total: lanes.length, lanes };
           }),
         };
