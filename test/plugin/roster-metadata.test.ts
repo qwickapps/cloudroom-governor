@@ -1,0 +1,186 @@
+// Tier metadata from the plugin that started a thread (tier_metadata_plugins). On a thread's first
+// dispatch only, if Cloudroom stamped the thread's origin as a listed plugin, Optimus reads that
+// plugin's metadata namespace for the thread and takes priority 1|2, a preset among the four
+// standard ones, and a role. Precedence: a manual override or an existing class > this plugin's own
+// metadata > the origin plugin's metadata > the existing rules. 'roster' is a fixture id.
+import { createFakePluginHost, makeMessageDispatchHookContext } from '@cloudroom-dev/plugin-sdk/testing';
+import { describe, expect, it } from 'vitest';
+import { createPlugin } from '../../server.js';
+import { FakeClock } from '../helpers.js';
+import { TEST_POLICIES } from '../fixtures/example-policies.js';
+
+type Meta = Record<string, unknown>;
+
+async function load(opts: { trusted?: string[] } = { trusted: ['roster'] }) {
+  const clock = new FakeClock();
+  // metadata[threadId][pluginId]
+  const metadata = new Map<string, Map<string, Meta>>();
+  const reads: { threadId: string; pluginId: string }[] = [];
+  const failing = new Set<string>();
+  const host = createFakePluginHost({
+    pluginId: 'usage-governor',
+    sdk: {
+      threads: {
+        getPluginMetadata: ({ threadId, pluginId }: { threadId: string; pluginId?: string }) => {
+          const plugin = pluginId ?? 'usage-governor';
+          reads.push({ threadId, pluginId: plugin });
+          if (failing.has(`${threadId}:${plugin}`)) throw new Error('metadata read failed');
+          return metadata.get(threadId)?.get(plugin) ?? {};
+        },
+        stop: () => ({ ok: true }),
+        send: () => ({ ok: true }),
+        events: { list: () => [] },
+      } as never,
+      system: { providerStates: () => ({ providers: [{ providerId: 'opencode', status: 'ready' }] }), usageLimits: () => ({}) } as never,
+    },
+  });
+  await createPlugin({ clock, complete: null, seedPolicies: TEST_POLICIES })(host.bb);
+  if (opts.trusted?.length) {
+    const r = (await host.harness.callRpc('settings.update', { tier_metadata_plugins: opts.trusted })) as { ok: boolean; error: string | null };
+    expect(r).toMatchObject({ ok: true });
+  }
+  const hook = host.harness.registrations.hooks['message.dispatch']!;
+  const set = (threadId: string, pluginId: string, m: Meta) => {
+    const per = metadata.get(threadId) ?? new Map<string, Meta>();
+    per.set(pluginId, m);
+    metadata.set(threadId, per);
+  };
+  /** A first message: `stamped` is the thread's server-stamped origin, `claimed` the message's own. */
+  const dispatch = (id: string, o: { stamped?: string | null; claimed?: string | null } = {}) =>
+    hook(
+      makeMessageDispatchHookContext({
+        thread: { id, title: id, parentThreadId: null, originPluginId: o.stamped ?? null },
+        requestedExecution: { providerId: 'opencode', model: 'qwen3-coder-30b' },
+        parentThreadId: null,
+        originPluginId: o.claimed ?? null,
+      }),
+    );
+  const row = (id: string) =>
+    host.bb.storage.database().prepare(`SELECT priority, role, preset, source FROM thread_class WHERE thread_id = ?`).get(id) as
+      | { priority: number; role: string; preset: string | null; source: string }
+      | undefined;
+  const defaults = async () => {
+    const s = ((await host.harness.callRpc('settings.get', null)) as { settings: { default_preset: string | null; default_priority: number } }).settings;
+    // An empty default_preset means a new thread gets no preset.
+    return { preset: s.default_preset || null, priority: s.default_priority };
+  };
+  const rosterReads = () => reads.filter((r) => r.pluginId === 'roster');
+  return { host, set, dispatch, row, defaults, reads, rosterReads, failing, clock };
+}
+
+const ROSTER: Meta = { priority: 1, preset: 'smart', role: 'interactive', other: 'ignored', budget: 9 };
+
+describe('tier metadata from the origin plugin', () => {
+  it('is a setting, empty by default, editable like the origin lists', async () => {
+    const t = await load({ trusted: [] });
+    const s = (await t.host.harness.callRpc('settings.get', null)) as { settings: { tier_metadata_plugins: string[] }; defaults: { tier_metadata_plugins: string[] } };
+    expect(s.defaults.tier_metadata_plugins).toEqual([]);
+    expect(s.settings.tier_metadata_plugins).toEqual([]);
+    expect(await t.host.harness.callRpc('settings.update', { tier_metadata_plugins: ['Not An Id'] })).toMatchObject({ ok: false });
+  });
+
+  it("uses a trusted origin's priority, preset and role on the first dispatch, and nothing else", async () => {
+    const t = await load();
+    t.set('a', 'roster', ROSTER);
+    await t.dispatch('a', { stamped: 'roster' });
+    expect(t.row('a')).toMatchObject({ priority: 1, role: 'interactive', preset: 'smart' });
+    expect(t.row('a')!.source).toMatch(/roster/);
+    expect(t.rosterReads()).toEqual([{ threadId: 'a', pluginId: 'roster' }]);
+  });
+
+  it('reads nothing from a plugin when the list is empty (the default)', async () => {
+    const t = await load({ trusted: [] });
+    t.set('a', 'roster', ROSTER);
+    await t.dispatch('a', { stamped: 'roster' });
+    expect(t.rosterReads()).toEqual([]);
+    expect(t.row('a')).toMatchObject({ source: 'default', preset: (await t.defaults()).preset });
+  });
+
+  for (const [label, o] of [
+    ['an untrusted origin', { stamped: 'other' }],
+    ['no origin', { stamped: null }],
+    ["the message's own origin claim (not the thread's stamp)", { stamped: null, claimed: 'roster' }],
+  ] as const)
+    it(`ignores identical metadata from ${label}`, async () => {
+      const t = await load();
+      t.set('a', 'roster', ROSTER);
+      t.set('a', 'other', ROSTER);
+      await t.dispatch('a', o);
+      expect(t.reads.filter((r) => r.pluginId !== 'usage-governor')).toEqual([]);
+      expect(t.row('a')).toMatchObject({ source: 'default', preset: (await t.defaults()).preset });
+    });
+
+  it('falls back to the existing rules when the read fails, and still decides', async () => {
+    const t = await load();
+    t.set('a', 'roster', ROSTER);
+    t.failing.add('a:roster');
+    const d = await t.dispatch('a', { stamped: 'roster' });
+    expect(d).toMatchObject({ action: expect.stringMatching(/proceed|wait/) });
+    expect(t.row('a')).toMatchObject({ source: 'default', preset: (await t.defaults()).preset });
+  });
+
+  for (const priority of [0, 3, '1', '2', 1.5, null])
+    it(`ignores priority ${JSON.stringify(priority)} (only 1 or 2 counts)`, async () => {
+      const t = await load();
+      t.set('a', 'roster', { priority, preset: 'smart', role: 'loop' });
+      await t.dispatch('a', { stamped: 'roster' });
+      const r = t.row('a')!;
+      expect(r.priority).toBe((await t.defaults()).priority);
+      expect(r.priority).not.toBe(0);
+      expect(r.source).toBe('default');
+    });
+
+  it('uses the default preset for an unknown preset, or one outside the four standard ones', async () => {
+    const t = await load();
+    await t.host.harness.callRpc('presets.upsert', { id: 'custom', name: 'Custom', lanes: 'opencode:qwen3-coder-30b' });
+    t.set('a', 'roster', { priority: 2, preset: 'no-such-preset' });
+    t.set('b', 'roster', { priority: 2, preset: 'custom' });
+    await t.dispatch('a', { stamped: 'roster' });
+    await t.dispatch('b', { stamped: 'roster' });
+    const { preset } = await t.defaults();
+    expect(t.row('a')).toMatchObject({ priority: 2, preset });
+    expect(t.row('b')).toMatchObject({ priority: 2, preset });
+  });
+
+  it('takes worker for a role outside interactive, worker and loop', async () => {
+    const t = await load();
+    t.set('a', 'roster', { priority: 2, role: 'director' });
+    t.set('b', 'roster', { priority: 2, role: 'loop' });
+    await t.dispatch('a', { stamped: 'roster' });
+    await t.dispatch('b', { stamped: 'roster' });
+    expect(t.row('a')).toMatchObject({ priority: 2, role: 'worker' });
+    expect(t.row('b')).toMatchObject({ priority: 2, role: 'loop' });
+  });
+
+  it("lets this plugin's own metadata win over the origin plugin's", async () => {
+    const t = await load();
+    t.set('a', 'roster', ROSTER);
+    t.set('a', 'usage-governor', { priority: 2, preset: 'lightweight' });
+    await t.dispatch('a', { stamped: 'roster' });
+    expect(t.row('a')).toMatchObject({ priority: 2, preset: 'lightweight', source: 'thread metadata' });
+  });
+
+  it('does not read a known thread again', async () => {
+    const t = await load();
+    t.set('a', 'roster', { priority: 2 });
+    await t.dispatch('a', { stamped: 'roster' });
+    t.set('a', 'roster', { priority: 1 });
+    await t.dispatch('a', { stamped: 'roster' });
+    expect(t.rosterReads()).toHaveLength(1);
+    expect(t.row('a')).toMatchObject({ priority: 2 });
+  });
+
+  it('keeps a manual priority or preset set before the first dispatch', async () => {
+    const t = await load();
+    t.set('p', 'roster', ROSTER);
+    t.set('q', 'roster', ROSTER);
+    await t.host.harness.callRpc('threads.setPriority', { threadId: 'p', priority: 2, reason: 'by hand' });
+    await t.host.harness.callRpc('threads.setPreset', { threadId: 'q', preset: 'lightweight' });
+    await t.dispatch('p', { stamped: 'roster' });
+    await t.dispatch('q', { stamped: 'roster' });
+    expect(t.row('p')).toMatchObject({ priority: 2, source: 'set by hand' });
+    expect(t.row('q')).toMatchObject({ preset: 'lightweight' });
+    expect(t.row('q')!.priority).not.toBe(1);
+    expect(t.rosterReads()).toEqual([]);
+  });
+});
