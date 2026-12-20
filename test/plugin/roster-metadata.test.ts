@@ -3,7 +3,7 @@
 // plugin's metadata namespace for the thread and takes priority 1|2, a preset among the four
 // standard ones, and a role. Precedence: a manual override or an existing class > this plugin's own
 // metadata > the origin plugin's metadata > the existing rules. 'roster' is a fixture id.
-import { createFakePluginHost, makeMessageDispatchHookContext } from '@cloudroom-dev/plugin-sdk/testing';
+import { createFakePluginHost, makeMessageDispatchHookContext, makeThreadResponse } from '@cloudroom-dev/plugin-sdk/testing';
 import { describe, expect, it } from 'vitest';
 import { createPlugin } from '../../server.js';
 import { FakeClock } from '../helpers.js';
@@ -65,7 +65,19 @@ async function load(opts: { trusted?: string[] } = { trusted: ['roster'] }) {
     return { preset: s.default_preset || null, priority: s.default_priority };
   };
   const rosterReads = () => reads.filter((r) => r.pluginId === 'roster');
-  return { host, set, dispatch, row, defaults, reads, rosterReads, failing, clock };
+  const ownReads = () => reads.filter((r) => r.pluginId === 'usage-governor');
+  const event = (name: 'thread.idle' | 'thread.archived' | 'thread.deleted', id: string) =>
+    host.harness.emitThreadEvent(name, { thread: makeThreadResponse({ id, status: 'idle' }) } as never);
+  const setting = async (patch: Record<string, unknown>) =>
+    expect(await host.harness.callRpc('settings.update', patch)).toMatchObject({ ok: true });
+  /** One pass of the control loop (it prunes old rows on its first pass). */
+  const tick = async () => {
+    const svc = host.harness.runService('control-loop');
+    await new Promise((r) => setTimeout(r, 20));
+    svc.controller.abort();
+    await svc.done;
+  };
+  return { host, set, dispatch, row, defaults, reads, rosterReads, ownReads, failing, clock, event, setting, tick };
 }
 
 const ROSTER: Meta = { priority: 1, preset: 'smart', role: 'interactive', other: 'ignored', budget: 9 };
@@ -170,20 +182,97 @@ describe('tier metadata from the origin plugin', () => {
     expect(t.row('a')).toMatchObject({ priority: 2 });
   });
 
-  it('keeps a manual priority or preset set before the first dispatch', async () => {
+  it('keeps a manual priority set before the first dispatch, and reads nothing for it', async () => {
     const t = await load();
     t.set('p', 'roster', ROSTER);
-    // Roster's priority (2) differs from the default (1), so using it would show.
-    t.set('q', 'roster', { ...ROSTER, priority: 2 });
     await t.host.harness.callRpc('threads.setPriority', { threadId: 'p', priority: 2, reason: 'by hand' });
-    await t.host.harness.callRpc('threads.setPreset', { threadId: 'q', preset: 'lightweight' });
     await t.dispatch('p', { stamped: 'roster' });
-    await t.dispatch('q', { stamped: 'roster' });
     expect(t.row('p')).toMatchObject({ priority: 2, source: 'set by hand' });
-    expect(t.row('q')).toMatchObject({ preset: 'lightweight' });
-    expect(t.row('q')!.priority).toBe((await t.defaults()).priority);
-    expect(t.row('q')!.priority).not.toBe(2);
-    expect(t.row('q')!.source).not.toMatch(/roster/);
     expect(t.rosterReads()).toEqual([]);
+    expect(t.ownReads()).toEqual([]);
+  });
+
+  it('lets a manual preset set before the first dispatch override only the preset; priority still follows metadata', async () => {
+    const t = await load();
+    // Roster's priority (2) differs from the default (1), so using it shows.
+    t.set('q', 'roster', { ...ROSTER, priority: 2 });
+    await t.host.harness.callRpc('threads.setPreset', { threadId: 'q', preset: 'lightweight' });
+    await t.dispatch('q', { stamped: 'roster' });
+    expect(t.row('q')).toMatchObject({ priority: 2, role: 'interactive', preset: 'lightweight' });
+    expect(t.row('q')!.source).toMatch(/roster/);
+    expect(t.rosterReads()).toEqual([{ threadId: 'q', pluginId: 'roster' }]);
+  });
+
+  for (const priority of [0, 3])
+    it(`still applies a valid standard preset when priority ${priority} is rejected (intended)`, async () => {
+      const t = await load();
+      t.set('a', 'roster', { priority, preset: 'smart' });
+      await t.dispatch('a', { stamped: 'roster' });
+      expect(t.row('a')).toMatchObject({ priority: (await t.defaults()).priority, source: 'default', preset: 'smart' });
+    });
+});
+
+// A thread's class row is removed when it is archived and by the retention prune. Coming back must
+// not re-read metadata: that could lift a manual P3 to P1, or take a preset back off it.
+describe('a thread seen before', () => {
+  it('keeps its manual priority and preset after it is archived and comes back, reading no metadata', async () => {
+    const t = await load();
+    t.set('a', 'roster', { priority: 2 });
+    await t.host.harness.callRpc('threads.setPriority', { threadId: 'a', priority: 3, reason: 'by hand' });
+    await t.host.harness.callRpc('threads.setPreset', { threadId: 'a', preset: 'lightweight' });
+    await t.dispatch('a', { stamped: 'roster' });
+    await t.event('thread.archived', 'a');
+    expect(t.row('a')).toBeUndefined();
+
+    t.set('a', 'roster', ROSTER);
+    t.set('a', 'usage-governor', { priority: 1, preset: 'super-smart' });
+    const before = t.reads.length;
+    await t.dispatch('a', { stamped: 'roster' });
+    expect(t.row('a')).toMatchObject({ priority: 3, role: 'loop', source: 'set by hand', preset: 'lightweight' });
+    expect(t.reads.slice(before)).toEqual([]);
+  });
+
+  it('keeps a metadata class it got before, after it is archived and comes back', async () => {
+    const t = await load();
+    t.set('a', 'roster', { priority: 2, preset: 'smart' });
+    await t.dispatch('a', { stamped: 'roster' });
+    await t.event('thread.archived', 'a');
+    t.set('a', 'roster', ROSTER);
+    const before = t.reads.length;
+    await t.dispatch('a', { stamped: 'roster' });
+    expect(t.row('a')).toMatchObject({ priority: 2, preset: 'smart' });
+    expect(t.reads.slice(before)).toEqual([]);
+  });
+
+  it('keeps its class and manual preset after the retention prune, even once its origin is trusted', async () => {
+    const t = await load({ trusted: [] });
+    await t.setting({ p3_origin_plugins: ['roster'] });
+    await t.host.harness.callRpc('threads.setPreset', { threadId: 'a', preset: 'lightweight' });
+    await t.dispatch('a', { stamped: 'roster' });
+    expect(t.row('a')).toMatchObject({ priority: 3, preset: 'lightweight' });
+    await t.event('thread.idle', 'a');
+
+    await t.setting({ tier_metadata_plugins: ['roster'] });
+    t.set('a', 'roster', ROSTER);
+    t.clock.advance(15 * 86_400_000);
+    await t.tick();
+    expect(t.row('a')).toBeUndefined();
+
+    const before = t.reads.length;
+    await t.dispatch('a', { stamped: 'roster' });
+    expect(t.row('a')).toMatchObject({ priority: 3, role: 'loop', preset: 'lightweight' });
+    expect(t.reads.slice(before)).toEqual([]);
+  });
+
+  it('forgets it once the thread is deleted', async () => {
+    const t = await load();
+    await t.host.harness.callRpc('threads.setPriority', { threadId: 'a', priority: 3, reason: 'by hand' });
+    await t.dispatch('a', { stamped: 'roster' });
+    await t.event('thread.archived', 'a');
+    await t.event('thread.deleted', 'a');
+    t.set('a', 'roster', ROSTER);
+    await t.dispatch('a', { stamped: 'roster' });
+    expect(t.row('a')).toMatchObject({ priority: 1, preset: 'smart' });
+    expect(t.rosterReads()).toEqual([{ threadId: 'a', pluginId: 'roster' }]);
   });
 });
