@@ -6,6 +6,7 @@
 // known takes only a harness that supports every mode (the #23 rule). Optimus never sets a mode.
 import { describe, expect, it } from 'vitest';
 import { applyNew, ChangeError } from '../../src/core/changes.js';
+import { GovernorCore } from '../../src/core/governor.js';
 import { explain } from '../../src/core/insight.js';
 import { upsertPolicy } from '../../src/core/policies.js';
 import { upsertPreset, type CatalogModel } from '../../src/core/presets.js';
@@ -98,6 +99,18 @@ describe('preset routing respects the thread permission mode (#21)', () => {
     expect(cloud.moved).toEqual([]);
     await move('codex', 'gpt-6-astra');
     expect(cloud.moved).toEqual([{ threadId: 't', providerId: 'codex', model: 'gpt-6-astra' }]);
+  });
+
+  it("leaves a hand move to Cloudroom when the thread's mode isn't known (after a reload)", async () => {
+    const { core, cloud, db, clock } = await fleet('codex:gpt-6-astra');
+    await core.decide(start('auto'));
+    // A reload forgets the modes (kept in memory); the thread hasn't been dispatched since.
+    const reloaded = new GovernorCore(db, cloud, clock);
+    const move = (provider: string, model: string) => applyNew(reloaded, { title: 'by hand', ops: [{ kind: 'threadMove', threadId: 't', provider, model }], note: null, who: 'you', source: 'page' });
+    await move('acp-antigravity', 'gemini-helium');
+    expect(cloud.moved.at(-1)).toEqual({ threadId: 't', providerId: 'acp-antigravity', model: 'gemini-helium' });
+    // The machine is still checked: a model it doesn't list is refused.
+    await expect(move('codex', 'not-there')).rejects.toThrow(/unavailable on this thread’s machine/);
   });
 
   it('never sets a permission mode: a move names only provider, model and effort', async () => {

@@ -2477,7 +2477,10 @@ export class GovernorCore {
       if (!models) throw new Error("Could not verify availability on this thread’s machine");
       const model = target.model ? models?.find(m => m.model === target.model) : models?.find(m => m.isDefault) ?? models?.[0];
       if (!model) throw new Error('Model unavailable on this thread’s machine');
-      const refused = permissionWhy(model.permissionModes, this.threadPermissionMode(threadId));
+      // A person chose it: check the mode when it is known; when it isn't (a reload since the
+      // thread's last message), Cloudroom decides, as it would for a switch in its own picker.
+      const mode = this.threadPermissionMode(threadId);
+      const refused = mode ? permissionWhy(model.permissionModes, mode) : null;
       if (refused) throw new Error(refused);
       target = { provider: target.provider, model: model.model };
     }
