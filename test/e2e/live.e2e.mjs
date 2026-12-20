@@ -189,6 +189,41 @@ try {
       await page.close();
     }
 
+  // A long family: the descendant list scrolls, so it must be reachable by keyboard both ways and
+  // scroll with the arrow keys.
+  for (const action of ['Archive', 'Delete']) {
+    const kids = Array.from({ length: 19 }, (_, i) => `Subagent task number ${i + 1}`);
+    await family({}, kids);
+    const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+    await page.goto(`http://127.0.0.1:${port}/test/e2e/live/index.html?path=threads/lead`);
+    await page.getByRole('button', { name: `${action} thread`, exact: true }).click();
+    const dialog = page.getByRole('dialog', { name: `${action} Release work?` });
+    await dialog.waitFor();
+    await page.waitForTimeout(50);
+    const list = dialog.getByRole('list', { name: 'Descendant threads affected' });
+    check(`${action} with 19 subagents: the list overflows`, await list.evaluate((el) => el.scrollHeight > el.clientHeight));
+    const onList = () => list.evaluate((el) => el === document.activeElement);
+    // From Cancel: Tab to the confirm button, Tab wraps to the list.
+    await page.keyboard.press('Tab');
+    await page.keyboard.press('Tab');
+    check(`${action} with 19 subagents: Tab from the confirm button reaches the list`, await onList(), await page.evaluate(() => document.activeElement?.textContent?.slice(0, 40)));
+    await page.keyboard.press('ArrowDown');
+    await page.keyboard.press('ArrowDown');
+    await page.keyboard.press('PageDown');
+    // Chrome animates keyboard scrolling: wait for it rather than a fixed pause.
+    const scrolled = await page.waitForFunction(() => document.querySelector('.op-confirm-list').scrollTop > 0, null, { timeout: 2000 }).then(() => true, () => false);
+    check(`${action} with 19 subagents: arrow keys scroll the list`, scrolled, String(await list.evaluate((el) => el.scrollTop)));
+    // Back to Cancel, then Shift+Tab reaches the list too.
+    await page.keyboard.press('Tab');
+    check(`${action} with 19 subagents: Tab from the list goes to Cancel`, await page.evaluate(() => document.activeElement?.textContent === 'Cancel'));
+    await page.keyboard.press('Shift+Tab');
+    check(`${action} with 19 subagents: Shift+Tab from Cancel reaches the list`, await onList(), await page.evaluate(() => document.activeElement?.textContent?.slice(0, 40)));
+    const named = await list.evaluate((el) => ({ label: el.getAttribute('aria-label'), tabindex: el.getAttribute('tabindex') }));
+    check(`${action} with 19 subagents: the list has a name and is focusable`, named.label === 'Descendant threads affected' && named.tabindex === '0', JSON.stringify(named));
+    await page.keyboard.press('Escape');
+    await page.close();
+  }
+
   // While Cloudroom works on the request, Escape neither closes the dialog nor reaches the page.
   for (const action of ['Archive', 'Delete']) {
     const actions = await family({ actionDelayMs: 800 });
