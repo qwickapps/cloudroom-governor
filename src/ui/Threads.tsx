@@ -1,5 +1,5 @@
 import { useBbNavigate } from '@cloudroom-dev/plugin-sdk/app';
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import type { ThreadLive } from '../core/activity.js';
 import type { ChangeOp, ChangeRecord } from '../core/changes.js';
 import type { Explanation } from '../core/insight.js';
@@ -73,23 +73,24 @@ export function orderThreads(rows: ListedRow[]): ListedRow[] {
 }
 
 /** Insert each matching thread's ancestry in busy-first order, then visit each family together. */
-function families(rows: ListedRow[], query: string) {
+function families(rows: ListedRow[], matches: ListedRow[]) {
   const byId = new Map(rows.map(row => [row.id, row]));
   const children = new Map<string | null, ListedRow[]>();
   const added = new Set<string>();
+  const visiting = new Set<string>();
   function insert(row: ListedRow) {
     if (added.has(row.id)) return;
     added.add(row.id);
-    const parent = row.parentThreadId && byId.get(row.parentThreadId);
+    visiting.add(row.id);
+    const parent = row.parentThreadId && !visiting.has(row.parentThreadId) && byId.get(row.parentThreadId);
     if (parent) insert(parent);
+    visiting.delete(row.id);
     const key = parent ? parent.id : null;
     const siblings = children.get(key) ?? [];
     siblings.push(row);
     children.set(key, siblings);
   }
-  for (const row of rows) {
-    if (!query || row.title?.toLowerCase().includes(query)) insert(row);
-  }
+  for (const row of matches) insert(row);
   const result: { row: ListedRow; depth: number }[] = [];
   function visit(parent: string | null, depth: number) {
     for (const row of children.get(parent) ?? []) {
@@ -109,19 +110,27 @@ export function Threads({ go, selected }: { go: Go; selected: string | null }) {
   const [find, setFind] = useState('');
   const rows = orderThreads(all.data ?? []);
   const q = find.trim().toLowerCase();
-  const shown = families(rows, q);
-  const live = useThreadLive(shown.slice(0, 40).map(({ row }) => row.id));
+  const matches = q ? rows.filter(t => t.title?.toLowerCase().includes(q)) : rows;
+  const shown = families(rows, matches);
+  const titles = new Map(rows.map(t => [t.id, shortTitle(t.title)]));
+  const live = useThreadLive(matches.slice(0, 40).map(row => row.id));
+  const [selection, setSelection] = useState({ query: q, id: null as string | null });
+  const [notice, setNotice] = useState('');
+  const previouslyShown = selection.query === q && matches.some(t => t.id === selection.id);
+  const defaultId = previouslyShown ? selection.id : matches[0]?.id ?? null;
+  if (selection.query !== q || selection.id !== defaultId) setSelection({ query: q, id: defaultId });
   if (!all.data) {
     const err = all.error;
     return <main className="op-main">{err ? <ErrorNote error={`Couldn't load: ${err}`} /> : <Loading lines={6} />}</main>;
   }
-  const current = selected ?? shown[0]?.row.id ?? null;
+  const current = selected ?? defaultId;
   const pick = current ? rows.find((t) => t.id === current) ?? null : null;
   const now = Date.now();
   const busy = rows.filter((t) => stateWord(t).text !== 'Idle').length;
   const presetName = (id: string | null) => (id ? (presets.data?.find((p) => p.id === id)?.name ?? id) : null);
   return (
     <main className="op-main" data-testid="optimus-threads">
+      {notice && <p role="status">{notice}</p>}
       <div className="op-split">
         <Card className="op-stack" label="op-th-h">
           <div className="op-between">
@@ -150,7 +159,7 @@ export function Threads({ go, selected }: { go: Go; selected: string | null }) {
                   <button type="button" className="op-thread-btn" onClick={() => go(`threads/${encodeURIComponent(t.id)}`)}>
                     <span className="op-grow" style={{ minWidth: 0 }}>
                       <span className="op-h3 op-ellipsis" style={{ display: 'block' }} title={t.title ?? undefined}>
-                        {name}{t.parentThreadId && <span className="op-muted op-small"> · Subagent</span>}
+                        {name}{t.parentThreadId && <span className="op-muted op-small"> · Subagent<span className="op-sr-only">{titles.get(t.parentThreadId) ? ' of ' + titles.get(t.parentThreadId) : ', parent outside this list'}</span></span>}
                       </span>
                       {doing && word.text !== 'Idle' && t.governed !== 'waiting' ? (
                         <span className="op-live op-ellipsis">
@@ -180,7 +189,7 @@ export function Threads({ go, selected }: { go: Go; selected: string | null }) {
           </ul>
         </Card>
         {current ? (
-          <WhyPanel key={current} threadId={current} listed={pick} presets={presets.data ?? []} go={go} onRemoved={() => { all.reload(); go('threads'); }} onOpen={() => nav.toThread(current)} />
+          <WhyPanel key={current} threadId={current} listed={pick} presets={presets.data ?? []} go={go} onRemoved={message => { setNotice(message); all.reload(); go('threads'); }} onOpen={() => nav.toThread(current)} />
         ) : (
           <Card>
             <p className="op-empty">Pick a thread to see what it is doing and change its preset or priority.</p>
@@ -224,30 +233,54 @@ function LiveFeed({ threadId }: { threadId: string }) {
   );
 }
 
-function WhyPanel({ threadId, listed, presets, go, onOpen, onRemoved }: { threadId: string; listed: ListedRow | null; presets: Preset[]; go: Go; onOpen: () => void; onRemoved: () => void }) {
+function WhyPanel({ threadId, listed, presets, go, onOpen, onRemoved }: { threadId: string; listed: ListedRow | null; presets: Preset[]; go: Go; onOpen: () => void; onRemoved: (message: string) => void }) {
   const rpc = useGov();
   const ex = useLive(async () => (await rpc.call('threads.explain', { threadId })) as Explanation, [rpc, threadId], 10_000);
   const ask = useAsk();
   const [busy, setBusy] = useState<string | null>(null);
   const [done, setDone] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [confirmDelete, setConfirmDelete] = useState(false);
-  async function remove(action: 'archive' | 'delete') {
+  type Action = 'archive' | 'delete';
+  const [confirmation, setConfirmation] = useState<{ action: Action; descendantIds: string[] } | null>(null);
+  const archiveButton = useRef<HTMLButtonElement>(null);
+  const deleteButton = useRef<HTMLButtonElement>(null);
+  async function prepare(action: Action) {
     setBusy(action);
     setError(null);
     try {
-      if (action === 'archive') {
-        const result = await rpc.call('threads.archive', { threadId }) as { archivedThreadIds: string[] };
-        if (!result.archivedThreadIds.includes(threadId)) throw new Error('Cloudroom kept this thread live.');
-      } else {
-        await rpc.call('threads.delete', { threadId, confirmed: true });
-      }
-      onRemoved();
+      const descendantIds = await rpc.call('threads.descendants', { threadId }) as string[];
+      setConfirmation({ action, descendantIds });
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
       setBusy(null);
-      setConfirmDelete(false);
+    }
+  }
+  function cancel(action: Action) {
+    setConfirmation(null);
+    (action === 'archive' ? archiveButton : deleteButton).current?.focus();
+  }
+  async function remove() {
+    if (!confirmation) return;
+    const { action, descendantIds } = confirmation;
+    setBusy(action);
+    setError(null);
+    try {
+      if (action === 'archive') {
+        const r = await rpc.call('threads.archive', { threadId, descendantIds }) as { archivedThreadIds: string[]; keptLiveThreadIds?: string[] };
+        const kept = r.keptLiveThreadIds?.length ?? 0;
+        const message = `Archived ${r.archivedThreadIds.length} thread(s).${kept ? ` Cloudroom kept ${kept} live.` : ''}`;
+        if (!r.archivedThreadIds.includes(threadId)) throw new Error(`Cloudroom kept this thread live. ${message}`);
+        onRemoved(message);
+      } else {
+        await rpc.call('threads.delete', { threadId, confirmed: true, descendantIds });
+        onRemoved('Thread deleted.');
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(null);
+      setConfirmation(null);
     }
   }
   const e = ex.data;
@@ -314,12 +347,14 @@ function WhyPanel({ threadId, listed, presets, go, onOpen, onRemoved }: { thread
           </button>
         </div>
         <div className="op-options">
-          <button className="op-btn" disabled={!!busy} onClick={() => void remove('archive')}>Archive thread</button>
-          {confirmDelete ? <div role="group" aria-label="Confirm thread deletion">
-            <p>Permanently delete {name} and all its descendant threads?</p>
-            <button autoFocus className="op-btn" disabled={!!busy} onClick={() => setConfirmDelete(false)}>Cancel</button>
-            <button className="op-btn" disabled={!!busy} onClick={() => void remove('delete')}>Confirm delete</button>
-          </div> : <button className="op-btn" disabled={!!busy} onClick={() => setConfirmDelete(true)}>Delete thread</button>}
+          <button ref={archiveButton} className="op-btn" disabled={!!busy} onClick={() => void prepare('archive')}>Archive thread</button>
+          <button ref={deleteButton} className="op-btn" disabled={!!busy} onClick={() => void prepare('delete')}>Delete thread</button>
+          {confirmation && <div role="group" aria-label={`Confirm ${confirmation.action}`}>
+            <p>{confirmation.action === 'delete' ? 'Permanently delete' : 'Archive'} {title || name}{confirmation.descendantIds.length ? ` and its family (${confirmation.descendantIds.length} descendant threads, including hidden forks)` : ''}?</p>
+            {confirmation.action === 'archive' && <p>Cloudroom keeps live threads open. Archiving the last thread in a managed worktree can remove its folder.</p>}
+            <button autoFocus className="op-btn" disabled={!!busy} onClick={() => cancel(confirmation.action)}>Cancel</button>
+            <button className="op-btn" disabled={!!busy} onClick={() => void remove()}>Confirm {confirmation.action}</button>
+          </div>}
         </div>
         <LiveFeed threadId={threadId} />
         <p className="op-lead">{e.summary}</p>

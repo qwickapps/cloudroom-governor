@@ -113,8 +113,9 @@ export const rpcContract = defineRpcContract({
   /** What each thread is doing now, in plain words, from its newest items. */
   'threads.live': { input: z.object({ threadIds: z.array(z.string().min(1)).max(40) }).strict(), output: z.any() },
   /** Every thread that isn't archived (Cloudroom's list), with its Optimus preset and priority. */
-  'threads.archive': { input: z.object({ threadId: z.string() }), output: z.any() },
-  'threads.delete': { input: z.object({ threadId: z.string(), confirmed: z.literal(true) }), output: z.any() },
+  'threads.descendants': { input: z.object({ threadId: z.string().min(1) }), output: z.any() },
+  'threads.archive': { input: z.object({ threadId: z.string().min(1), descendantIds: z.array(z.string()) }), output: z.any() },
+  'threads.delete': { input: z.object({ threadId: z.string().min(1), confirmed: z.literal(true), descendantIds: z.array(z.string()) }), output: z.any() },
   'threads.all': { input: z.null(), output: z.any() },
   // The change log: apply now, or preview, propose, apply a proposal, discard, undo.
   'changes.list': {
@@ -580,6 +581,17 @@ export function createPlugin(options: PluginOptions = {}) {
     bb.storage.migrate(db, MIGRATIONS);
     seedPolicies(db, clock.now(), options.seedPolicies);
     const port = options.port ? options.port(bb) : sdkPort(bb, clock);
+    async function descendants(threadId: string) {
+      const r = await bb.sdk.threads.experimental_listDescendants({ threadIds: [threadId], includeArchived: true, includeHidden: true });
+      const family = r.threads.find(t => t.threadId === threadId);
+      if (!family) throw new Error('Thread no longer exists.');
+      return family.descendantIds;
+    }
+    async function checkChildren(threadId: string, expected: string[]) {
+      const current = await descendants(threadId);
+      const shown = new Set(expected);
+      if (current.length !== shown.size || current.some(id => !shown.has(id))) throw new Error('The thread family changed. Review the action again.');
+    }
     const core = new GovernorCore(db, port, clock, (level, m) => bb.log[level](m));
     const changed = () => {
       try {
@@ -809,8 +821,15 @@ export function createPlugin(options: PluginOptions = {}) {
         }
       },
       'threads.explain': ({ threadId }) => explainThread(core, threadId),
-      'threads.archive': ({ threadId }) => bb.sdk.threads.archive({ threadId }),
-      'threads.delete': ({ threadId }) => bb.sdk.threads.delete({ threadId, childThreadsConfirmed: true }),
+      'threads.descendants': ({ threadId }) => descendants(threadId),
+      'threads.archive': async ({ threadId, descendantIds }) => {
+        await checkChildren(threadId, descendantIds);
+        return bb.sdk.threads.archive({ threadId });
+      },
+      'threads.delete': async ({ threadId, descendantIds }) => {
+        await checkChildren(threadId, descendantIds);
+        return bb.sdk.threads.delete({ threadId, childThreadsConfirmed: descendantIds.length > 0 });
+      },
       'threads.all': async () => {
         const listed = (await bb.sdk.threads.list({ archived: false, sort: 'updated', limit: 200 } as Parameters<typeof bb.sdk.threads.list>[0])) as unknown as ListedThread[];
         const classOf = db.prepare(`SELECT title, provider, model, priority, preset FROM thread_class WHERE thread_id = ?`);
@@ -841,7 +860,18 @@ export function createPlugin(options: PluginOptions = {}) {
         };
         const seen = new Set(listed.map((t) => t.id));
         // A thread Optimus holds that the list leaves out (hidden, or past its first page) still shows.
-        const extra = [...held.keys()].filter((id) => !seen.has(id)).map((id) => row(id, null));
+        const extra = [];
+        for (const id of held.keys()) {
+          if (seen.has(id)) continue;
+          // Lifecycle events may arrive after this read. A missing list entry alone also
+          // describes a paginated or hidden live thread, so consult Cloudroom before showing it.
+          try {
+            const thread = await bb.sdk.threads.get({ threadId: id });
+            if (!thread.archivedAt && !thread.deletedAt) extra.push(row(id, thread));
+          } catch (err) {
+            if (!/\b404\b|not.?found/i.test(msg(err))) throw err;
+          }
+        }
         return { threads: [...listed.map((t) => row(t.id, t)), ...extra] };
       },
       'threads.live': async ({ threadIds }) => {
