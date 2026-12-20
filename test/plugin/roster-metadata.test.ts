@@ -173,14 +173,17 @@ describe('tier metadata from the origin plugin', () => {
   it('keeps a manual priority or preset set before the first dispatch', async () => {
     const t = await load();
     t.set('p', 'roster', ROSTER);
-    t.set('q', 'roster', ROSTER);
+    // Roster's priority (2) differs from the default (1), so using it would show.
+    t.set('q', 'roster', { ...ROSTER, priority: 2 });
     await t.host.harness.callRpc('threads.setPriority', { threadId: 'p', priority: 2, reason: 'by hand' });
     await t.host.harness.callRpc('threads.setPreset', { threadId: 'q', preset: 'lightweight' });
     await t.dispatch('p', { stamped: 'roster' });
     await t.dispatch('q', { stamped: 'roster' });
     expect(t.row('p')).toMatchObject({ priority: 2, source: 'set by hand' });
     expect(t.row('q')).toMatchObject({ preset: 'lightweight' });
-    expect(t.row('q')!.priority).not.toBe(1);
+    expect(t.row('q')!.priority).toBe((await t.defaults()).priority);
+    expect(t.row('q')!.priority).not.toBe(2);
+    expect(t.row('q')!.source).not.toMatch(/roster/);
     expect(t.rosterReads()).toEqual([]);
   });
 });

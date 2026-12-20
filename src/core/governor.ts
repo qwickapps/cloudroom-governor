@@ -1,5 +1,5 @@
 import { admit, allows, CAPACITY_HOLDS, holdKindFor, type Admission, type ModelLoad } from './admission.js';
-import { classify, type ClassifyInput } from './classify.js';
+import { classify, type ClassifyInput, ORIGIN_PRESETS } from './classify.js';
 import { launchIntervalFactor } from './pace.js';
 import { backoffMs, classifyFailure, countsAsOutage, type FailedTurn } from './recovery.js';
 import {
@@ -368,8 +368,17 @@ export class GovernorCore {
       return { priority: row.priority, role: row.role };
     }
     const c = classify(input, settings);
+    // This plugin's own metadata, then a trusted origin plugin's (standard presets only), then the default.
     const mp = input.metadata?.preset;
-    const preset = typeof mp === 'string' && getPreset(this.db, mp) ? mp : settings.default_preset && getPreset(this.db, settings.default_preset) ? settings.default_preset : null;
+    const op = input.originMetadata?.data.preset;
+    const preset =
+      typeof mp === 'string' && getPreset(this.db, mp)
+        ? mp
+        : typeof op === 'string' && ORIGIN_PRESETS.includes(op) && getPreset(this.db, op)
+          ? op
+          : settings.default_preset && getPreset(this.db, settings.default_preset)
+            ? settings.default_preset
+            : null;
     this.db
       .prepare(
         `INSERT INTO thread_class (thread_id, policy_id, priority, role, source, title, project_id, provider, model, first_seen_at, host_id, preset)

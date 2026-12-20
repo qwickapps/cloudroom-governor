@@ -23,6 +23,11 @@ export interface GovernorSettings {
   p0_origin_plugins: string[];
   /** Threads started by these plugins are P3 (role loop). */
   p3_origin_plugins: string[];
+  /**
+   * Plugins whose metadata sets the tier, preset and role of the threads they start (priority 1 or 2
+   * only), read once on a thread's first dispatch. Only the origin Cloudroom stamps on the thread counts.
+   */
+  tier_metadata_plugins: string[];
   /** Tier for a thread with a parent thread (a subagent). */
   subagent_priority: number;
   /** Tier for everything else, such as a thread a person starts. */
@@ -145,6 +150,7 @@ export const DEFAULT_SETTINGS: GovernorSettings = {
     'You were paused so higher-priority work could run. Carry on with your task from where you stopped; check your last steps before redoing anything.',
   p0_origin_plugins: ['director'],
   p3_origin_plugins: ['automations'],
+  tier_metadata_plugins: [],
   subagent_priority: 2,
   default_priority: 1,
   composer_priority: 1,
@@ -219,6 +225,7 @@ const VALIDATORS: Record<keyof GovernorSettings, Validator> = {
   resume_message: isText(2000),
   p0_origin_plugins: isIdList,
   p3_origin_plugins: isIdList,
+  tier_metadata_plugins: isIdList,
   subagent_priority: isInt(1, 3),
   default_priority: isInt(1, 3),
   composer_priority: isInt(0, 3),

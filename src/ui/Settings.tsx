@@ -167,7 +167,7 @@ const SETTING_GROUPS: [string, (keyof GovernorSettings)[]][] = [
     'Pacing each account',
     ['pace_line_enabled', 'pace_reserve_pct', 'min_slack_pct', 'account_day_cap_pct', 'thread_day_cap_pct', 'turn_estimate_ms', 'inflight_reserve', 'hold_new_work', 'p0_stop_pct'],
   ],
-  ['Who goes first', ['default_priority', 'subagent_priority', 'composer_priority', 'p0_origin_plugins', 'p3_origin_plugins', 'trust_metadata_p0', 'default_preset']],
+  ['Who goes first', ['default_priority', 'subagent_priority', 'composer_priority', 'p0_origin_plugins', 'p3_origin_plugins', 'tier_metadata_plugins', 'trust_metadata_p0', 'default_preset']],
   ['Urgent work and stopping', ['preemption_enabled', 'preemptible_min_priority', 'preempt_timeout_ms', 'resume_after_preemption', 'resume_message', 'stop_at_hard_stop']],
   ['Moving work to other models', ['reroute_enabled', 'return_ticks', 'return_tick_gap_ms', 'min_dwell_ms']],
   ['Failed turns', ['recovery_enabled', 'recovery_max_attempts', 'recovery_backoff_ms', 'recovery_backoff_max_ms', 'recovery_storm_limit', 'recovery_retry_interactive']],

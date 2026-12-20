@@ -504,7 +504,7 @@ export function failedTurn(event: PluginTurnFailedEvent): FailedTurn {
 }
 
 /** Map Cloudroom's checkpoint context onto the governor's input. */
-export function toDispatchInput(ctx: MessageDispatchHookContext, metadata: Record<string, unknown> | null): DispatchInput {
+export function toDispatchInput(ctx: MessageDispatchHookContext, metadata: Record<string, unknown> | null, originMetadata: DispatchInput['originMetadata'] = null): DispatchInput {
   return {
     threadId: ctx.thread.id,
     attempt: ctx.attempt === 'join-turn' ? 'join-turn' : 'start-turn',
@@ -516,6 +516,7 @@ export function toDispatchInput(ctx: MessageDispatchHookContext, metadata: Recor
     parentThreadId: ctx.thread.parentThreadId ?? ctx.parentThreadId ?? null,
     originPluginId: ctx.thread.originPluginId ?? (typeof ctx.originPluginId === 'string' && ctx.originPluginId !== 'mixed' ? ctx.originPluginId : null),
     metadata,
+    originMetadata,
     // A provider or model chosen explicitly for this message is never moved to another lane.
     pinned: ctx.executionSources?.providerId === 'explicit' || ctx.executionSources?.model === 'explicit',
     initiator: ctx.initiator ?? null,
@@ -720,6 +721,7 @@ export function createPlugin(options: PluginOptions = {}) {
     bb.experimental_hooks.on('message.dispatch', async (ctx): Promise<MessageDispatchHookDecision> => {
       try {
         let metadata: Record<string, unknown> | null = null;
+        let originMetadata: DispatchInput['originMetadata'] = null;
         const known = db.prepare(`SELECT 1 FROM thread_class WHERE thread_id = ?`).get(ctx.thread.id);
         if (!known && ctx.attempt !== 'join-turn') {
           try {
@@ -727,8 +729,18 @@ export function createPlugin(options: PluginOptions = {}) {
           } catch {
             metadata = null;
           }
+          // Only the origin Cloudroom stamped on the thread, never the message's own claim.
+          const origin = ctx.thread.originPluginId ?? null;
+          if (origin && getSettings(db).tier_metadata_plugins.includes(origin)) {
+            try {
+              const data = (await bb.sdk.threads.getPluginMetadata({ threadId: ctx.thread.id, pluginId: origin })) as unknown;
+              if (data && typeof data === 'object' && !Array.isArray(data)) originMetadata = { pluginId: origin, data: data as Record<string, unknown> };
+            } catch {
+              originMetadata = null;
+            }
+          }
         }
-        const decision = await core.decide(toDispatchInput(ctx, metadata));
+        const decision = await core.decide(toDispatchInput(ctx, metadata, originMetadata));
         changed();
         return decision;
       } catch (err) {
