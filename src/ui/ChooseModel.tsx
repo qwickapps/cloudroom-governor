@@ -75,7 +75,7 @@ export function ChooseModel({ threadId, onDone }: { threadId: string; onDone: (m
         return;
       }
       close();
-      onDone(`Moved to ${providerLabel(choice.provider)} ${modelLabel(choice.model)}. It starts there when Cloudroom sends its next message. This shows in History.`);
+      onDone(`Moved to ${providerLabel(choice.provider)} ${modelLabel(choice.model)}. It starts there when Cloudroom sends its next message, and stays there. This shows in History.`);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
