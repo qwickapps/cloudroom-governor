@@ -156,6 +156,15 @@ class SimCloud implements CloudroomPort {
     const p = this.scenario.providers.find((x) => x.id === providerId);
     return p ? [{ model: p.defaultModel, isDefault: true }] : [];
   }
+  /** Every provider's default model is on the (one) machine, with every permission mode. */
+  async threadCatalog(_threadId: string, providers: string[]): Promise<Map<string, CatalogModel[]>> {
+    const out = new Map<string, CatalogModel[]>();
+    for (const id of providers) {
+      const p = this.scenario.providers.find((x) => x.id === id);
+      if (p) out.set(id, [{ model: p.defaultModel, isDefault: true, permissionModes: ['accept-edits', 'auto', 'full'] }]);
+    }
+    return out;
+  }
   async recheck(): Promise<void> {}
   async retryTurn(): Promise<void> {}
   async compactThread(): Promise<void> {}

@@ -29,14 +29,14 @@ const HEALTHY: Machine = {
 };
 
 /** Day 3 of the week: Claude is over its pace line and Codex at its cap, as in the diagnosis. */
-async function held(machine: Machine = HEALTHY, spread = `${QWEN}, ${AG}`) {
+async function held(machine: Machine = HEALTHY, spread = `${QWEN}, ${AG}`, codex = 95) {
   const ctx = setup();
   const { core, cloud, clock, db } = ctx;
   const reset = clock.t + 4.5 * DAY;
   cloud.ready = ['claude-code', 'codex', 'acp-hermes-agent', 'acp-antigravity'];
   upsertPolicy(db, { id: 'antigravity', provider: 'acp-antigravity', model_pattern: '*', quota_provider: 'acp-antigravity', max_concurrent: 4 }, clock.t);
   cloud.quota.set('claude-code', week(40, reset));
-  cloud.quota.set('codex', week(95, reset));
+  cloud.quota.set('codex', week(codex, reset));
   cloud.quota.set('acp-antigravity', week(0, reset));
   // The governor reads a machine's accounts once a thread there has been seen.
   await core.decide(input('seen', { hostId: 'mac-1' }));
@@ -155,9 +155,7 @@ describe('lane spreading (#21)', () => {
     });
 
   it("still judges a policy's own fallbacks as before when the machine can't be asked", async () => {
-    const { core, cloud, clock } = await held();
-    cloud.quota.set('codex', week(10, clock.t + 4.5 * DAY));
-    await core.pollQuotas(clock.t, undefined, true);
+    const { core, cloud } = await held(HEALTHY, `${QWEN}, ${AG}`, 10);
     Object.assign(cloud, { threadCatalog: async () => new Map() });
     await core.decide(review('r'));
     expect(cloud.moved).toEqual([{ threadId: 'r', providerId: 'codex', model: 'gpt-6-astra' }]);

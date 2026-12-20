@@ -832,7 +832,8 @@ export class GovernorCore {
    * The lane held work should move to, and a note for every alternative: why it qualifies or not.
    * Alternatives are its home, the home policy's fallbacks, then spread_lanes. Each is checked on
    * the thread's own machine when Cloudroom can say (its model listed there, the list readable,
-   * the thread's permission mode supported); without that, a model known only from threads someone
+   * the thread's permission mode supported). When it can't, a spread lane is unknown and never
+   * chosen; its own lanes are judged as before, except that a model known only from threads someone
    * started by hand is not proof the lane runs. A lane whose account is unknown is never a target
    * (home is always allowed back). Of those that qualify, agent work (P2, P3) takes a local lane
    * with a free slot first; then the most slack per day to the reset, then a lane with no account limit, in order.
@@ -840,9 +841,12 @@ export class GovernorCore {
   private async chooseLane(input: DispatchInput, priority: Priority, home: Lane, current: Lane, now: number, s: GovernorSettings): Promise<{ lane: Lane | null; notes: string[] }> {
     const host = input.hostId ?? null;
     const homePolicy = matchPolicies(listPolicies(this.db, { enabledOnly: true }), home.provider, home.model)[0];
-    const lanes: Lane[] = [home, ...parseLanes(homePolicy?.fallbacks ?? ''), ...parseLanes(s.spread_lanes)].filter(
+    const own = [home, ...parseLanes(homePolicy?.fallbacks ?? '')];
+    const lanes: Lane[] = [...own, ...parseLanes(s.spread_lanes)].filter(
       (l, i, all) => !covers(l, current) && all.findIndex((x) => sameLane(x, l)) === i,
     );
+    // A spread lane is chosen only once verified on the thread's machine; its own fallbacks keep the old judgement.
+    const spread = (l: Lane) => !own.some((x) => sameLane(x, l));
     if (!lanes.length) return { lane: null, notes: [] };
     let catalog: Map<string, CatalogModel[]> | undefined;
     if (this.port.threadCatalog) {
@@ -851,8 +855,9 @@ export class GovernorCore {
       } catch {
         catalog = undefined;
       }
-      // Nothing at all (the thread has no machine yet, or none could be asked): judge as before,
-      // without the machine. A list missing for one provider while others came back is a failure there.
+      // Nothing at all (the thread has no machine yet, or none could be asked): its own fallbacks
+      // are judged as before, without the machine; a spread lane is unknown. A list missing for
+      // one provider while others came back is a failure there.
       if (catalog && catalog.size === 0) catalog = undefined;
     }
     const mode = input.permissionMode ?? null;
@@ -862,6 +867,7 @@ export class GovernorCore {
       let lane = listed;
       let why: string | null = null;
       if (!sameLane(lane, home) && this.laneKind(lane, host) === 'unverified') why = 'its account is unknown';
+      else if (!catalog && spread(listed)) why = 'could not be verified on this thread’s machine';
       else if (!catalog && this.readyProviders && !this.readyProviders.has(lane.provider)) why = `${lane.provider} is not ready`;
       else if (catalog) {
         const models = catalog.get(lane.provider);
