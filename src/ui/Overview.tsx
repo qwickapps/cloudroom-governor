@@ -109,13 +109,15 @@ function slotCapacity(p: PolicyStats): { left: string; state: string; tone: Tone
     return { left: `${p.active} of ${max} slots busy`, state: 'All slots busy', tone: 'warn' };
   }
   const sharedCap = max - p.policy.reserved_slots;
-  const left = `${p.sharedBusy} of ${sharedCap} shared slots busy${p.urgentOnlySlots > 0 ? ` · ${p.urgentOnlySlots} free slot kept for Urgent` : ''}`;
+  const kept = p.urgentOnlySlots;
+  const left = `${p.sharedBusy} of ${sharedCap} shared slots busy${kept > 0 ? ` · ${kept} free ${kept === 1 ? 'slot' : 'slots'} kept for Urgent` : ''}`;
   if (p.openSlots === 0) return { left, state: 'Urgent only', tone: 'warn' };
   if (p.holdKind === 'interval') return { left, state: 'Room; next start in a few seconds', tone: 'ok' };
   if (!p.admits[1]) return { left, state: `Holding: ${p.holdReason ?? 'held'}`, tone: 'warn' };
   if (p.admits.every(Boolean)) return { left, state: 'Room to spare', tone: 'ok' };
-  const background = !p.admits[2] || !p.admits[3] ? ' · Background held' : '';
-  return { left, state: 'Room for Normal work' + background, tone: 'ok' };
+  // admits[2] is Background, admits[3] Low.
+  const held = !p.admits[2] ? ' · Background and Low held' : !p.admits[3] ? ' · Low held' : '';
+  return { left, state: 'Room for Normal work' + held, tone: 'ok' };
 }
 
 function laneRow(p: PolicyStats): AccountRow {

@@ -27,16 +27,30 @@ export function ThreadActions({
   const [confirmation, setConfirmation] = useState<{ action: Action; descendantIds: string[] } | null>(null);
   const triggers = { archive: useRef<HTMLButtonElement>(null), delete: useRef<HTMLButtonElement>(null) };
   const dialog = useRef<HTMLDialogElement>(null);
+  const cancelButton = useRef<HTMLButtonElement>(null);
+  // The button to give focus back to, once it is enabled again (it is disabled while busy).
+  const refocus = useRef<Action | null>(null);
 
   useEffect(() => {
     const d = dialog.current;
-    if (confirmation && d && !d.open) d.showModal();
+    if (!confirmation || !d || d.open) return;
+    d.showModal();
+    // showModal focuses the first focusable element (the descendant list when there is one);
+    // React's autoFocus ran while the dialog was still closed. Cancel goes first.
+    cancelButton.current?.focus();
   }, [confirmation]);
 
-  // Back to the button that opened it: explicitly, as it was disabled while the family loaded.
+  useEffect(() => {
+    if (busy || !refocus.current) return;
+    triggers[refocus.current].current?.focus();
+    refocus.current = null;
+  });
+
+  // Back to the button that opened it: explicitly, as native restore can't focus a disabled button.
   const close = (action: Action) => {
     dialog.current?.close();
     setConfirmation(null);
+    refocus.current = action;
     triggers[action].current?.focus();
   };
 
@@ -65,10 +79,12 @@ export function ThreadActions({
         const message = `Archived ${r.archivedThreadIds.length} thread(s).${kept ? ` Cloudroom kept ${kept} live.` : ''}`;
         if (!r.archivedThreadIds.includes(threadId)) throw new Error(`Cloudroom kept this thread live. ${message}`);
         dialog.current?.close();
+        setConfirmation(null);
         onRemoved(message);
       } else {
         await rpc.call('threads.delete', { threadId, confirmed: true, descendantIds });
         dialog.current?.close();
+        setConfirmation(null);
         onRemoved('Thread deleted.');
       }
     } catch (err) {
@@ -132,7 +148,7 @@ export function ThreadActions({
               </p>
             </div>
             <div className="op-inline">
-              <button type="button" className="op-btn" autoFocus disabled={!!busy} onClick={() => close(c.action)}>
+              <button ref={cancelButton} type="button" className="op-btn" disabled={!!busy} onClick={() => close(c.action)}>
                 Cancel
               </button>
               <button type="button" className={c.action === 'delete' ? 'op-btn op-btn-danger-fill' : 'op-btn op-btn-primary'} disabled={!!busy} onClick={() => void confirm()}>

@@ -53,6 +53,8 @@ export function ModelAvailability({
   onRefresh,
   refreshing = false,
   heading = 'Model availability',
+  noDefault = false,
+  prompt,
 }: {
   read: MachinesRead;
   selected: string | null;
@@ -60,6 +62,10 @@ export function ModelAvailability({
   onRefresh?: () => void;
   refreshing?: boolean;
   heading?: string;
+  /** Show no machine until one is picked, rather than the first online one. */
+  noDefault?: boolean;
+  /** What to say while no machine is picked (with noDefault). */
+  prompt?: string;
 }) {
   const ask = useAsk();
   const { machines } = read;
@@ -72,10 +78,10 @@ export function ModelAvailability({
         <p className="op-empty">Cloudroom reports no machines yet.</p>
       </Card>
     );
-  const m = machines.find((x) => x.id === selected) ?? machines.find((x) => x.online) ?? machines[0]!;
+  const m = machines.find((x) => x.id === selected) ?? (noDefault ? null : (machines.find((x) => x.online) ?? machines[0]!));
   const rows = catalogRows(machines);
-  const unread = m.providers.filter((p) => p.error);
-  const perProject = m.providers.filter((p) => p.scope === 'workspace' && !p.error).map((p) => p.name);
+  const unread = m ? m.providers.filter((p) => p.error) : [];
+  const perProject = m ? m.providers.filter((p) => p.scope === 'workspace' && !p.error).map((p) => p.name) : [];
   return (
     <Card className="op-stack op-catalog" label="op-models-h">
       <h2 id="op-models-h" className="op-h2">
@@ -83,14 +89,16 @@ export function ModelAvailability({
       </h2>
       <div className="op-machines" role="group" aria-label="Choose a machine">
         {machines.map((x) => (
-          <button key={x.id} type="button" aria-pressed={x.id === m.id} onClick={() => onSelect(x.id)}>
+          <button key={x.id} type="button" aria-pressed={x.id === m?.id} onClick={() => onSelect(x.id)}>
             {x.name}
             {!x.online && <span className="op-sr-only"> (offline)</span>}
           </button>
         ))}
       </div>
-      {m.reason && <p className="op-note">{m.reason}. Its models can't be checked until it is back.</p>}
-      {rows.length === 0 ? (
+      {m?.reason && <p className="op-note">{m.reason}. Its models can't be checked until it is back.</p>}
+      {!m ? (
+        <p className="op-empty">{prompt ?? 'Pick a machine to see what it can run.'}</p>
+      ) : rows.length === 0 ? (
         <p className="op-empty">No machine lists any models yet.</p>
       ) : (
         <ul className="op-catalog-list" aria-label={`Models on ${m.name}`}>
@@ -118,6 +126,7 @@ export function ModelAvailability({
       {perProject.length > 0 && <p className="op-small op-muted">The lists for {perProject.join(', ')} can differ per project.</p>}
       <div className="op-between">
         <span className="op-muted op-small">Read {at(read.readAt)}</span>
+        {m && (
         <span className="op-inline">
           {onRefresh && (
             <button type="button" className="op-link" disabled={refreshing} onClick={onRefresh}>
@@ -128,6 +137,7 @@ export function ModelAvailability({
             Ask about {m.name}
           </button>
         </span>
+        )}
       </div>
     </Card>
   );

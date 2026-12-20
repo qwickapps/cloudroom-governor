@@ -111,7 +111,7 @@ describe('review of 26869d8 (PR #20)', () => {
     const focus = (await screen.findByRole('heading', { level: 2, name: 'Unplaced work' })).closest('section')!;
     await waitFor(() => expect(focus.textContent).toContain('Machine unknown'));
     await screen.findByRole('button', { name: 'Machine A' });
-    for (const name of ['Machine A', 'Machine B', 'Machine C']) expect(screen.getByRole('button', { name }).getAttribute('aria-pressed')).toBe('false');
+    for (const name of [/^Machine A$/, /^Machine B$/, /^Machine C/]) expect(screen.getByRole('button', { name }).getAttribute('aria-pressed')).toBe('false');
     expect(screen.getByText("This thread's machine isn't known. Pick a machine to see what it can run.")).toBeTruthy();
     // Picking one shows it, still only as a view.
     fireEvent.click(screen.getByRole('button', { name: 'Machine B' }));
@@ -123,7 +123,7 @@ describe('review of 26869d8 (PR #20)', () => {
     const b = await backend({ listed: [makeThreadResponse({ id: 'one', title: 'Thread one', status: 'idle' })] });
     await open('threads/one', b);
     for (let i = 0; i < 2; i++) {
-      screen.getByRole('searchbox').focus();
+      (await screen.findByRole('searchbox')).focus();
       fireEvent.click(await screen.findByRole('button', { name: 'Delete thread' }));
       fireEvent.click(await confirmIn('delete'));
       await waitFor(() => expect(document.activeElement?.textContent).toBe('Thread deleted.'));

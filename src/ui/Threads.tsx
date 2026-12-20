@@ -110,6 +110,7 @@ export function Threads({ go, selected }: { go: Go; selected: string | null }) {
   const rpc = useGov();
   const nav = useBbNavigate();
   const all = useLive(async () => ((await rpc.call('threads.all', null)) as { threads: ListedRow[] }).threads, [rpc], 5_000);
+  const machines = useMachines();
   const presets = useLive(async () => ((await rpc.call('presets.list', null)) as { presets: Preset[] }).presets, [rpc], 0);
   const [find, setFind] = useState('');
   const rows = orderThreads(all.data ?? []);
@@ -136,7 +137,12 @@ export function Threads({ go, selected }: { go: Go; selected: string | null }) {
   const titles = new Map(rows.map(t => [t.id, shortTitle(t.title)]));
   const live = useThreadLive(matches.slice(0, 40).map(row => row.id));
   const [selection, setSelection] = useState({ query: q, id: null as string | null });
-  const [notice, setNotice] = useState('');
+  const [notice, setNoticeText] = useState('');
+  const [noticeCount, setNoticeCount] = useState(0);
+  const setNotice = (text: string) => {
+    setNoticeText(text);
+    setNoticeCount((n) => n + 1);
+  };
   // Which thread the focus panel shows, to move focus to its title only when another is picked.
   const shownPick = useRef<string | null>(null);
   const focusPick = useRef(false);
@@ -145,7 +151,7 @@ export function Threads({ go, selected }: { go: Go; selected: string | null }) {
   const noticeRef = useRef<HTMLParagraphElement>(null);
   useEffect(() => {
     if (notice) noticeRef.current?.focus();
-  }, [notice]);
+  }, [notice, noticeCount]);
   const previouslyShown = selection.query === q && matches.some(t => t.id === selection.id);
   const defaultId = previouslyShown ? selection.id : matches[0]?.id ?? null;
   if (selection.query !== q || selection.id !== defaultId) setSelection({ query: q, id: defaultId });
@@ -159,6 +165,7 @@ export function Threads({ go, selected }: { go: Go; selected: string | null }) {
   shownPick.current = current;
   const now = Date.now();
   const busy = rows.filter((t) => stateWord(t).text !== 'Idle').length;
+  const machineOf = (hostId: string | null) => (hostId ? (machines.data?.machines.find((m) => m.id === hostId)?.name ?? 'Machine not reported by Cloudroom') : 'Machine unknown');
   const presetName = (id: string | null) => (id ? (presets.data?.find((p) => p.id === id)?.name ?? id) : null);
   return (
     <main className="op-main" data-testid="optimus-threads">
@@ -170,7 +177,7 @@ export function Threads({ go, selected }: { go: Go; selected: string | null }) {
       <h1 className="op-h1-sm">Thread workspace</h1>
       {pick && (
         <div className="op-board">
-          <FocusPanel key={pick.id} row={pick} parent={pick.parentThreadId ? (titles.get(pick.parentThreadId) ?? null) : null} live={live.data?.[pick.id]} now={now} focusOnMount={focusPick.current} onOpen={() => nav.toThread(pick.id)} />
+          <FocusPanel key={pick.id} row={pick} parent={pick.parentThreadId ? (titles.get(pick.parentThreadId) ?? null) : null} machine={machineOf(pick.hostId ?? null)} live={live.data?.[pick.id]} now={now} focusOnMount={focusPick.current} onOpen={() => nav.toThread(pick.id)} />
           <ThreadMachine key={`m-${pick.id}`} hostId={pick.hostId ?? null} />
         </div>
       )}
@@ -262,7 +269,7 @@ export function Threads({ go, selected }: { go: Go; selected: string | null }) {
           </ul>
         </Card>
         {current ? (
-          <WhyPanel key={current} threadId={current} listed={pick} presets={presets.data ?? []} titles={new Map(rows.map((t) => [t.id, t.title]))} go={go} onRemoved={message => { setNotice(message); all.reload(); go('threads'); }} />
+          <WhyPanel key={current} threadId={current} listed={pick} presets={presets.data ?? []} titles={new Map(rows.map((t) => [t.id, t.title]))} go={go} onOpen={() => nav.toThread(current)} onRemoved={message => { setNotice(message); all.reload(); go('threads'); }} />
         ) : (
           <Card>
             <p className="op-empty">Pick a thread to see what it is doing and change its preset or priority.</p>
@@ -306,11 +313,12 @@ function LiveFeed({ threadId }: { threadId: string }) {
   );
 }
 
-function WhyPanel({ threadId, listed, presets, titles, go, onRemoved }: { threadId: string; listed: ListedRow | null; presets: Preset[]; titles: Map<string, string | null>; go: Go; onRemoved: (message: string) => void }) {
+function WhyPanel({ threadId, listed, presets, titles, go, onOpen, onRemoved }: { threadId: string; listed: ListedRow | null; presets: Preset[]; titles: Map<string, string | null>; go: Go; onOpen: () => void; onRemoved: (message: string) => void }) {
+  const ask = useAsk();
   const rpc = useGov();
   const ex = useLive(async () => (await rpc.call('threads.explain', { threadId })) as Explanation, [rpc, threadId], 10_000);
   // Each preset checked against this thread's own machine; reading it changes nothing.
-  const fit = useLive(async () => (await rpc.call('presets.forThread', { threadId })) as { hostId: string | null; scoped: boolean; presets: { id: string; usable: number; total: number }[] }, [rpc, threadId], 0);
+  const fit = useLive(async () => (await rpc.call('presets.forThread', { threadId })) as { hostId: string | null; scoped: boolean; presets: { id: string; usable: number; unknown: number; total: number }[] }, [rpc, threadId], 0);
   const machines = useMachines();
   const machineName = machines.data?.machines.find((m) => m.id === fit.data?.hostId)?.name ?? "this thread's machine";
   const [busy, setBusy] = useState<string | null>(null);
@@ -372,8 +380,21 @@ function WhyPanel({ threadId, listed, presets, titles, go, onRemoved }: { thread
     <Card className="op-stack-lg" label="op-why-h">
       <div className="op-stack">
         <h2 id="op-why-h" className="op-h2">
-          Details
+          {listed ? 'Details' : name}
         </h2>
+        {!listed && (
+          <>
+            <p className="op-muted">This thread isn't in the list: it may be archived, hidden, or past the list's first page.</p>
+            <div className="op-inline">
+              <button type="button" className="op-btn" onClick={() => ask(`What should I do about ${name}?`, { draft: true })}>
+                Ask about this thread
+              </button>
+              <button type="button" className="op-btn op-btn-primary" onClick={onOpen}>
+                Open thread
+              </button>
+            </div>
+          </>
+        )}
         <LiveFeed threadId={threadId} />
         <p className="op-lead">{e.summary}</p>
         <p className="op-muted">
@@ -479,7 +500,11 @@ function WhyPanel({ threadId, listed, presets, titles, go, onRemoved }: { thread
                 const f = fit.data?.scoped ? fit.data.presets.find((x) => x.id === p.id) : undefined;
                 return (
                   <option key={p.id} value={p.id}>
-                    {f ? `${p.name} (${f.usable} of ${f.total} ${f.total === 1 ? 'model' : 'models'} on ${machineName})` : p.name}
+                    {!f
+                      ? p.name
+                      : f.unknown === f.total
+                        ? `${p.name} (couldn't check ${machineName})`
+                        : `${p.name} (${f.usable} of ${f.total} ${f.total === 1 ? 'model' : 'models'} on ${machineName}${f.unknown ? `, ${f.unknown} not checked` : ''})`}
                   </option>
                 );
               })}
@@ -518,7 +543,7 @@ function WhyPanel({ threadId, listed, presets, titles, go, onRemoved }: { thread
 }
 
 /** The selected thread, why it is where it is, and the next step, with Ask and Open beside it. */
-function FocusPanel({ row, parent, live, now, focusOnMount, onOpen }: { row: ListedRow; parent: string | null; live: ThreadLive | null | undefined; now: number; focusOnMount: boolean; onOpen: () => void }) {
+function FocusPanel({ row, parent, machine, live, now, focusOnMount, onOpen }: { row: ListedRow; parent: string | null; machine: string; live: ThreadLive | null | undefined; now: number; focusOnMount: boolean; onOpen: () => void }) {
   const ask = useAsk();
   const title = useRef<HTMLHeadingElement>(null);
   useEffect(() => {
@@ -538,7 +563,9 @@ function FocusPanel({ row, parent, live, now, focusOnMount, onOpen }: { row: Lis
       <h2 id="op-focus-h" ref={title} tabIndex={-1} className="op-focus-title" title={row.title ?? undefined}>
         {name}
       </h2>
-      <p className="op-focus-by">{row.parentThreadId ? `Subagent of ${shortTitle(parent) ?? 'a thread outside this list'}` : 'Top-level thread'}</p>
+      <p className="op-focus-by">
+        {row.parentThreadId ? `Subagent of ${shortTitle(parent) ?? 'a thread outside this list'}` : 'Top-level thread'} · {machine}
+      </p>
       {reason && <p className="op-focus-reason">{reason}</p>}
       {waiting && <p className="op-focus-reason">It starts by itself when there is room. What you can do is under Details.</p>}
       <div className="op-inline">
@@ -556,7 +583,17 @@ function FocusPanel({ row, parent, live, now, focusOnMount, onOpen }: { row: Lis
 /** The selected thread's machine and what it can run. Switching machine only changes the view. */
 function ThreadMachine({ hostId }: { hostId: string | null }) {
   const read = useMachines();
-  const [shown, setShown] = useState<string | null>(hostId);
+  // The thread's own machine unless you pick another; a machine that arrives later counts too.
+  const [picked, setPicked] = useState<string | null>(null);
   if (!read.data) return read.error ? <ErrorNote error={`Couldn't read the machines: ${read.error}`} /> : <Card><Loading lines={3} /></Card>;
-  return <ModelAvailability read={read.data} selected={shown} onSelect={setShown} />;
+  const own = hostId && read.data.machines.some((m) => m.id === hostId) ? hostId : null;
+  return (
+    <ModelAvailability
+      read={read.data}
+      selected={picked ?? own}
+      onSelect={setPicked}
+      noDefault
+      prompt={hostId ? "Cloudroom doesn't report this thread's machine. Pick a machine to see what it can run." : "This thread's machine isn't known. Pick a machine to see what it can run."}
+    />
+  );
 }

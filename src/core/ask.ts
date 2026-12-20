@@ -148,7 +148,7 @@ Person: ${text}`;
 /** A plain answer from the state alone, when the model can't be reached. */
 function fallbackAnswer(core: GovernorCore, text: string, machine: string | null = null): { reply: string; threadId: string | null } {
   // A question about a machine answers from that machine's catalog.
-  if (machine && /model|machine|available|run|use/i.test(text)) return { reply: machine, threadId: null };
+  if (machine && /\b(models?|machines?|available|availability)\b/i.test(text)) return { reply: machine, threadId: null };
   const snap = snapshot(core);
   const words = text.toLowerCase();
   const hit = [...snap.waiting, ...snap.running].find((t) => t.title && words.includes(t.title.toLowerCase().slice(0, 24)));
