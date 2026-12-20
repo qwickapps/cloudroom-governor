@@ -2,12 +2,12 @@ import {build} from 'vite';
 import {writeFile} from 'node:fs/promises';
 import {URL,fileURLToPath} from 'node:url';
 const root=fileURLToPath(new URL('.',import.meta.url));
-const built=await build({configFile:false,root,logLevel:'error',define:{'process.env.NODE_ENV':'"production"'},build:{write:false,lib:{entry:root+'Workspace.tsx',name:'Preview',formats:['iife']}}});
+const built=await build({configFile:false,root,resolve:{alias:{'@cloudroom-dev/plugin-sdk/app':root+'preview-sdk.tsx'}},logLevel:'error',define:{'process.env.NODE_ENV':'"production"'},build:{write:false,lib:{entry:root+'Workspace.tsx',name:'Preview',formats:['iife']}}});
 const output=built[0]?.output ?? built.output;
 const script=output.find(x=>x.type==='chunk').code.replaceAll('</script','<\\/script');
 const css=output.find(x=>x.fileName.endsWith('.css')).source;
 await writeFile(root+'index.html',`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Optimus · Workspace design preview 2</title><style>${css}</style></head><body><div id="root"></div><script>${script}</script></body></html>`);
-const states = {before:'Optimus 0.6.10', after:'Design preview 2', ask:'Contextual Ask', expanded:'Expanded family', collapsed:'Collapsed family', archive:'Archive confirmation', delete:'Delete confirmation'};
+const states = {overview:'Overview',presets:'Presets',settings:'Settings',history:'History',logs:'Logs',machines:'Machines',before:'Optimus 0.6.10', after:'Design preview 2', ask:'Contextual Ask', expanded:'Expanded family', collapsed:'Collapsed family', archive:'Archive confirmation', delete:'Delete confirmation'};
 const sections = ['desktop','mobile'].flatMap(device=>['light','dark'].map(theme=>{
   const figures = Object.entries(states).map(([key,label])=>{
     const file='renders/'+device+'-'+theme+'-'+key+'.png';

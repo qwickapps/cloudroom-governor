@@ -32,8 +32,25 @@ try {
    await shot('before');
    await p.goto(new URL('index.html?theme='+theme,dir).href);
    const opener=p.getByRole('button',{name:'Ask about this thread'});
-   await opener.waitFor();
    await p.addScriptTag({path:axe});
+   const navigation=p.getByRole('navigation',{name:'Optimus',exact:true});
+   const destinations=['Overview','Threads','Machines','Presets','Settings','History','Logs'];
+   assert.deepEqual(await navigation.getByRole('button').allTextContents(),destinations);
+   assert.equal(await navigation.locator('[aria-current="page"]').textContent(),'Overview');
+   for(const page of ['Overview','Presets','Settings','History','Logs','Machines']) {
+    const button=navigation.getByRole('button',{name:page,exact:true});
+    await button.focus();await p.keyboard.press('Enter');
+    await (page==='Machines'?p.getByRole('heading',{name:'Machines',exact:true}):p.getByTestId('optimus-'+page.toLowerCase())).waitFor();
+    assert.equal(await button.getAttribute('aria-current'),'page');
+    await audit(page);await shot(page.toLowerCase());
+    const askButton=p.getByRole('button',{name:'Ask Optimus',exact:true});
+    await askButton.focus();await p.keyboard.press('Enter');
+    await p.getByText('Looking at: '+(page==='Machines'?'Studio':page),{exact:true}).waitFor();
+    await p.keyboard.press('Escape');
+    assert.ok(await askButton.evaluate(el=>el===document.activeElement));
+   }
+   await p.goto(new URL('index.html?theme='+theme+'&page=threads',dir).href);
+   await opener.waitFor();await p.addScriptTag({path:axe});
    await shot('after');
    await audit('workspace');
    await p.keyboard.press('Tab');
@@ -56,7 +73,7 @@ try {
    assert.equal(await build.getAttribute('aria-pressed'),'true');
    assert.match(await p.locator('.catalog-list').textContent(),/Studio only/);
    await audit('machine catalog');
-   await p.getByRole('button',{name:'Workspace',exact:true}).click();
+   await p.getByRole('button',{name:'Threads',exact:true}).click();
    const group=p.getByRole('button',{name:/Release readiness family/});
    await group.focus();await p.keyboard.press('Space');
    assert.equal(await group.getAttribute('aria-expanded'),'false');

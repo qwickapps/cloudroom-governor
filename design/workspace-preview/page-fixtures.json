@@ -1,0 +1,1269 @@
+{
+  "status": {
+    "generatedAt": 1797728950016,
+    "policies": [
+      {
+        "policy": {
+          "id": "claude-code",
+          "display_name": "Claude Code",
+          "provider": "claude-code",
+          "model_pattern": "*",
+          "max_concurrent": 6,
+          "reserved_slots": 1,
+          "window_seconds": 18000,
+          "window_token_budget": 1500000,
+          "reserved_budget_pct": 0.2,
+          "min_launch_interval_ms": 5000,
+          "p2_pause_pct": 0.7,
+          "p3_pause_pct": 0.55,
+          "hard_stop_pct": 0.98,
+          "enabled": 1,
+          "updated_at": 1797728942016,
+          "quota_provider": "claude-code",
+          "fallbacks": "codex",
+          "upstream": null
+        },
+        "active": 0,
+        "activeByPriority": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "preempting": 0,
+        "sharedCap": 5,
+        "waitingByPriority": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "oldestWaitingMs": null,
+        "windowTokens": 0,
+        "utilization": 0,
+        "budgetSource": "tokens",
+        "budgetNote": "account usage unavailable (not read yet); new work follows the token budget and nothing running is stopped",
+        "quota": {
+          "provider": "claude-code",
+          "state": "unavailable",
+          "observedAt": null,
+          "error": "not read yet",
+          "windows": [],
+          "utilization": null,
+          "unpacedUtilization": null,
+          "paceMaxPriority": 3,
+          "paceReason": null,
+          "tightest": null,
+          "throttled": false
+        },
+        "burnRatePerHour": 0,
+        "projectedHardStopMs": null,
+        "providerHoldMs": 0,
+        "holdReason": null,
+        "admitted24h": 0,
+        "preempted24h": 0,
+        "rateLimited24h": 0,
+        "usageSeries": [
+          {
+            "at": 1797710950016,
+            "tokens": 0
+          },
+          {
+            "at": 1797711730016,
+            "tokens": 0
+          },
+          {
+            "at": 1797712510016,
+            "tokens": 0
+          },
+          {
+            "at": 1797713290016,
+            "tokens": 0
+          },
+          {
+            "at": 1797714070016,
+            "tokens": 0
+          },
+          {
+            "at": 1797714850016,
+            "tokens": 0
+          },
+          {
+            "at": 1797715630016,
+            "tokens": 0
+          },
+          {
+            "at": 1797716410016,
+            "tokens": 0
+          },
+          {
+            "at": 1797717190016,
+            "tokens": 0
+          },
+          {
+            "at": 1797717970016,
+            "tokens": 0
+          },
+          {
+            "at": 1797718750016,
+            "tokens": 0
+          },
+          {
+            "at": 1797719530016,
+            "tokens": 0
+          },
+          {
+            "at": 1797720310016,
+            "tokens": 0
+          },
+          {
+            "at": 1797721090016,
+            "tokens": 0
+          },
+          {
+            "at": 1797721870016,
+            "tokens": 0
+          },
+          {
+            "at": 1797722650016,
+            "tokens": 0
+          },
+          {
+            "at": 1797723430016,
+            "tokens": 0
+          },
+          {
+            "at": 1797724210016,
+            "tokens": 0
+          },
+          {
+            "at": 1797724990016,
+            "tokens": 0
+          },
+          {
+            "at": 1797725770016,
+            "tokens": 0
+          },
+          {
+            "at": 1797726550016,
+            "tokens": 0
+          },
+          {
+            "at": 1797727330016,
+            "tokens": 0
+          },
+          {
+            "at": 1797728110016,
+            "tokens": 0
+          },
+          {
+            "at": 1797728890016,
+            "tokens": 0
+          }
+        ],
+        "quotaProvider": "claude-code",
+        "pace": null,
+        "today": null,
+        "auto": false,
+        "poolKind": "account"
+      },
+      {
+        "policy": {
+          "id": "codex",
+          "display_name": "OpenAI Codex",
+          "provider": "codex",
+          "model_pattern": "*",
+          "max_concurrent": 8,
+          "reserved_slots": 2,
+          "window_seconds": 18000,
+          "window_token_budget": 2500000,
+          "reserved_budget_pct": 0.2,
+          "min_launch_interval_ms": 4000,
+          "p2_pause_pct": 0.7,
+          "p3_pause_pct": 0.55,
+          "hard_stop_pct": 0.98,
+          "enabled": 1,
+          "updated_at": 1797728942016,
+          "quota_provider": "codex",
+          "fallbacks": "claude-code",
+          "upstream": null
+        },
+        "active": 0,
+        "activeByPriority": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "preempting": 0,
+        "sharedCap": 6,
+        "waitingByPriority": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "oldestWaitingMs": null,
+        "windowTokens": 0,
+        "utilization": 0,
+        "budgetSource": "tokens",
+        "budgetNote": "account usage unavailable (not read yet); new work follows the token budget and nothing running is stopped",
+        "quota": {
+          "provider": "codex",
+          "state": "unavailable",
+          "observedAt": null,
+          "error": "not read yet",
+          "windows": [],
+          "utilization": null,
+          "unpacedUtilization": null,
+          "paceMaxPriority": 3,
+          "paceReason": null,
+          "tightest": null,
+          "throttled": false
+        },
+        "burnRatePerHour": 0,
+        "projectedHardStopMs": null,
+        "providerHoldMs": 0,
+        "holdReason": null,
+        "admitted24h": 0,
+        "preempted24h": 0,
+        "rateLimited24h": 0,
+        "usageSeries": [
+          {
+            "at": 1797710950016,
+            "tokens": 0
+          },
+          {
+            "at": 1797711730016,
+            "tokens": 0
+          },
+          {
+            "at": 1797712510016,
+            "tokens": 0
+          },
+          {
+            "at": 1797713290016,
+            "tokens": 0
+          },
+          {
+            "at": 1797714070016,
+            "tokens": 0
+          },
+          {
+            "at": 1797714850016,
+            "tokens": 0
+          },
+          {
+            "at": 1797715630016,
+            "tokens": 0
+          },
+          {
+            "at": 1797716410016,
+            "tokens": 0
+          },
+          {
+            "at": 1797717190016,
+            "tokens": 0
+          },
+          {
+            "at": 1797717970016,
+            "tokens": 0
+          },
+          {
+            "at": 1797718750016,
+            "tokens": 0
+          },
+          {
+            "at": 1797719530016,
+            "tokens": 0
+          },
+          {
+            "at": 1797720310016,
+            "tokens": 0
+          },
+          {
+            "at": 1797721090016,
+            "tokens": 0
+          },
+          {
+            "at": 1797721870016,
+            "tokens": 0
+          },
+          {
+            "at": 1797722650016,
+            "tokens": 0
+          },
+          {
+            "at": 1797723430016,
+            "tokens": 0
+          },
+          {
+            "at": 1797724210016,
+            "tokens": 0
+          },
+          {
+            "at": 1797724990016,
+            "tokens": 0
+          },
+          {
+            "at": 1797725770016,
+            "tokens": 0
+          },
+          {
+            "at": 1797726550016,
+            "tokens": 0
+          },
+          {
+            "at": 1797727330016,
+            "tokens": 0
+          },
+          {
+            "at": 1797728110016,
+            "tokens": 0
+          },
+          {
+            "at": 1797728890016,
+            "tokens": 0
+          }
+        ],
+        "quotaProvider": "codex",
+        "pace": null,
+        "today": null,
+        "auto": false,
+        "poolKind": "account"
+      },
+      {
+        "policy": {
+          "id": "hermes",
+          "display_name": "Hermes free/cheap pool",
+          "provider": "acp-hermes-agent",
+          "model_pattern": "*",
+          "max_concurrent": 12,
+          "reserved_slots": 2,
+          "window_seconds": 3600,
+          "window_token_budget": 5000000,
+          "reserved_budget_pct": 0.15,
+          "min_launch_interval_ms": 1500,
+          "p2_pause_pct": 0.7,
+          "p3_pause_pct": 0.55,
+          "hard_stop_pct": 0.98,
+          "enabled": 1,
+          "updated_at": 1797728942016,
+          "quota_provider": null,
+          "fallbacks": "",
+          "upstream": null
+        },
+        "active": 0,
+        "activeByPriority": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "preempting": 0,
+        "sharedCap": 10,
+        "waitingByPriority": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "oldestWaitingMs": null,
+        "windowTokens": 0,
+        "utilization": 0,
+        "budgetSource": "tokens",
+        "budgetNote": null,
+        "quota": null,
+        "burnRatePerHour": 0,
+        "projectedHardStopMs": null,
+        "providerHoldMs": 0,
+        "holdReason": null,
+        "admitted24h": 0,
+        "preempted24h": 0,
+        "rateLimited24h": 0,
+        "usageSeries": [
+          {
+            "at": 1797725350016,
+            "tokens": 0
+          },
+          {
+            "at": 1797725530016,
+            "tokens": 0
+          },
+          {
+            "at": 1797725710016,
+            "tokens": 0
+          },
+          {
+            "at": 1797725890016,
+            "tokens": 0
+          },
+          {
+            "at": 1797726070016,
+            "tokens": 0
+          },
+          {
+            "at": 1797726250016,
+            "tokens": 0
+          },
+          {
+            "at": 1797726430016,
+            "tokens": 0
+          },
+          {
+            "at": 1797726610016,
+            "tokens": 0
+          },
+          {
+            "at": 1797726790016,
+            "tokens": 0
+          },
+          {
+            "at": 1797726970016,
+            "tokens": 0
+          },
+          {
+            "at": 1797727150016,
+            "tokens": 0
+          },
+          {
+            "at": 1797727330016,
+            "tokens": 0
+          },
+          {
+            "at": 1797727510016,
+            "tokens": 0
+          },
+          {
+            "at": 1797727690016,
+            "tokens": 0
+          },
+          {
+            "at": 1797727870016,
+            "tokens": 0
+          },
+          {
+            "at": 1797728050016,
+            "tokens": 0
+          },
+          {
+            "at": 1797728230016,
+            "tokens": 0
+          },
+          {
+            "at": 1797728410016,
+            "tokens": 0
+          },
+          {
+            "at": 1797728590016,
+            "tokens": 0
+          },
+          {
+            "at": 1797728770016,
+            "tokens": 0
+          }
+        ],
+        "quotaProvider": null,
+        "pace": null,
+        "today": null,
+        "auto": false,
+        "poolKind": "unverified"
+      },
+      {
+        "policy": {
+          "id": "local-qwen",
+          "display_name": "Local Qwen",
+          "provider": "*",
+          "model_pattern": "*qwen*",
+          "max_concurrent": 4,
+          "reserved_slots": 1,
+          "window_seconds": 3600,
+          "window_token_budget": 2000000,
+          "reserved_budget_pct": 0.25,
+          "min_launch_interval_ms": 2000,
+          "p2_pause_pct": 0.7,
+          "p3_pause_pct": 0.55,
+          "hard_stop_pct": 0.98,
+          "enabled": 1,
+          "updated_at": 1797728942016,
+          "quota_provider": null,
+          "fallbacks": "",
+          "upstream": "local"
+        },
+        "active": 3,
+        "activeByPriority": [
+          0,
+          3,
+          0,
+          0
+        ],
+        "preempting": 0,
+        "sharedCap": 3,
+        "waitingByPriority": [
+          0,
+          0,
+          1,
+          0
+        ],
+        "oldestWaitingMs": 2000,
+        "windowTokens": 0,
+        "utilization": 0,
+        "budgetSource": "tokens",
+        "budgetNote": null,
+        "quota": null,
+        "burnRatePerHour": 0,
+        "projectedHardStopMs": null,
+        "providerHoldMs": 0,
+        "holdReason": "3 of 3 shared slots in use; 1 kept for P0",
+        "admitted24h": 3,
+        "preempted24h": 0,
+        "rateLimited24h": 0,
+        "usageSeries": [
+          {
+            "at": 1797725350016,
+            "tokens": 0
+          },
+          {
+            "at": 1797725530016,
+            "tokens": 0
+          },
+          {
+            "at": 1797725710016,
+            "tokens": 0
+          },
+          {
+            "at": 1797725890016,
+            "tokens": 0
+          },
+          {
+            "at": 1797726070016,
+            "tokens": 0
+          },
+          {
+            "at": 1797726250016,
+            "tokens": 0
+          },
+          {
+            "at": 1797726430016,
+            "tokens": 0
+          },
+          {
+            "at": 1797726610016,
+            "tokens": 0
+          },
+          {
+            "at": 1797726790016,
+            "tokens": 0
+          },
+          {
+            "at": 1797726970016,
+            "tokens": 0
+          },
+          {
+            "at": 1797727150016,
+            "tokens": 0
+          },
+          {
+            "at": 1797727330016,
+            "tokens": 0
+          },
+          {
+            "at": 1797727510016,
+            "tokens": 0
+          },
+          {
+            "at": 1797727690016,
+            "tokens": 0
+          },
+          {
+            "at": 1797727870016,
+            "tokens": 0
+          },
+          {
+            "at": 1797728050016,
+            "tokens": 0
+          },
+          {
+            "at": 1797728230016,
+            "tokens": 0
+          },
+          {
+            "at": 1797728410016,
+            "tokens": 0
+          },
+          {
+            "at": 1797728590016,
+            "tokens": 0
+          },
+          {
+            "at": 1797728770016,
+            "tokens": 0
+          }
+        ],
+        "quotaProvider": null,
+        "pace": null,
+        "today": null,
+        "auto": false,
+        "poolKind": "local"
+      }
+    ],
+    "running": [
+      {
+        "thread_id": "a",
+        "policy_id": "local-qwen",
+        "priority": 1,
+        "role": "interactive",
+        "title": "Release readiness",
+        "project_id": "project-1",
+        "since": 1797728942016,
+        "status": "running",
+        "reason": null,
+        "preset": null,
+        "provider": "opencode",
+        "model": "qwen3-coder-30b",
+        "tokens": 0
+      },
+      {
+        "thread_id": "b",
+        "policy_id": "local-qwen",
+        "priority": 1,
+        "role": "interactive",
+        "title": "Verify checkout flow",
+        "project_id": "project-1",
+        "since": 1797728944016,
+        "status": "running",
+        "reason": null,
+        "preset": null,
+        "provider": "opencode",
+        "model": "qwen3-coder-30b",
+        "tokens": 0
+      },
+      {
+        "thread_id": "c",
+        "policy_id": "local-qwen",
+        "priority": 1,
+        "role": "interactive",
+        "title": "Build API reference",
+        "project_id": "project-1",
+        "since": 1797728946016,
+        "status": "running",
+        "reason": null,
+        "preset": null,
+        "provider": "opencode",
+        "model": "qwen3-coder-30b",
+        "tokens": 0
+      }
+    ],
+    "waiting": [
+      {
+        "thread_id": "d",
+        "policy_id": "local-qwen",
+        "priority": 2,
+        "role": "worker",
+        "title": "Run accessibility checks",
+        "project_id": "project-1",
+        "since": 1797728948016,
+        "status": "waiting",
+        "reason": "Local Qwen: 3 of 3 shared slots in use; 1 kept for P0",
+        "preset": null,
+        "provider": "opencode",
+        "model": "qwen3-coder-30b",
+        "tokens": 0
+      }
+    ],
+    "recentEvents": [
+      {
+        "id": 4,
+        "at": 1797728948016,
+        "kind": "held",
+        "policy_id": "local-qwen",
+        "thread_id": "d",
+        "priority": 2,
+        "detail": "Local Qwen: 3 of 3 shared slots in use; 1 kept for P0"
+      },
+      {
+        "id": 3,
+        "at": 1797728946016,
+        "kind": "admitted",
+        "policy_id": "local-qwen",
+        "thread_id": "c",
+        "priority": 1,
+        "detail": null
+      },
+      {
+        "id": 2,
+        "at": 1797728944016,
+        "kind": "admitted",
+        "policy_id": "local-qwen",
+        "thread_id": "b",
+        "priority": 1,
+        "detail": null
+      },
+      {
+        "id": 1,
+        "at": 1797728942016,
+        "kind": "admitted",
+        "policy_id": "local-qwen",
+        "thread_id": "a",
+        "priority": 1,
+        "detail": null
+      }
+    ],
+    "lanes": [],
+    "ungoverned": [
+      {
+        "provider": "opencode",
+        "models": []
+      },
+      {
+        "provider": "pi",
+        "models": []
+      }
+    ],
+    "totals": {
+      "running": 3,
+      "waiting": 1,
+      "admitted24h": 3,
+      "preempted24h": 0,
+      "rateLimited24h": 0
+    }
+  },
+  "changes.list": {
+    "changes": [],
+    "nextBefore": null
+  },
+  "sources.list": {
+    "sources": [],
+    "kinds": [
+      "account",
+      "local",
+      "free",
+      "api",
+      "unknown"
+    ]
+  },
+  "presets.list": {
+    "presets": [
+      {
+        "id": "super-smart",
+        "name": "Super Smart",
+        "description": "Hard design, tricky bugs, big refactors",
+        "lanes": "claude-code:claude-opus-5-5, codex:gpt-6-astra",
+        "effort": "high",
+        "needs": "long_context",
+        "step_down": null,
+        "position": 0,
+        "updated_at": 0,
+        "lanes_detail": [
+          {
+            "lane": {
+              "provider": "claude-code",
+              "model": "claude-opus-5-5"
+            },
+            "preset": "super-smart",
+            "stepDown": false,
+            "usable": true,
+            "why": null,
+            "kind": "account",
+            "room": true
+          },
+          {
+            "lane": {
+              "provider": "codex",
+              "model": "gpt-6-astra"
+            },
+            "preset": "super-smart",
+            "stepDown": false,
+            "usable": true,
+            "why": null,
+            "kind": "account",
+            "room": true
+          }
+        ]
+      },
+      {
+        "id": "smart",
+        "name": "Smart",
+        "description": "Most coding and reviews",
+        "lanes": "claude-code:claude-sonnet-5-5, codex:gpt-6-astra, claude-code:claude-opus-5-5",
+        "effort": "medium",
+        "needs": "",
+        "step_down": null,
+        "position": 1,
+        "updated_at": 0,
+        "lanes_detail": [
+          {
+            "lane": {
+              "provider": "claude-code",
+              "model": "claude-sonnet-5-5"
+            },
+            "preset": "smart",
+            "stepDown": false,
+            "usable": true,
+            "why": null,
+            "kind": "account",
+            "room": true
+          },
+          {
+            "lane": {
+              "provider": "codex",
+              "model": "gpt-6-astra"
+            },
+            "preset": "smart",
+            "stepDown": false,
+            "usable": true,
+            "why": null,
+            "kind": "account",
+            "room": true
+          },
+          {
+            "lane": {
+              "provider": "claude-code",
+              "model": "claude-opus-5-5"
+            },
+            "preset": "smart",
+            "stepDown": false,
+            "usable": true,
+            "why": null,
+            "kind": "account",
+            "room": true
+          }
+        ]
+      },
+      {
+        "id": "average",
+        "name": "Average",
+        "description": "Tests, triage, routine edits",
+        "lanes": "codex:gpt-6-astra",
+        "effort": null,
+        "needs": "",
+        "step_down": null,
+        "position": 2,
+        "updated_at": 0,
+        "lanes_detail": [
+          {
+            "lane": {
+              "provider": "codex",
+              "model": "gpt-6-astra"
+            },
+            "preset": "average",
+            "stepDown": false,
+            "usable": true,
+            "why": null,
+            "kind": "account",
+            "room": true
+          }
+        ]
+      },
+      {
+        "id": "lightweight",
+        "name": "Lightweight",
+        "description": "Docs, notes, summaries",
+        "lanes": "claude-code:claude-haiku-5-5",
+        "effort": "low",
+        "needs": "",
+        "step_down": null,
+        "position": 3,
+        "updated_at": 0,
+        "lanes_detail": [
+          {
+            "lane": {
+              "provider": "claude-code",
+              "model": "claude-haiku-5-5"
+            },
+            "preset": "lightweight",
+            "stepDown": false,
+            "usable": true,
+            "why": null,
+            "kind": "account",
+            "room": true
+          }
+        ]
+      }
+    ]
+  },
+  "models.list": {
+    "models": [],
+    "ready": [],
+    "providers": []
+  },
+  "settings.get": {
+    "settings": {
+      "tick_interval_ms": 5000,
+      "missing_grace_ms": 30000,
+      "preemption_enabled": true,
+      "preemptible_min_priority": 2,
+      "preempt_timeout_ms": 30000,
+      "resume_after_preemption": true,
+      "resume_message": "You were paused so higher-priority work could run. Carry on with your task from where you stopped; check your last steps before redoing anything.",
+      "p0_origin_plugins": [
+        "director"
+      ],
+      "p3_origin_plugins": [
+        "automations"
+      ],
+      "subagent_priority": 2,
+      "default_priority": 1,
+      "composer_priority": 1,
+      "trust_metadata_p0": false,
+      "rate_limit_hold_ms": 1800000,
+      "waiter_stale_ms": 600000,
+      "retention_days": 14,
+      "quota_poll_ms": 300000,
+      "quota_stale_ms": 900000,
+      "pace_lookback_ms": 1800000,
+      "cache_read_weight": 0.1,
+      "stop_at_hard_stop": true,
+      "pace_alpha": 0.5,
+      "pace_p3_at_pct": 100,
+      "pace_p2_at_pct": 125,
+      "pace_release_reads": 3,
+      "pace_floor": 0.1,
+      "level_resume_reads": 2,
+      "level_resume_gap": 0.05,
+      "drop_confirm_points": 5,
+      "inflight_reserve": 0.02,
+      "turn_estimate_ms": 600000,
+      "pace_line_enabled": true,
+      "pace_reserve_pct": 10,
+      "min_slack_pct": 3,
+      "account_day_cap_pct": 14,
+      "thread_day_cap_pct": 6,
+      "reroute_enabled": true,
+      "return_ticks": 2,
+      "return_tick_gap_ms": 240000,
+      "min_dwell_ms": 1800000,
+      "hold_new_work": false,
+      "auto_policies": true,
+      "auto_max_concurrent": 4,
+      "p0_stop_pct": 0.99,
+      "default_preset": "",
+      "ask_model": "",
+      "recovery_enabled": true,
+      "recovery_max_attempts": 3,
+      "recovery_backoff_ms": 30000,
+      "recovery_backoff_max_ms": 900000,
+      "recovery_storm_limit": 12,
+      "recovery_retry_interactive": false,
+      "outage_failures": 3,
+      "outage_window_ms": 600000,
+      "outage_cooldown_ms": 300000,
+      "outage_cooldown_max_ms": 3600000,
+      "stall_enabled": true,
+      "stall_after_ms": 600000,
+      "stall_max_restarts": 2,
+      "stall_open_item_ms": 3600000
+    },
+    "defaults": {
+      "tick_interval_ms": 5000,
+      "missing_grace_ms": 30000,
+      "preemption_enabled": true,
+      "preemptible_min_priority": 2,
+      "preempt_timeout_ms": 30000,
+      "resume_after_preemption": true,
+      "resume_message": "You were paused so higher-priority work could run. Carry on with your task from where you stopped; check your last steps before redoing anything.",
+      "p0_origin_plugins": [
+        "director"
+      ],
+      "p3_origin_plugins": [
+        "automations"
+      ],
+      "subagent_priority": 2,
+      "default_priority": 1,
+      "composer_priority": 1,
+      "trust_metadata_p0": false,
+      "rate_limit_hold_ms": 1800000,
+      "waiter_stale_ms": 600000,
+      "retention_days": 14,
+      "quota_poll_ms": 300000,
+      "quota_stale_ms": 900000,
+      "pace_lookback_ms": 1800000,
+      "cache_read_weight": 0.1,
+      "stop_at_hard_stop": true,
+      "pace_alpha": 0.5,
+      "pace_p3_at_pct": 100,
+      "pace_p2_at_pct": 125,
+      "pace_release_reads": 3,
+      "pace_floor": 0.1,
+      "level_resume_reads": 2,
+      "level_resume_gap": 0.05,
+      "drop_confirm_points": 5,
+      "inflight_reserve": 0.02,
+      "turn_estimate_ms": 600000,
+      "pace_line_enabled": true,
+      "pace_reserve_pct": 10,
+      "min_slack_pct": 3,
+      "account_day_cap_pct": 14,
+      "thread_day_cap_pct": 6,
+      "reroute_enabled": true,
+      "return_ticks": 2,
+      "return_tick_gap_ms": 240000,
+      "min_dwell_ms": 1800000,
+      "hold_new_work": false,
+      "auto_policies": true,
+      "auto_max_concurrent": 4,
+      "p0_stop_pct": 0.99,
+      "default_preset": "",
+      "ask_model": "",
+      "recovery_enabled": true,
+      "recovery_max_attempts": 3,
+      "recovery_backoff_ms": 30000,
+      "recovery_backoff_max_ms": 900000,
+      "recovery_storm_limit": 12,
+      "recovery_retry_interactive": false,
+      "outage_failures": 3,
+      "outage_window_ms": 600000,
+      "outage_cooldown_ms": 300000,
+      "outage_cooldown_max_ms": 3600000,
+      "stall_enabled": true,
+      "stall_after_ms": 600000,
+      "stall_max_restarts": 2,
+      "stall_open_item_ms": 3600000
+    }
+  },
+  "pools": {
+    "pools": [
+      {
+        "key": "claude-code",
+        "kind": "account",
+        "provider": "claude-code",
+        "email": null,
+        "hosts": [
+          ""
+        ],
+        "lanes": [
+          {
+            "id": "claude-code",
+            "name": "Claude Code",
+            "provider": "claude-code",
+            "model": "*"
+          }
+        ],
+        "reading": {
+          "state": "unavailable",
+          "observedAt": null,
+          "utilization": null
+        },
+        "running": 0,
+        "note": "an account whose usage is read; every lane on it shares one budget"
+      },
+      {
+        "key": "codex",
+        "kind": "account",
+        "provider": "codex",
+        "email": null,
+        "hosts": [
+          ""
+        ],
+        "lanes": [
+          {
+            "id": "codex",
+            "name": "OpenAI Codex",
+            "provider": "codex",
+            "model": "*"
+          }
+        ],
+        "reading": {
+          "state": "unavailable",
+          "observedAt": null,
+          "utilization": null
+        },
+        "running": 0,
+        "note": "an account whose usage is read; every lane on it shares one budget"
+      },
+      {
+        "key": "local:local-qwen",
+        "kind": "local",
+        "provider": null,
+        "email": null,
+        "hosts": [
+          ""
+        ],
+        "lanes": [
+          {
+            "id": "local-qwen",
+            "name": "Local Qwen",
+            "provider": "*",
+            "model": "*qwen*"
+          }
+        ],
+        "reading": null,
+        "running": 3,
+        "note": "a machine of yours with no account quota; limited by its slots"
+      }
+    ]
+  },
+  "policies.list": {
+    "policies": [
+      {
+        "id": "claude-code",
+        "display_name": "Claude Code",
+        "provider": "claude-code",
+        "model_pattern": "*",
+        "max_concurrent": 6,
+        "reserved_slots": 1,
+        "window_seconds": 18000,
+        "window_token_budget": 1500000,
+        "reserved_budget_pct": 0.2,
+        "min_launch_interval_ms": 5000,
+        "p2_pause_pct": 0.7,
+        "p3_pause_pct": 0.55,
+        "hard_stop_pct": 0.98,
+        "quota_provider": "claude-code",
+        "upstream": null,
+        "fallbacks": "codex",
+        "enabled": 1,
+        "updated_at": 1797728942016
+      },
+      {
+        "id": "codex",
+        "display_name": "OpenAI Codex",
+        "provider": "codex",
+        "model_pattern": "*",
+        "max_concurrent": 8,
+        "reserved_slots": 2,
+        "window_seconds": 18000,
+        "window_token_budget": 2500000,
+        "reserved_budget_pct": 0.2,
+        "min_launch_interval_ms": 4000,
+        "p2_pause_pct": 0.7,
+        "p3_pause_pct": 0.55,
+        "hard_stop_pct": 0.98,
+        "quota_provider": "codex",
+        "upstream": null,
+        "fallbacks": "claude-code",
+        "enabled": 1,
+        "updated_at": 1797728942016
+      },
+      {
+        "id": "hermes",
+        "display_name": "Hermes free/cheap pool",
+        "provider": "acp-hermes-agent",
+        "model_pattern": "*",
+        "max_concurrent": 12,
+        "reserved_slots": 2,
+        "window_seconds": 3600,
+        "window_token_budget": 5000000,
+        "reserved_budget_pct": 0.15,
+        "min_launch_interval_ms": 1500,
+        "p2_pause_pct": 0.7,
+        "p3_pause_pct": 0.55,
+        "hard_stop_pct": 0.98,
+        "quota_provider": null,
+        "upstream": null,
+        "fallbacks": "",
+        "enabled": 1,
+        "updated_at": 1797728942016
+      },
+      {
+        "id": "local-qwen",
+        "display_name": "Local Qwen",
+        "provider": "*",
+        "model_pattern": "*qwen*",
+        "max_concurrent": 4,
+        "reserved_slots": 1,
+        "window_seconds": 3600,
+        "window_token_budget": 2000000,
+        "reserved_budget_pct": 0.25,
+        "min_launch_interval_ms": 2000,
+        "p2_pause_pct": 0.7,
+        "p3_pause_pct": 0.55,
+        "hard_stop_pct": 0.98,
+        "quota_provider": null,
+        "upstream": "local",
+        "fallbacks": "",
+        "enabled": 1,
+        "updated_at": 1797728942016
+      }
+    ]
+  },
+  "logs.query": {
+    "events": [
+      {
+        "id": 4,
+        "at": 1797728948016,
+        "kind": "held",
+        "policy_id": "local-qwen",
+        "thread_id": "d",
+        "priority": 2,
+        "detail": "Local Qwen: 3 of 3 shared slots in use; 1 kept for P0",
+        "title": "Run accessibility checks"
+      },
+      {
+        "id": 3,
+        "at": 1797728946016,
+        "kind": "admitted",
+        "policy_id": "local-qwen",
+        "thread_id": "c",
+        "priority": 1,
+        "detail": null,
+        "title": "Build API reference"
+      },
+      {
+        "id": 2,
+        "at": 1797728944016,
+        "kind": "admitted",
+        "policy_id": "local-qwen",
+        "thread_id": "b",
+        "priority": 1,
+        "detail": null,
+        "title": "Verify checkout flow"
+      },
+      {
+        "id": 1,
+        "at": 1797728942016,
+        "kind": "admitted",
+        "policy_id": "local-qwen",
+        "thread_id": "a",
+        "priority": 1,
+        "detail": null,
+        "title": "Release readiness"
+      }
+    ],
+    "nextBefore": null,
+    "total": 4,
+    "newestId": 4,
+    "groups": [
+      {
+        "id": "starts",
+        "name": "Starts"
+      },
+      {
+        "id": "waits",
+        "name": "Waits"
+      },
+      {
+        "id": "moves",
+        "name": "Model moves"
+      },
+      {
+        "id": "stops",
+        "name": "Stops"
+      },
+      {
+        "id": "limits",
+        "name": "Limits"
+      },
+      {
+        "id": "retries",
+        "name": "Retries"
+      },
+      {
+        "id": "stalls",
+        "name": "Stalls"
+      },
+      {
+        "id": "outages",
+        "name": "Outages"
+      },
+      {
+        "id": "changes",
+        "name": "Changes"
+      },
+      {
+        "id": "reservations",
+        "name": "Reservations"
+      }
+    ]
+  }
+}

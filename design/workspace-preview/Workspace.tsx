@@ -1,3 +1,9 @@
+import { Overview } from '../../src/ui/Overview';
+import { Presets } from '../../src/ui/Presets';
+import { SettingsPage } from '../../src/ui/SettingsPage';
+import { History } from '../../src/ui/History';
+import { Logs } from '../../src/ui/Logs';
+import { AskContext } from '../../src/ui/OptimusAsk';
 import React, { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { AskDock, SparkIcon } from '../../src/ui/ask/AskDock';
@@ -9,6 +15,12 @@ import '../../src/ui/brand/brand.css';
 import '../../src/ui/ask/ask-dock.css';
 import './workspace.css';
 
+const tabs = ['Overview','Threads','Machines','Presets','Settings','History','Logs'] as const;
+type Page = typeof tabs[number] | 'terms' | 'privacy';
+function entryPage(): Page {
+  const requested=new URLSearchParams(location.search).get('page');
+  return tabs.find(tab=>tab.toLowerCase()===requested) ?? (requested==='terms'||requested==='privacy'?requested:'Overview');
+}
 type Machine = 'Studio' | 'Build Mac';
 type State = 'Waiting' | 'Running' | 'Idle';
 type Thread = { id: string; title: string; state: State; parent?: string; machine: Machine; model: string };
@@ -32,7 +44,23 @@ function Workspace() {
   const [threads,setThreads] = useState(fixture);
   const [selected,setSelected] = useState('d');
   const thread = threads.find(t => t.id === selected);
-  const [page,setPage] = useState<'Workspace'|'Machines'|'terms'|'privacy'>('Workspace');
+  const [page,showPage] = useState<Page>(entryPage);
+  function setPage(next:Page) {
+    if(next!==page) {
+      const url=new URL(location.href); url.searchParams.set('page',next.toLowerCase()); url.hash='';
+      window.history.pushState(null,'',url);
+    }
+    showPage(next);setNotice('');setAsk(false);setMachineAsk(false);window.scrollTo(0,0);
+  }
+  useEffect(()=>{
+    const back=()=>{showPage(entryPage());setAsk(false);setMachineAsk(false);};
+    window.addEventListener('popstate',back);return ()=>window.removeEventListener('popstate',back);
+  },[]);
+  function go(path:string) {
+    const [route,id]=path.split('/');
+    if(route==='threads' && id) {const target=threads.find(t=>t.id===decodeURIComponent(id));if(target){pick(target);return;}}
+    setPage(tabs.find(tab=>tab.toLowerCase()===route) ?? 'Overview');
+  }
   const [machine,setMachine] = useState<Machine>('Studio');
   const [dark,setDark] = useState(() => new URLSearchParams(location.search).get('theme') === 'dark' || (!location.search && matchMedia('(prefers-color-scheme: dark)').matches));
   const [width,setWidth] = useState(innerWidth);
@@ -49,11 +77,11 @@ function Workspace() {
   useEffect(() => { const resize=()=>setWidth(innerWidth); window.addEventListener('resize', resize); return ()=>window.removeEventListener('resize',resize); },[]);
   useEffect(()=>{ document.documentElement.style.colorScheme = dark?'dark':'light'; },[dark]);
   useEffect(()=>{ if(action) dialog.current?.showModal(); },[action]);
-  const context = ask && machineAsk ? machine : page === 'Workspace' && thread ? thread.title : page === 'Machines' ? machine : page;
+  const context = ask && machineAsk ? machine : page === 'Threads' && thread ? thread.title : page === 'Machines' ? machine : page;
   const counts = (state: State) => threads.filter(t=>t.state===state).length;
   const busy = threads.filter(t=>t.machine==='Studio' && t.state==='Running').length;
   function pick(t:Thread) {
-    setSelected(t.id); setMachine(t.machine); setPage('Workspace'); setNotice('');
+    setSelected(t.id); setMachine(t.machine); setPage('Threads'); setNotice('');
     requestAnimationFrame(()=>title.current?.focus());
   }
   function openAsk(text='', forMachine=false) { setMachineAsk(forMachine); setPrefill(text || null); setAsk(true); }
@@ -64,8 +92,10 @@ function Workspace() {
   }
   function answer(text:string) {
     const host = machineAsk || page==='Machines' ? machine : thread?.machine ?? machine;
+    const guide = {Overview:'Overview shows account capacity, running threads, and the next waiting thread.',Presets:'Presets list model lanes in the order Optimus tries them. Open Machines to compare where a model is available.',Settings:'Settings shows capacity, pacing and recovery controls for the governor.',History:'History records proposed, applied and undone changes.',Logs:'Logs records decisions such as starting or holding a thread. Filter by lane, thread or event group.'};
+    if(page in guide) return guide[page as keyof typeof guide];
     if (/model|machine|gateway|available/i.test(text)) return models.map(m=>m.name+' — '+(m.hosts.includes(host)?'available on '+host:'available only on '+m.hosts.join(' and '))).join('. ')+'. Availability comes from this preview catalog.';
-    if(page==='Workspace' && thread && /wait|slot|running|thread|explain|idle/i.test(text)) return thread.title+'. '+reason(thread);
+    if(page==='Threads' && thread && /wait|slot|running|thread|explain|idle/i.test(text)) return thread.title+'. '+reason(thread);
     return 'This offline preview can explain the selected thread’s status or list the models on '+machine+'.';
   }
   const family = thread ? [thread] : [];
@@ -97,17 +127,20 @@ function Workspace() {
       <button className="text-btn" onClick={()=>openAsk('Which models are available on '+machine+'?',true)}>Ask about {machine} <span aria-hidden="true">↗</span></button>
     </section>;
   }
-  return <div className="op preview" ref={scope} data-docked={ask && width>=1180} data-op-theme={dark?'dark':'light'} data-layout={width<760?'phone':'desktop'}>
+  const originalPages = {Overview:<Overview go={go}/>,Presets:<Presets/>,Settings:<SettingsPage/>,History:<History/>,Logs:<Logs go={go} thread={null}/>};
+  const original=page in originalPages ? originalPages[page as keyof typeof originalPages] : null;
+  const Content=original?'div':'main';
+  return <div className="op preview"  ref={scope} data-docked={ask && width>=1180} data-op-theme={dark?'dark':'light'} data-layout={width<760?'phone':'desktop'}>
     <a href="#main" className="skip">Skip to workspace</a>
     <header className="top"><div className="frame mast"><div className="wordmark"><OptimusMark size={32}/>Optimus</div>
-      <nav aria-label="Optimus">{(['Workspace','Machines'] as const).map(p=><button key={p} aria-current={page===p?'page':undefined} onClick={()=>{setPage(p);setNotice('');}}>{p}</button>)}</nav>
+      <nav aria-label="Optimus">{tabs.map(p=><button key={p} aria-current={page===p?'page':undefined} onClick={()=>setPage(p)}>{p}</button>)}</nav>
       <button className="theme" aria-label={dark?'Use light theme':'Use dark theme'} onClick={()=>setDark(!dark)}>{dark?'☀':'◐'}</button>
       <button className="top-ask" onClick={()=>openAsk()}><SparkIcon size={16}/> Ask Optimus</button>
     </div></header>
-    <main id="main" tabIndex={-1} className="frame content">
-      {page==='terms'||page==='privacy'?<LegalPage doc={page} facts={OPTIMUS_LEGAL} onBack={()=>setPage('Workspace')} onOther={setPage}/>:<>
+    <Content id="main" tabIndex={-1} className="frame content">
+      {original?<AskContext.Provider value={openAsk}>{original}</AskContext.Provider>:page==='terms'||page==='privacy'?<LegalPage doc={page} facts={OPTIMUS_LEGAL} onBack={()=>setPage('Threads')} onOther={setPage}/>:<>
       <div className="page-heading"><div><p className="overline">Optimus / {page}</p><h1>{page==='Machines'?'Machines':'Thread workspace'}</h1></div>
-      {page==='Workspace'&&<a href="#queue" className="queue-link">{threads.length} threads <span aria-hidden="true">↓</span></a>}</div>
+      {page==='Threads'&&<a href="#queue" className="queue-link">{threads.length} threads <span aria-hidden="true">↓</span></a>}</div>
       {notice && <p role="status" className="notice">{notice}</p>}
       {page==='Machines'?catalog():<>
       <div className="board">
@@ -131,9 +164,9 @@ function Workspace() {
       })}</ul>{!rows.length&&<p>No matching threads.</p>}</section>
       {thread && <details key={thread.id} className="advanced"><summary>Manage {thread.title}</summary><p>Actions affect the selected preview thread and its descendants.</p>{(['Archive','Delete'] as const).map(a=><button key={a} className={a==='Delete'?'op-btn op-btn-danger danger-action':'op-btn'} onClick={()=>setAction(a)}>{a} thread</button>)}</details>}
       </>}</>}
-    </main>
+    </Content>
     <div className="frame foot"><span>Design preview 2 · Anonymized sample data</span><BrandFooter product={OPTIMUS} compact onLegal={setPage}/></div>
-    <AskDock key={context} title="Ask Optimus" subtitle="Offline design preview" storageKey={'preview-ask-'+context} prompts={page==='Workspace' && thread ? ['Explain this thread’s status.','Which models are available?'] : ['Which models are available?']} open={ask} onOpenChange={setAsk} prefill={prefill} onPrefilled={()=>setPrefill(null)} contextLabel={context} layout={width<760?'sheet':width>=1180?'docked':'overlay'} shortcutScope={scope} send={async text=>({text:answer(text)})}/>
+    <AskDock key={context} title="Ask Optimus" subtitle="Offline design preview" storageKey={'preview-ask-'+context} prompts={page==='Threads' && thread ? ['Explain this thread’s status.','Which models are available?'] : page==='Machines'?['Which models are available?']:['Explain this page.']} open={ask} onOpenChange={setAsk} prefill={prefill} onPrefilled={()=>setPrefill(null)} contextLabel={context} layout={width<760?'sheet':width>=1180?'docked':'overlay'} shortcutScope={scope} send={async text=>({text:answer(text)})}/>
     <dialog ref={dialog} aria-labelledby="confirm-title" onCancel={event=>{event.preventDefault();dismiss();}}><h2 id="confirm-title">{action ? action+' '+thread?.title+'?' : ''}</h2><p>{family.length>1?`Includes ${family.length-1} descendant thread: ${family.slice(1).map(t=>t.title).join(', ')}.`:'Only this thread is in scope.'} {action==='Archive'?'Live threads stay open. In Cloudroom, archiving the last managed worktree thread may remove its folder.':'Deletion is permanent in Cloudroom.'}</p><p>This preview changes sample data only.</p><button className="op-btn" autoFocus onClick={dismiss}>Cancel</button><button className={action==='Delete'?'op-btn danger-primary':'op-btn op-btn-primary confirm-primary'} onClick={confirm}>{action ? action+(family.length===1?' thread':' thread family') : ''}</button></dialog>
   </div>;
 }
