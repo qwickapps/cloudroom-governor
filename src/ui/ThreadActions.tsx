@@ -30,6 +30,10 @@ export function ThreadActions({
   const cancelButton = useRef<HTMLButtonElement>(null);
   // The button to give focus back to, once it is enabled again (it is disabled while busy).
   const refocus = useRef<Action | null>(null);
+  // Read by the window-level Escape catcher, which outlives a render.
+  const busyNow = useRef(busy);
+  busyNow.current = busy;
+  const closeNow = useRef<() => void>(() => undefined);
 
   useEffect(() => {
     const d = dialog.current;
@@ -38,6 +42,21 @@ export function ThreadActions({
     // showModal focuses the first focusable element (the descendant list when there is one);
     // React's autoFocus ran while the dialog was still closed. Cancel goes first.
     cancelButton.current?.focus();
+  }, [confirmation]);
+
+  // While the dialog is open, Escape is ours wherever focus is (on body after a backdrop click, or
+  // after the browser's own Tab stop): caught on window in the capture phase, before Cloudroom's
+  // listeners, so it can never leave the plugin page. It closes the dialog unless the request runs.
+  useEffect(() => {
+    if (!confirmation) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      if (!busyNow.current) closeNow.current();
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
   }, [confirmation]);
 
   useEffect(() => {
@@ -96,6 +115,9 @@ export function ThreadActions({
   }
 
   const c = confirmation;
+  closeNow.current = () => {
+    if (c) close(c.action);
+  };
   const named = c ? c.descendantIds.filter((id) => titles.has(id)) : [];
   const unlisted = c ? c.descendantIds.length - named.length : 0;
   const family = !!c && c.descendantIds.length > 0;
@@ -117,9 +139,23 @@ export function ThreadActions({
         aria-labelledby="op-confirm-h"
         aria-describedby="op-confirm-d"
         onKeyDown={(e) => {
+          // Tab and Shift+Tab wrap inside the dialog (as AskDock's sheet does): with few focusable
+          // elements Chrome otherwise moves focus out to the page or the browser, and an Escape
+          // from there would leave the plugin page.
+          if (e.key === 'Tab') {
+            const items = [...(dialog.current?.querySelectorAll<HTMLElement>('button:not([disabled]), [tabindex]:not([tabindex="-1"])') ?? [])];
+            if (!items.length) return;
+            const first = items[0]!;
+            const last = items[items.length - 1]!;
+            const at = document.activeElement;
+            if (e.shiftKey ? at === first || !dialog.current?.contains(at) : at === last || !dialog.current?.contains(at)) {
+              e.preventDefault();
+              (e.shiftKey ? last : first).focus();
+            }
+            return;
+          }
           // Escape is ours: Cloudroom listens for it above the plugin and would leave the page.
-          // Stop it here (as AskDock does), keep the browser from closing the dialog itself, and
-          // close it ourselves, never while the action runs.
+          // The window catcher above handles it first; this stays for safety.
           if (e.key !== 'Escape') return;
           e.preventDefault();
           e.stopPropagation();
