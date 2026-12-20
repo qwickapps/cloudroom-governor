@@ -2,7 +2,7 @@
 // reading is; never show an unknown or stale reading, or a reset that moves with each read, as 0%;
 // never round small use down to 0%; and label local start counts apart from account quota.
 import { describe, expect, it } from 'vitest';
-import { accountRows } from '../../src/ui/Overview.js';
+import { accountRows, headline } from '../../src/ui/Overview.js';
 import type { StatusSnapshot } from '../../src/core/stats.js';
 
 const NOW = Date.now();
@@ -44,8 +44,17 @@ describe('usage meter rows (#22)', () => {
   it('does not show a stale reading as a measured value', () => {
     const r = rows(policy({ quota: quota({ state: 'stale', observedAt: NOW - 3 * 3_600_000, windows: [win({ used: 0 })] }) }))[0]!;
     expect(r.state).toBe('Reading out of date');
-    expect(r.left).toMatch(/^Last read 3\.0h ago: 0% used$/);
+    // Never "0% used": what it is now isn't known.
+    expect(r.left).toBe('Use now unknown; last read 3.0h ago');
     expect(r.known).toBe(false);
+    const was = rows(policy({ quota: quota({ state: 'stale', observedAt: NOW - 3 * 3_600_000 }) }))[0]!;
+    expect(was.left).toBe('Use now unknown; it was at 40% 3.0h ago');
+  });
+
+  it('does not round small use to 0% in the headline', () => {
+    const snap = { policies: [policy({ quota: quota({ windows: [win({ used: 0.003, projected: 0.004 })] }) })], totals: { running: 0, waiting: 0 } } as unknown as StatusSnapshot;
+    const { lead } = headline(snap, accountRows(snap), 0);
+    expect(lead).toMatch(/busiest account this week at <1%, and at this pace it ends the week near <1%\./);
   });
 
   it('does not show an account it could not read as 0%', () => {
