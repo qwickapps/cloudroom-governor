@@ -63,6 +63,8 @@ export interface QuotaView {
   tightest: (PaceLine & { label: string }) | null;
   /** The last check was throttled by the provider: the last good reading is kept for longer. */
   throttled: boolean;
+  /** Its use is known now: an ok reading with a window that records use. False: a 0% says nothing. */
+  measured: boolean;
   /** The email the account is signed in with, when the provider says. */
   email: string | null;
   /** The machines it is read on ('' is the Cloudroom server). */
@@ -351,6 +353,7 @@ export function quotaView(db: DB, provider: string, now: number, s: GovernorSett
     paceReason: null,
     tightest: null,
     throttled: !!state && state.status === 'unavailable' && THROTTLED.test(state.error ?? ''),
+    measured: false,
     email: null,
     machines: [],
   };
@@ -386,6 +389,7 @@ export function quotaView(db: DB, provider: string, now: number, s: GovernorSett
   // for hours when the provider only throttled the check.
   view.state = now - state.observed_at <= (view.throttled ? Math.max(s.quota_stale_ms, THROTTLE_KEEP_MS) : s.quota_stale_ms) ? 'ok' : 'stale';
   if (view.state !== 'ok') return view;
+  view.measured = view.windows.some((w) => w.applies && !w.noUseRecorded);
   view.utilization = view.windows.filter((w) => w.applies).reduce((m, w) => Math.max(m, w.used), 0);
   view.unpacedUtilization = view.windows.filter((w) => w.applies && !w.pace).reduce((m, w) => Math.max(m, w.used), 0);
   for (const w of view.windows) {
@@ -454,6 +458,22 @@ export function readingFromUsageLimits(entry: unknown): QuotaReading {
   }
   const account = typeof (e as { accountEmail?: unknown }).accountEmail === 'string' && (e as { accountEmail: string }).accountEmail ? (e as { accountEmail: string }).accountEmail : null;
   return windows.length ? { status: 'ok', windows, account } : { status: 'unavailable', error: 'usage windows could not be read' };
+}
+
+/** Use 0..1 in percent, never rounding small use down to 0%. */
+export function usePct(x: number): string {
+  return x > 0 && Math.round(x * 100) === 0 ? '<1%' : `${Math.round(x * 100)}%`;
+}
+
+/** An account window's use in words, for the CLI and Ask: never an unmeasured or old number as use now. */
+export function windowWords(q: QuotaView, w: QuotaWindowView, now: number): string {
+  if (q.state !== 'ok') {
+    const min = q.observedAt === null ? null : Math.max(1, Math.round((now - q.observedAt) / 60_000));
+    const ago = min === null ? '' : `, last read ${min < 90 ? `${min} min` : `${Math.round(min / 60)} h`} ago`;
+    return `${w.label} use unknown now (reading out of date${ago}${w.used > 0 ? ` at ${usePct(w.used)}` : ''})`;
+  }
+  if (w.noUseRecorded) return `${w.label} no use recorded (its reset moves with each read, so this is not a measurement)`;
+  return `${w.label} ${usePct(w.used)} used`;
 }
 
 /**

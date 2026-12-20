@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import type { ChangeLine, ChangeRecord, Forecast } from '../core/changes.js';
 import { providerLabel, shortTitle } from '../core/labels.js';
-import { pct0, when } from './format.js';
+import { usedPct, when } from './format.js';
 import { ErrorNote, Pill, useGov } from './shared.js';
 
 /** An account pool's key in plain words: claude-code is "Claude Code", codex@mac-mini is "Codex (mac-mini)", claude-code:me@x.com is "Claude Code (me@x.com)". */
@@ -53,9 +53,9 @@ export function ForecastView({ forecast }: { forecast: Forecast }) {
           <div className="op-metric" key={p.key}>
             <span className="op-muted">{poolName(p.key)} use counted now</span>
             <span className="op-metric-v">
-              <span className="op-was">{pct0(p.before)}</span>
+              <span className="op-was">{p.before === null ? '–' : usedPct(p.before)}</span>
               <span aria-hidden="true">→</span>
-              <span>{pct0(p.after)}</span>
+              <span>{p.after === null ? '–' : usedPct(p.after)}</span>
             </span>
           </div>
         ))}
