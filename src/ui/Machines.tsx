@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { fixWords, laneOnMachine, type MachineCatalog, type MachineProvider } from '../core/machines.js';
+import { fixWords, laneOnMachine, needsAttention, type MachineCatalog, type MachineProvider } from '../core/machines.js';
 import { modelLabel } from '../core/labels.js';
 import { at } from './format.js';
 import { useAsk } from './OptimusAsk.js';
@@ -284,13 +284,13 @@ export function MachineGroups({
     availability === 'attention'
       ? []
       : providers
-          .filter((p) => !p.error && p.available && inHarness(p))
+          .filter((p) => !needsAttention(p) && inHarness(p))
           .map((p) => ({
             p,
             models: p.models.filter((x) => !q || `${x.displayName ?? ''} ${x.model} ${p.name}`.toLowerCase().includes(q)),
           }))
           .filter((g) => g.models.length);
-  const attention = availability === 'available' ? [] : providers.filter((p) => p.error && inHarness(p) && (!q || p.name.toLowerCase().includes(q)));
+  const attention = availability === 'available' ? [] : providers.flatMap((p) => needsAttention(p) ?? []).filter((p) => inHarness(p) && (!q || p.name.toLowerCase().includes(q)));
   const perProject = providers.filter((p) => p.scope === 'workspace' && !p.error).map((p) => p.name);
   const filtered = harness !== 'All' || availability !== 'all' || q !== '';
   return (
