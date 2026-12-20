@@ -50,7 +50,8 @@ describe('thread-scoped preset routing', () => {
   });
   it('moves when a successful catalog confirms the current model is absent', async () => {
     const { core, cloud, db, clock } = await fleet();
-    Object.assign(cloud, { threadCatalog: real('env', id => id === 'codex' ? { models: [] } : all(id)) });
+    // A real list that leaves the model out (an empty list proves nothing: see guessed-lists.test.ts).
+    Object.assign(cloud, { threadCatalog: real('env', id => id === 'codex' ? { models: [{ model: 'codex-mini' }] } : all(id)) });
     upsertPreset(db, { id: 'two', lanes: 'codex:gpt-6-astra, claude-code:claude-sonnet-5-5' }, clock.t);
     core.setThreadPreset('t', 'two');
     await core.decide(on('codex', 'gpt-6-astra'));

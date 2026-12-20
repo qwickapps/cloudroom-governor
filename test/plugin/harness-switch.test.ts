@@ -6,13 +6,13 @@ import { createFakePluginHost, makeThreadResponse } from '@cloudroom-dev/plugin-
 import { describe, expect, it } from 'vitest';
 import { sdkPort } from '../../server.js';
 
-function load(currentProvider: string) {
+function load(currentProvider: string, status = 'idle') {
   const updates: Record<string, unknown>[] = [];
   const host = createFakePluginHost({
     pluginId: 'usage-governor',
     sdk: {
       threads: {
-        get: ({ threadId }: { threadId: string }) => makeThreadResponse({ id: threadId, status: 'idle', providerId: currentProvider } as never),
+        get: ({ threadId }: { threadId: string }) => makeThreadResponse({ id: threadId, status, providerId: currentProvider } as never),
         update: (args: Record<string, unknown>) => {
           updates.push(args);
           if (args.idleSessionOnly && args.providerId !== currentProvider) throw new Error('HTTP 409: The thread changed. Choose a model from its current harness.');
@@ -35,5 +35,13 @@ describe('moving a thread', () => {
     const { port, updates } = load('claude-code');
     await port.updateThread('t', 'codex', 'gpt-6-astra', null);
     expect(updates).toEqual([{ threadId: 't', providerId: 'codex', model: 'gpt-6-astra' }]);
+  });
+
+  // PR #10 review: the move to another harness goes without idleSessionOnly, which used to refuse a
+  // busy thread. Cloudroom counts a thread as running when it is starting or active.
+  it.each(['active', 'starting'])('refuses to move a %s thread to another harness, and sends nothing', async (status) => {
+    const { port, updates } = load('claude-code', status);
+    await expect(port.updateThread('t', 'codex', 'gpt-6-astra', null)).rejects.toThrow(/busy/);
+    expect(updates).toEqual([]);
   });
 });

@@ -43,6 +43,12 @@ describe('laneOnMachine', () => {
     });
   });
 
+  it('reads a provider that lists no models without an error as unknown, not absent', () => {
+    const m = machine({ providers: [{ id: 'quiet', name: 'Quiet', available: true, scope: 'host', error: null, models: [] }] });
+    expect(laneOnMachine(m, { provider: 'quiet', model: 'x' }).state).toBe('unknown');
+    expect(laneOnMachine(m, { provider: 'quiet', model: null }).state).toBe('unknown');
+  });
+
   it('calls a provider that is missing or not available on the machine absent', () => {
     expect(laneOnMachine(machine(), { provider: 'nowhere', model: 'x' }).state).toBe('absent');
     expect(laneOnMachine(machine(), { provider: 'off', model: 'x' })).toEqual({ state: 'absent', why: "Off isn't available on Machine A" });
