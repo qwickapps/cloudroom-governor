@@ -20,6 +20,7 @@ import { listSources, SOURCE_KINDS, sourceLabel, sourceOf } from './src/core/ups
 import { LOG_GROUPS, queryLogs } from './src/core/logs.js';
 import { loadErrorWords, machineSummary, type MachineCatalog, type MachineProvider } from './src/core/machines.js';
 import { deletePreset, EFFORTS, getPreset, knownContext, listPresets, presetLanes, PresetError, tagModel, upsertPreset, type CatalogModel } from './src/core/presets.js';
+import { windowWords } from './src/core/quota.js';
 import { STORE_MAX_AGE_MS, STORE_METHOD, STORE_PLUGIN, UsageSource } from './src/core/cloudroom-usage.js';
 import type { FailedTurn } from './src/core/recovery.js';
 import type { OpenItem, TurnActivity } from './src/core/stall.js';
@@ -1100,9 +1101,9 @@ export function buildCli(bb: RoomPluginApi, core: GovernorCore, clock: Clock, ho
               `  slots    ${p.active}/${pol.max_concurrent}  [P0 ${p.activeByPriority[0]} P1 ${p.activeByPriority[1]} P2 ${p.activeByPriority[2]} P3 ${p.activeByPriority[3]}]  ${pol.reserved_slots} kept for P0`,
               `  waiting  P0 ${p.waitingByPriority[0]}  P1 ${p.waitingByPriority[1]}  P2 ${p.waitingByPriority[2]}  P3 ${p.waitingByPriority[3]}`,
               p.budgetSource === 'account'
-                ? `  budget   account usage ${(p.utilization * 100).toFixed(1)}% (${(p.quota?.windows ?? []).map((w) => `${w.label} ${(w.used * 100).toFixed(0)}%`).join(', ')})`
-                : `  budget   ${fmtTokens(p.windowTokens)}/${fmtTokens(pol.window_token_budget)} tokens (${(p.utilization * 100).toFixed(1)}%) per ${pol.window_seconds}s${p.budgetNote ? ` · ${p.budgetNote}` : ''}`,
-              ...(p.pace
+                ? `  budget   account usage${p.quota?.measured ? ` ${(p.utilization * 100).toFixed(1)}%` : ' not measured'} (${(p.quota?.windows ?? []).map((w) => windowWords(p.quota!, w, clock.now())).join(', ')})`
+                : `  budget   ${fmtTokens(p.windowTokens)}/${fmtTokens(pol.window_token_budget)} tokens (${(p.utilization * 100).toFixed(1)}%) per ${pol.window_seconds}s${p.quota?.state === 'stale' ? ` · account: ${p.quota.windows.map((w) => windowWords(p.quota!, w, clock.now())).join(', ')}` : ''}${p.budgetNote ? ` · ${p.budgetNote}` : ''}`,
+              ...(p.pace && p.quota?.measured
                 ? [
                     `  pace     ${p.pace.label}: ${p.pace.used.toFixed(1)}% of ${p.pace.allowance.toFixed(1)}% allowed by now${p.pace.committed > 0 ? `, ${p.pace.committed.toFixed(1)} more forecast` : ''}${p.pace.intervalFactor > 1 ? ` · starts ${p.pace.intervalFactor.toFixed(1)}x slower` : ''}`,
                   ]
@@ -1218,7 +1219,7 @@ export function buildCli(bb: RoomPluginApi, core: GovernorCore, clock: Clock, ho
           if (options.json) return json(ps);
           const lines: string[] = [];
           for (const p of ps) {
-            const used = p.reading?.utilization != null ? ` · ${(p.reading.utilization * 100).toFixed(1)}% used` : p.reading ? ` · reading ${p.reading.state}` : '';
+            const used = p.reading?.utilization != null ? ` · ${(p.reading.utilization * 100).toFixed(1)}% used` : p.reading ? ` · ${p.reading.words}` : '';
             lines.push(
               `${p.key}${p.email ? ` (${p.email})` : ''} · ${p.kind}${used} · ${p.running} running`,
               `  ${p.note}`,

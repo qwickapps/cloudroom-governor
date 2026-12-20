@@ -3,7 +3,7 @@ import { modelLabel, providerLabel, PRIORITY_NAMES, shortTitle } from '../core/l
 import type { PolicyStats, StatusSnapshot, ThreadRow } from '../core/stats.js';
 import { ChangeCard } from './ChangeCard.js';
 import { useAsk } from './OptimusAsk.js';
-import { ago, at, count, pct0, usedPct, when } from './format.js';
+import { ago, at, count, usedPct, when } from './format.js';
 import { isRoute } from '../core/upstreams.js';
 import { Card, ErrorNote, Loading, UsageBar, useGov, useLive, type Go } from './shared.js';
 
@@ -77,13 +77,14 @@ export function accountRows(snap: StatusSnapshot): AccountRow[] {
         const projected = w.projected !== null ? Math.min(1.2, w.projected) : null;
         let state = `${usedPct(w.used)} used`;
         let tone: Tone = 'quiet';
-        let left = `${usedPct(w.used)} used${projected !== null ? `, about ${pct0(Math.min(projected, 1.5))} by the reset` : ''}`;
+        let left = `${usedPct(w.used)} used${projected !== null ? `, about ${usedPct(Math.min(projected, 1.5))} by the reset` : ''}`;
         let reset = w.resetsAt ? `Resets ${at(w.resetsAt)}` : 'Reset time unknown';
         let known = true;
         if (q.state === 'stale') {
           // An old reading is not today's use: say how old it is.
           state = 'Reading out of date';
-          left = `Last read ${q.observedAt ? ago(Date.now() - q.observedAt) : 'long'} ago: ${usedPct(w.used)} used`;
+          const read = `${q.observedAt ? ago(Date.now() - q.observedAt) : 'long'} ago`;
+          left = w.used > 0 ? `Use now unknown; it was at ${usedPct(w.used)} ${read}` : `Use now unknown; last read ${read}`;
           known = false;
         } else if (w.noUseRecorded) {
           state = 'No use recorded';
@@ -184,14 +185,14 @@ function laneRow(p: PolicyStats): AccountRow {
     sub: `${p.budgetNote ?? 'Its own token budget'} · ${cap.left}`,
     kind: 'tokens',
     used: p.utilization,
-    left: `${pct0(p.utilization)} of its budget`,
+    left: `${usedPct(p.utilization)} of its budget`,
     reset: `${Math.round(p.policy.window_seconds / 3600)}-hour window`,
     state: cap.state,
     tone: cap.tone,
   };
 }
 
-function headline(snap: StatusSnapshot, rows: AccountRow[], pending: number): { status: string; tone: Tone; title: string; lead: string } {
+export function headline(snap: StatusSnapshot, rows: AccountRow[], pending: number): { status: string; tone: Tone; title: string; lead: string } {
   const { running, waiting } = snap.totals;
   const bad = rows.find((r) => r.tone === 'bad');
   const warn = rows.find((r) => r.tone === 'warn' && r.kind === 'window');
@@ -207,7 +208,7 @@ function headline(snap: StatusSnapshot, rows: AccountRow[], pending: number): { 
   if (busiest) {
     const acct = busiest.name.replace(/ this week$/, '');
     parts.push(
-      `${acct} is the busiest account this week at ${pct0(busiest.used)}${busiest.forecast !== null ? `, and at this pace it ends the week near ${pct0(Math.min(busiest.forecast, 1.5))}` : ''}.`,
+      `${acct} is the busiest account this week at ${usedPct(busiest.used)}${busiest.forecast !== null ? `, and at this pace it ends the week near ${usedPct(Math.min(busiest.forecast, 1.5))}` : ''}.`,
     );
   }
   parts.push(pending ? `${count(pending, 'change')} ${pending === 1 ? 'waits' : 'wait'} for your OK.` : bad ? 'Nothing needs you yet, but it may run out early.' : 'Nothing needs you.');

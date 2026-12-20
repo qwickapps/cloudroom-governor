@@ -2,6 +2,7 @@
 // Applying one records what undoes it; a change from an agent or from Ask waits as a proposal
 // until someone applies it on the page. Undo applies the recorded inverse.
 
+import { quotaView } from './quota.js';
 import { laneName, type GovernorCore } from './governor.js';
 import { checkLane, type Snapshot } from './insight.js';
 import { PRIORITY_NAMES, SETTING_LABELS, laneLabel } from './labels.js';
@@ -452,7 +453,9 @@ function poolsAndWaiting(core: GovernorCore, now: number): Snapshot {
     if (!key || seen.has(key)) continue;
     seen.add(key);
     const load = core.load(policy, now, s, null);
-    pools.push({ key, utilization: load.utilization, slack: load.slack ?? null, label: load.slackLabel ?? null });
+    // An account that records no use has no measured number to compare.
+    const view = quotaView(db, key, now, s, policy);
+    pools.push({ key, utilization: view.state === 'ok' && !view.measured ? null : load.utilization, slack: load.slack ?? null, label: load.slackLabel ?? null });
   }
   const waiting: Snapshot['waiting'] = [];
   for (const w of db

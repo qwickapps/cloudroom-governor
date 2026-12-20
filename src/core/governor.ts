@@ -841,23 +841,29 @@ export class GovernorCore {
    * Whether a lane could take this thread's work on budget alone, and its score: slack per day
    * to the reset of its tightest account window (null for a lane with no account limit).
    * P0 is judged as P1, so it only moves to a lane that has budget beyond its reserve.
+   * `measured` is false when an account it spends records no use: it may have room, but nothing
+   * shows it, so it gets no score and ranks after every lane whose room is known.
    */
-  laneCapacity(lane: Lane, threadId: string, priority: Priority, now = this.clock.now(), s = this.settings(), host: string | null = null, scoped = false): { ok: boolean; score: number | null } {
-    if (!scoped && this.readyProviders && !this.readyProviders.has(lane.provider)) return { ok: false, score: null };
-    if (this.providerBlock(lane.provider, threadId, now, s)) return { ok: false, score: null };
+  laneCapacity(lane: Lane, threadId: string, priority: Priority, now = this.clock.now(), s = this.settings(), host: string | null = null, scoped = false): { ok: boolean; score: number | null; measured: boolean } {
+    const no = { ok: false, score: null, measured: true };
+    if (!scoped && this.readyProviders && !this.readyProviders.has(lane.provider)) return no;
+    if (this.providerBlock(lane.provider, threadId, now, s)) return no;
     const policies = this.policiesFor(lane.provider, lane.model);
     const tier: Priority = priority === 0 ? 1 : priority;
     let score: number | null = null;
+    let measured = true;
     for (const policy of policies) {
       const load = this.load(policy, now, s, host);
       const adm = admit(policy, { ...load, active: 0, activeP0: 0, msSinceLastLaunch: Number.MAX_SAFE_INTEGER, intervalFactor: 1 }, now);
-      if (!allows(adm, tier)) return { ok: false, score: null };
+      if (!allows(adm, tier)) return no;
       const q = this.accountOf(policy, host);
-      if (q && threadDayBurn(this.db, threadId, q, now).pct >= s.thread_day_cap_pct) return { ok: false, score: null };
-      const t = this.budget(policy, now, s, host).quota?.tightest;
+      if (q && threadDayBurn(this.db, threadId, q, now).pct >= s.thread_day_cap_pct) return no;
+      const view = this.budget(policy, now, s, host).quota;
+      if (view?.state === 'ok' && !view.measured) measured = false;
+      const t = view?.tightest;
       if (t) score = Math.min(score ?? Infinity, t.slack / t.ttrDays);
     }
-    return { ok: true, score };
+    return { ok: true, score: measured ? score : null, measured };
   }
 
   /** A thread past its daily share of an account it would run on (thread_day_cap_pct). */

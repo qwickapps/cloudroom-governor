@@ -3,7 +3,7 @@ import { type GovernorCore, type PoolKind } from './governor.js';
 import { getPreset } from './presets.js';
 import { isRoute } from './upstreams.js';
 import { deletePolicy, getPolicy, listPolicies, matchPolicies, parseLanes, upsertPolicy, PolicyError, type Lane } from './policies.js';
-import { quotaView } from './quota.js';
+import { quotaView, windowWords } from './quota.js';
 import { SettingsError, updateSettings, type GovernorSettings } from './settings.js';
 import type { PolicyInput, Priority, ThreadClassRow } from './types.js';
 
@@ -22,7 +22,7 @@ export interface PoolInfo {
   hosts: string[];
   /** The policies (lanes) that draw on it. */
   lanes: { id: string; name: string; provider: string; model: string }[];
-  reading: { state: 'ok' | 'stale' | 'unavailable'; observedAt: number | null; utilization: number | null } | null;
+  reading: { state: 'ok' | 'stale' | 'unavailable'; observedAt: number | null; /** Null when the use isn't known: no good reading, or none recorded. */ utilization: number | null; words: string } | null;
   /** Threads running on it now, through any lane. */
   running: number;
   /** In plain words, what the pool is and how it is treated. */
@@ -72,7 +72,7 @@ export function pools(core: GovernorCore, now = core.clock.now()): PoolInfo[] {
           email,
           hosts: [],
           lanes: [],
-          reading: q ? { state: q.state, observedAt: q.observedAt, utilization: q.utilization } : null,
+          reading: q ? { state: q.state, observedAt: q.observedAt, utilization: q.measured ? q.utilization : null, words: q.windows.length ? q.windows.map((w) => windowWords(q, w, now)).join(', ') : 'usage not read' } : null,
           running: 0,
           note: KIND_NOTE[kind],
         };
@@ -156,9 +156,10 @@ export function checkLane(core: GovernorCore, lane: Lane, priority: Priority, ho
  * and counts as room.
  */
 export function laneOpen(core: GovernorCore, lane: Lane, threadId: string, priority: Priority, host: string | null, now = core.clock.now(), s = core.settings(), scoped = false): { ok: boolean; why: string } {
-  if (!core.laneCapacity(lane, threadId, priority, now, s, host, scoped).ok) return { ok: false, why: 'has no room for this tier now' };
+  const cap = core.laneCapacity(lane, threadId, priority, now, s, host, scoped);
+  if (!cap.ok) return { ok: false, why: 'has no room for this tier now' };
   const held = checkLane(core, lane, priority, host, now, s).find((p) => !p.admits && p.hold !== 'interval');
-  if (!held) return { ok: true, why: 'has room now' };
+  if (!held) return { ok: true, why: cap.measured ? 'has room now' : 'may have room: its account records no use, so its room isn’t measured' };
   if (held.hold === 'slots') return { ok: false, why: /kept for P0/.test(held.reason ?? '') ? 'no shared slot is open now; the free slot is kept for Urgent' : 'all its slots are busy' };
   return { ok: false, why: 'has no room for this tier now' };
 }

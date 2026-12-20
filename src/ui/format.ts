@@ -1,3 +1,5 @@
+import { usePct } from '../core/quota.js';
+
 export const P_LABEL = ['P0', 'P1', 'P2', 'P3'] as const;
 
 /** Tailwind default-palette classes per tier (host tokens have no tier colors). */
@@ -25,7 +27,7 @@ export function clock(t: number): string {
 
 /** Use 0..1 as a whole percent that never rounds small use down to 0%: 0.3% is "<1%". */
 export function usedPct(x: number): string {
-  return x > 0 && Math.round(x * 100) === 0 ? '<1%' : pct0(x);
+  return Number.isFinite(x) ? usePct(x) : pct0(x);
 }
 
 /** 0..1 as a whole percent, or a dash. */
