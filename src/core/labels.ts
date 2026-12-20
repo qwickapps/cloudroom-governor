@@ -179,11 +179,11 @@ export function shortTitle(title: string | null | undefined, max = 64): string |
     .replace(/^[\s#>*-]+/gm, '');
   let line = plain.split(/\n+/).map((l) => l.trim()).find(Boolean) ?? '';
   line = line.replace(/^(hey|hi|hello)\b[^,.!]{0,20}[,.!]\s*/i, '');
-  // The first sentence end that isn't an abbreviation such as "e.g." or "etc." (both sides' lists).
+  // The first sentence end that isn't an abbreviation such as "e.g." or "etc.".
   let sentence: string | null = null;
   for (const m of line.matchAll(/[.!?](?=\s|$)/g)) {
     const upto = line.slice(0, m.index + 1);
-    if (/\b(e\.g|i\.e|etc|vs|cf|approx|incl|Mr|Ms|Mrs|Dr|St|No)\.$/i.test(upto)) continue;
+    if (/\b(e\.g|i\.e|etc|vs|cf|approx|incl)\.$/i.test(upto)) continue;
     sentence = upto;
     break;
   }

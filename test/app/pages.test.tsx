@@ -565,7 +565,8 @@ describe('threads', () => {
     await screen.findByTestId('optimus-threads');
     const heading = await screen.findByRole('heading', { level: 2, name: /^Can you look at the failing CI/ });
     expect(heading.textContent!.length).toBeLessThanOrEqual(65);
-    expect(screen.getByText('What it was asked')).toBeTruthy();
+    // The title shows from the list at once; the details (with what it was asked) load after it.
+    expect(await screen.findByText('What it was asked')).toBeTruthy();
     expect(screen.getByText(long)).toBeTruthy();
     // The list: the short title and one plain line, no policy or priority jargon.
     const row = screen.getByRole('button', { name: /^Can you look at the failing CI/ });
@@ -825,6 +826,32 @@ describe("what failed on Raaj's install of 0.6.5 (Dec 19)", () => {
     expect(all.threads).toHaveLength(450);
     expect(all.more).toBe(false);
   });
+
+  it('keeps one row per thread when a thread moves up between pages, and says when it stops at the cap', async () => {
+    const many = Array.from({ length: 450 }, (_, i) => ({ ...makeThreadResponse({ id: `t${i}`, title: `Thread number ${i}`, status: 'idle' }), model: null }));
+    const b = await backend({ listed: many });
+    // t350 becomes the newest just before the second page is read.
+    const list = b.host.bb.sdk.threads.list as unknown as (q: { offset?: number }) => unknown;
+    let moved = false;
+    (b.host.bb.sdk.threads as unknown as { list: unknown }).list = (q: { offset?: number }) => {
+      if ((q.offset ?? 0) === 200 && !moved) {
+        moved = true;
+        b.listed.unshift(...b.listed.splice(350, 1));
+      }
+      return list(q);
+    };
+    const all = (await b.host.harness.callRpc('threads.all', null)) as { threads: { id: string }[] };
+    expect(new Set(all.threads.map((t) => t.id)).size).toBe(all.threads.length);
+    // Exactly 2000 is all of them; one more is past the cap, and the page says so.
+    b.listed.splice(0, b.listed.length, ...Array.from({ length: 2000 }, (_, i) => ({ ...makeThreadResponse({ id: `u${i}`, title: `Job ${i}`, status: 'idle' }), model: null })));
+    expect(((await b.host.harness.callRpc('threads.all', null)) as { more: boolean }).more).toBe(false);
+    b.listed.push({ ...makeThreadResponse({ id: 'u2000', title: 'Job 2000', status: 'idle' }), model: null });
+    expect(((await b.host.harness.callRpc('threads.all', null)) as { more: boolean }).more).toBe(true);
+    await open('threads', b);
+    await screen.findByText('The 2000 newest threads · 0 busy', {}, { timeout: 8000 });
+    fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'no such job' } });
+    expect(screen.getByText('No thread matches among the 2000 newest.')).toBeTruthy();
+  }, 20_000);
 
   it("offers a Hermes model in Presets when Hermes reports no model list, from the model its threads run on", async () => {
     const hermes = { ...makeThreadResponse({ id: 'h1', title: 'Local work', status: 'idle', providerId: 'acp-hermes' }), model: 'custom:qwen4-local:default_model' };

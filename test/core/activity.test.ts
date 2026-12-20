@@ -52,5 +52,10 @@ describe('review on #10', () => {
     expect(commandWords('git commit -m "make it work"')).toBe('Saving its work in git');
     expect(commandWords('cd repo && git push origin x')).toBe('Syncing with GitHub');
     expect(commandWords('make build')).toBe('Building');
+    expect(commandWords('cd repo\ngit push origin x')).toBe('Syncing with GitHub');
+    expect(commandWords('GIT_PAGER=cat git push')).toBe('Syncing with GitHub');
+    expect(commandWords('sudo git pull')).toBe('Syncing with GitHub');
+    expect(commandWords("cd repo\ngit commit -m 'make it work'")).toBe('Saving its work in git');
+    expect(commandWords('git -C repo commit -m "make"')).toBe('Saving its work in git');
   });
 });

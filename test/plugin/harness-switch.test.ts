@@ -44,4 +44,15 @@ describe('moving a thread', () => {
     await expect(port.updateThread('t', 'codex', 'gpt-6-astra', null)).rejects.toThrow(/busy/);
     expect(updates).toEqual([]);
   });
+
+  it('refuses to move a busy thread to another harness (review on #10), but changes its model in place', async () => {
+    for (const status of ['active', 'starting']) {
+      const { port, updates } = load('claude-code', status);
+      await expect(port.updateThread('t', 'codex', 'gpt-6-astra', null)).rejects.toThrow(/busy/);
+      expect(updates).toEqual([]);
+    }
+    const { port, updates } = load('claude-code', 'active');
+    await port.updateThread('t', 'claude-code', 'claude-sonnet-5-5', null);
+    expect(updates).toHaveLength(1);
+  });
 });
