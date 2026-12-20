@@ -3,22 +3,29 @@
 // catalog (680+ rows), and a waiting thread gets Choose model: a bounded, searchable dialog of the
 // models on its own machine, the ones it could start on now first, the others with why not.
 // Choosing is explicit and checked again before it applies; browsing and Cancel change nothing.
-import { fireEvent, screen, waitFor, within } from '@testing-library/react';
-import { describe, expect, it } from 'vitest';
+import { cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { afterEach, describe, expect, it } from 'vitest';
 import { backend, open } from './backend.js';
+
+afterEach(() => cleanup());
 
 const MANY = Array.from({ length: 80 }, (_, i) => ({ model: `gpt-mini-${i + 1}` }));
 
 /** Four subagents on a 3-slot local lane: 'd' waits. Its machine lists Codex models and a Hermes model. */
-async function waiting(codex = [{ model: 'gpt-6-astra', isDefault: true }, ...MANY]) {
+async function waiting(codex = [{ model: 'gpt-6-astra', isDefault: true }, ...MANY], o: { codexModes?: string[]; mode?: 'accept-edits' | 'auto' | 'full' } = {}) {
   const actions: unknown[] = [];
-  const b = await backend({ machine: true, hermes: true, actions, envModels: { codex, 'acp-hermes': [{ model: 'kimi-k2' }] } });
+  const catalogCalls: unknown[] = [];
+  const b = await backend({
+    machine: true, hermes: true, actions, catalogCalls, threadStatus: 'idle',
+    envModels: { codex, 'acp-hermes': [{ model: 'kimi-k2' }] },
+    ...(o.codexModes ? { envModes: { codex: o.codexModes } } : {}),
+  });
   for (const id of ['a', 'b', 'c', 'd']) {
-    await b.dispatch(id, { parent: 'lead' });
+    await b.dispatch(id, { parent: 'lead', ...(o.mode ? { permissionMode: o.mode } : {}) });
     b.clock.advance(2000);
   }
   expect((await b.rpc['threads.explain']({ threadId: 'd' })).state).toBe('waiting');
-  return { b, actions };
+  return { b, actions, catalogCalls };
 }
 
 describe('choose model (#23): the server', () => {
@@ -42,6 +49,41 @@ describe('choose model (#23): the server', () => {
     expect(await b.rpc['threads.chooseModel']({ threadId: 'd', provider: 'codex', model: 'gpt-6-astra' })).toMatchObject({ ok: true });
     expect(actions).toEqual([['update', expect.objectContaining({ threadId: 'd', providerId: 'codex', model: 'gpt-6-astra' })]]);
     expect((await b.rpc['changes.list']({ status: ['applied'] })).changes[0].title).toMatch(/codex/i);
+  });
+});
+
+describe("choose model (#23): never another machine, never a permission mode the harness lacks", () => {
+  it("refuses a model whose harness lacks the thread's permission mode", async () => {
+    const { b, actions } = await waiting(undefined, { codexModes: ['accept-edits', 'full'], mode: 'auto' });
+    const r = await b.rpc['threads.modelChoices']({ threadId: 'd' });
+    expect(r.choices.find((c: { model: string }) => c.model === 'gpt-6-astra')).toMatchObject({ ok: false, why: 'its harness does not support auto permission' });
+    expect(await b.rpc['threads.chooseModel']({ threadId: 'd', provider: 'codex', model: 'gpt-6-astra' })).toMatchObject({ ok: false, error: expect.stringMatching(/does not support auto permission/) });
+    expect(actions).toEqual([]);
+  });
+
+  it("refuses a harness that lacks a mode when the thread's own mode isn't known", async () => {
+    const { b, actions } = await waiting(undefined, { codexModes: ['accept-edits', 'full'] });
+    expect(await b.rpc['threads.chooseModel']({ threadId: 'd', provider: 'codex', model: 'gpt-6-astra' })).toMatchObject({ ok: false, error: expect.stringMatching(/mode isn’t known/) });
+    expect(actions).toEqual([]);
+  });
+
+  it('takes a harness that supports the mode', async () => {
+    const { b, actions } = await waiting(undefined, { codexModes: ['accept-edits', 'full'], mode: 'full' });
+    expect(await b.rpc['threads.chooseModel']({ threadId: 'd', provider: 'codex', model: 'gpt-6-astra' })).toMatchObject({ ok: true });
+    expect(actions).toHaveLength(1);
+  });
+
+  it("asks only the thread's own machine, takes no machine in a choice, and a move names none", async () => {
+    const { b, actions, catalogCalls } = await waiting();
+    await expect(b.rpc['threads.chooseModel']({ threadId: 'd', provider: 'codex', model: 'gpt-6-astra', hostId: 'other-mac' } as never)).rejects.toThrow();
+    expect(actions).toEqual([]);
+    catalogCalls.length = 0;
+    expect(await b.rpc['threads.chooseModel']({ threadId: 'd', provider: 'codex', model: 'gpt-6-astra' })).toMatchObject({ ok: true });
+    expect(catalogCalls.length).toBeGreaterThan(0);
+    expect(catalogCalls.every((c) => (c as { environmentId?: string }).environmentId === 'env-worker')).toBe(true);
+    const moved = (actions[0] as [string, Record<string, unknown>])[1];
+    expect(Object.keys(moved)).not.toContain('hostId');
+    expect(Object.keys(moved)).not.toContain('environmentId');
   });
 });
 

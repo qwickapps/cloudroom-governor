@@ -102,7 +102,9 @@ describe('review of 26869d8 (PR #20)', () => {
     await open('threads/on-b', await backend({ listed, ...machineFleet() }));
     const focus = (await screen.findByRole('heading', { level: 2, name: 'Work on B' })).closest('section')!;
     await waitFor(() => expect(focus.textContent).toContain('Machine B'));
-    expect((await screen.findByRole('button', { name: 'Machine B' })).getAttribute('aria-pressed')).toBe('true');
+    // #23: a compact status of that machine, not its whole catalog (that is on the Machines page).
+    await waitFor(() => expect(screen.getByTestId('thread-machine-status').textContent).toContain('Machine: Machine B'));
+    expect(screen.queryByRole('list', { name: /^Models on / })).toBeNull();
   });
 
   it("says it is checking the thread's machine while Cloudroom's machine list loads", async () => {
@@ -119,12 +121,10 @@ describe('review of 26869d8 (PR #20)', () => {
     await open('threads/nowhere', await backend({ listed, ...machineFleet() }));
     const focus = (await screen.findByRole('heading', { level: 2, name: 'Unplaced work' })).closest('section')!;
     await waitFor(() => expect(focus.textContent).toContain('Machine unknown'));
-    await screen.findByRole('button', { name: 'Machine A' });
-    for (const name of [/^Machine A$/, /^Machine B$/, /^Machine C/]) expect(screen.getByRole('button', { name }).getAttribute('aria-pressed')).toBe('false');
-    expect(screen.getByText("This thread's machine isn't known. Pick a machine to see what it can run.")).toBeTruthy();
-    // Picking one shows it, still only as a view.
-    fireEvent.click(screen.getByRole('button', { name: 'Machine B' }));
-    expect(await screen.findByRole('list', { name: 'Models on Machine B' })).toBeTruthy();
+    // #23: the compact status names no machine as its own.
+    const status = await screen.findByTestId('thread-machine-status');
+    expect(status.textContent).toContain("This thread's machine isn't known.");
+    for (const name of ['Machine A', 'Machine B', 'Machine C']) expect(status.textContent).not.toContain(name);
   });
 
   it('moves focus to the notice again when a second removal gives the same message', async () => {

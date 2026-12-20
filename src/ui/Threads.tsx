@@ -10,7 +10,8 @@ import { at, forWords, inTime } from './format.js';
 import { useAsk } from './OptimusAsk.js';
 import { Card, ErrorNote, Loading, Pill, useGov, useLive, type Go } from './shared.js';
 import { ThreadActions } from './ThreadActions.js';
-import { ModelAvailability, useMachines } from './Machines.js';
+import { useMachines } from './Machines.js';
+import { ChooseModel } from './ChooseModel.js';
 
 /** Where a thread runs, in a few words: the model alone ("Claude Opus"), else its harness. */
 function whereWords(t: { provider: string | null; model: string | null }): string | null {
@@ -182,7 +183,7 @@ export function Threads({ go, selected }: { go: Go; selected: string | null }) {
       {pick && (
         <div className="op-board">
           <FocusPanel key={pick.id} row={pick} parent={pick.parentThreadId ? (titles.get(pick.parentThreadId) ?? null) : null} machine={machineOf(pick.hostId ?? null)} live={live.data?.[pick.id]} now={now} focusOnMount={focusPick.current} onOpen={() => nav.toThread(pick.id)} />
-          <ThreadMachine key={`m-${pick.id}`} hostId={pick.hostId ?? null} />
+          <ThreadMachine key={`m-${pick.id}`} hostId={pick.hostId ?? null} go={go} />
         </div>
       )}
       <div className="op-stack-lg">
@@ -446,6 +447,11 @@ function WhyPanel({ threadId, listed, presets, titles, go, onOpen, onRemoved }: 
                 Keep waiting
               </button>
             </div>
+            <div className="op-option">
+              <div className="op-h3">Choose a model</div>
+              <div className="op-small">Pick any model on its machine that can take it now. Nothing changes until you choose.</div>
+              <ChooseModel threadId={threadId} onDone={setDone} />
+            </div>
             {okAlts.map((a) => (
               <div className="op-option" key={`${a.lane.provider}:${a.lane.model}`}>
                 <div className="op-h3">Use {laneLabel(a.lane)} this time</div>
@@ -584,20 +590,37 @@ function FocusPanel({ row, parent, machine, live, now, focusOnMount, onOpen }: {
   );
 }
 
-/** The selected thread's machine and what it can run. Switching machine only changes the view. */
-function ThreadMachine({ hostId }: { hostId: string | null }) {
+/**
+ * The selected thread's machine in one or two lines: online or not, how many harnesses list
+ * models there, and which couldn't be read. Its full catalog is on the Machines page.
+ */
+function ThreadMachine({ hostId, go }: { hostId: string | null; go: Go }) {
   const read = useMachines();
-  // The thread's own machine unless you pick another; a machine that arrives later counts too.
-  const [picked, setPicked] = useState<string | null>(null);
-  if (!read.data) return read.error ? <ErrorNote error={`Couldn't read the machines: ${read.error}`} /> : <Card><Loading lines={3} /></Card>;
-  const own = hostId && read.data.machines.some((m) => m.id === hostId) ? hostId : null;
+  if (!read.data) return read.error ? <ErrorNote error={`Couldn't read the machines: ${read.error}`} /> : <Card><Loading lines={1} /></Card>;
+  const m = hostId ? read.data.machines.find((x) => x.id === hostId) : undefined;
+  const listed = m ? m.providers.filter((p) => !p.error && p.models.length) : [];
+  const failed = m ? m.providers.filter((p) => p.error) : [];
   return (
-    <ModelAvailability
-      read={read.data}
-      selected={picked ?? own}
-      onSelect={setPicked}
-      noDefault
-      prompt={hostId ? "Cloudroom doesn't report this thread's machine. Pick a machine to see what it can run." : "This thread's machine isn't known. Pick a machine to see what it can run."}
-    />
+    <Card className="op-stack" label="op-thread-machine-h">
+      <div data-testid="thread-machine-status" className="op-between">
+        <div>
+          <h2 id="op-thread-machine-h" className="op-h3">
+            {m ? `Machine: ${m.name}` : 'Machine'}
+          </h2>
+          <p className="op-small op-muted">
+            {!m
+              ? hostId
+                ? "Cloudroom doesn't report this thread's machine."
+                : "This thread's machine isn't known."
+              : !m.online
+                ? `Offline${m.reason ? `: ${m.reason}` : ''}`
+                : `Online · ${listed.length} ${listed.length === 1 ? 'harness lists' : 'harnesses list'} models${failed.length ? ` · couldn't read ${failed.map((p) => p.name).join(', ')}` : ''}`}
+          </p>
+        </div>
+        <button type="button" className="op-btn op-btn-sm" onClick={() => go('machines')}>
+          See its models
+        </button>
+      </div>
+    </Card>
   );
 }

@@ -1,6 +1,6 @@
 import { admit, allows, holdKindFor, type HoldKind } from './admission.js';
 import { type GovernorCore, type PoolKind } from './governor.js';
-import { getPreset } from './presets.js';
+import { getPreset, type CatalogModel } from './presets.js';
 import { isRoute } from './upstreams.js';
 import { deletePolicy, getPolicy, listPolicies, matchPolicies, parseLanes, upsertPolicy, PolicyError, type Lane } from './policies.js';
 import { quotaView } from './quota.js';
@@ -161,6 +161,74 @@ export function laneOpen(core: GovernorCore, lane: Lane, threadId: string, prior
   if (!held) return { ok: true, why: 'has room now' };
   if (held.hold === 'slots') return { ok: false, why: /kept for P0/.test(held.reason ?? '') ? 'no shared slot is open now; the free slot is kept for Urgent' : 'all its slots are busy' };
   return { ok: false, why: 'has no room for this tier now' };
+}
+
+export interface ModelChoice {
+  provider: string;
+  model: string;
+  /** It could start there now. */
+  ok: boolean;
+  why: string;
+}
+
+const PERMISSION_MODES = ['accept-edits', 'auto', 'full'];
+
+/**
+ * Every model the thread's own machine lists (Cloudroom's catalog for its environment, or its
+ * host), each checked for this thread: a harness that lacks its permission mode (or, when the
+ * mode isn't known, any of them), an account Optimus can't see, no room for its tier now. The
+ * ones it could start on now come first. Only its own machine is asked, so no choice changes
+ * machine. Reads only.
+ */
+export async function modelChoices(core: GovernorCore, threadId: string): Promise<{ error: string | null; current: Lane | null; choices: ModelChoice[]; unread: { provider: string; why: string }[] }> {
+  const c = core.db.prepare(`SELECT priority, provider, model, host_id FROM thread_class WHERE thread_id = ?`).get(threadId) as
+    | { priority: Priority; provider: string | null; model: string | null; host_id: string | null }
+    | undefined;
+  const out = { error: null as string | null, current: null as Lane | null, choices: [] as ModelChoice[], unread: [] as { provider: string; why: string }[] };
+  if (!c?.provider) return { ...out, error: 'Optimus has not seen this thread start yet' };
+  out.current = { provider: c.provider, model: c.model };
+  if (!core.port.threadCatalog) return { ...out, error: 'Cloudroom cannot list the models on this thread’s machine' };
+  let providers: string[] = [];
+  try {
+    providers = await core.port.providers();
+  } catch {
+    return { ...out, error: 'Could not read which harnesses are ready' };
+  }
+  let catalog = new Map<string, CatalogModel[]>();
+  try {
+    catalog = await core.port.threadCatalog(threadId, providers, c.host_id);
+  } catch {
+    // Nothing read: every provider is reported as unread below.
+  }
+  if (!catalog.size) return { ...out, error: 'Could not read the models on this thread’s machine' };
+  const host = c.host_id;
+  const mode = core.threadPermissionMode(threadId);
+  const now = core.clock.now();
+  const s = core.settings();
+  for (const provider of providers) {
+    const models = catalog.get(provider);
+    if (!models) {
+      out.unread.push({ provider, why: 'its model list could not be read on this thread’s machine' });
+      continue;
+    }
+    for (const m of models) {
+      if (m.selectedOnly || (provider === c.provider && m.model === c.model)) continue;
+      const lane: Lane = { provider, model: m.model };
+      const modes = m.permissionModes ?? null;
+      let why: string | null = null;
+      if (modes?.length && mode && !modes.includes(mode)) why = `its harness does not support ${mode} permission`;
+      else if (modes?.length && !mode && PERMISSION_MODES.some((x) => !modes.includes(x))) why = `its harness supports only ${modes.join(' and ')} permission, and this thread’s mode isn’t known`;
+      else if (core.laneKind(lane, host) === 'unverified') why = 'its account is unknown, so Optimus can’t tell what it would spend';
+      if (why) {
+        out.choices.push({ provider, model: m.model, ok: false, why });
+        continue;
+      }
+      const open = laneOpen(core, lane, threadId, c.priority, host, now, s, true);
+      out.choices.push({ provider, model: m.model, ok: open.ok, why: open.why });
+    }
+  }
+  out.choices.sort((a, b) => (a.ok !== b.ok ? (a.ok ? -1 : 1) : a.provider.localeCompare(b.provider) || a.model.localeCompare(b.model, undefined, { numeric: true })));
+  return out;
 }
 
 /** Why a thread is running, waiting or idle, from what the governor stores. Writes nothing. */
