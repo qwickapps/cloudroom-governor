@@ -275,4 +275,45 @@ describe('a thread seen before', () => {
     expect(t.row('a')).toMatchObject({ priority: 1, preset: 'smart' });
     expect(t.rosterReads()).toEqual([{ threadId: 'a', pluginId: 'roster' }]);
   });
+
+  it('keeps its preset when a priority is set on it while archived, and undo restores the priority', async () => {
+    const t = await load();
+    t.set('a', 'roster', { priority: 2, preset: 'smart' });
+    await t.dispatch('a', { stamped: 'roster' });
+    await t.event('thread.archived', 'a');
+    const r = (await t.host.harness.callRpc('changes.apply', { title: 'low', ops: [{ kind: 'threadPriority', threadId: 'a', priority: 3, reason: 'by hand' }] })) as { ok: boolean; change: { id: number } };
+    // Known from before, though it has no row: the change finds it.
+    expect(r).toMatchObject({ ok: true });
+    expect(t.row('a')).toMatchObject({ priority: 3, source: 'set by hand', preset: 'smart' });
+    expect(await t.host.harness.callRpc('changes.undo', { id: r.change.id })).toMatchObject({ ok: true });
+    expect(t.row('a')).toMatchObject({ priority: 2, preset: 'smart' });
+  });
+
+  it('keeps its priority when a preset is set on it while archived, and shows it at once', async () => {
+    const t = await load();
+    await t.host.harness.callRpc('threads.setPriority', { threadId: 'a', priority: 3, reason: 'by hand' });
+    await t.dispatch('a', { stamped: 'roster' });
+    await t.event('thread.archived', 'a');
+    await t.host.harness.callRpc('threads.setPreset', { threadId: 'a', preset: 'lightweight' });
+    expect(t.row('a')).toMatchObject({ priority: 3, role: 'loop', source: 'set by hand', preset: 'lightweight' });
+    expect(((await t.host.harness.callRpc('threads.explain', { threadId: 'a' })) as { priority: number }).priority).toBe(3);
+    const before = t.reads.length;
+    await t.dispatch('a', { stamped: 'roster' });
+    expect(t.row('a')).toMatchObject({ priority: 3, preset: 'lightweight' });
+    expect(t.reads.slice(before)).toEqual([]);
+  });
+
+  it('stays pinned to a model picked by hand after it is archived, until it is given a preset', async () => {
+    const t = await load();
+    const db = t.host.bb.storage.database();
+    const pinned = () => (db.prepare(`SELECT pinned FROM thread_class WHERE thread_id = 'a'`).get() as { pinned: number }).pinned;
+    await t.dispatch('a', { stamped: 'roster' });
+    db.prepare(`UPDATE thread_class SET pinned = 1 WHERE thread_id = 'a'`).run();
+    await t.event('thread.archived', 'a');
+    await t.dispatch('a', { stamped: 'roster' });
+    expect(pinned()).toBe(1);
+    await t.event('thread.archived', 'a');
+    await t.host.harness.callRpc('threads.setPreset', { threadId: 'a', preset: 'lightweight' });
+    expect(pinned()).toBe(0);
+  });
 });
