@@ -87,6 +87,7 @@ export interface CloudroomPort {
   /** Providers configured on the host and ready to run. */
   providers(): Promise<string[]>;
   /** Every provider the host knows, ready or not. A harness missing here was removed. */
+  fleetProviders?(): Promise<Set<string> | null>;
   allProviders?(): Promise<string[]>;
   /** How Cloudroom shows each provider: its name, logo and the plugin that adds it. */
   providerInfo?(): Promise<ProviderInfo[]>;
@@ -96,7 +97,7 @@ export interface CloudroomPort {
    */
   updateThread(threadId: string, providerId: string, model: string | null, effort?: string | null): Promise<void>;
   /** A provider's model catalog (models, vision, context window, efforts). Optional: without it, presets can't check needs. */
-  threadCatalog?(threadId: string, providers: string[]): Promise<Map<string, CatalogModel[]>>;
+  threadCatalog?(threadId: string, providers: string[], hostId?: string | null): Promise<Map<string, CatalogModel[]>>;
   models?(providerId: string): Promise<CatalogModel[]>;
   /** Every thread that isn't archived, newest activity first (Cloudroom's `threads.list`). */
   listThreads?(): Promise<ListedThread[]>;
@@ -648,18 +649,22 @@ export class GovernorCore {
    * all (catalog, needs, ready provider, known account): its own lanes, then, only if it names
    * one, the lanes of the preset it may step down to.
    */
-  async catalogForPreset(threadId: string, preset: Preset) {
+  private threadHost(threadId: string): string | null {
+    return (this.db.prepare('SELECT host_id FROM thread_class WHERE thread_id = ?').get(threadId) as {host_id: string | null} | undefined)?.host_id ?? null;
+  }
+
+  async catalogForPreset(threadId: string, preset: Preset, hostId = this.threadHost(threadId)) {
     if (!this.port.threadCatalog) return undefined;
     const down = preset.step_down && getPreset(this.db, preset.step_down);
     const lanes = [...presetLanes(preset), ...(down ? presetLanes(down) : [])];
     try {
-      return await this.port.threadCatalog(threadId, [...new Set(lanes.map(lane => lane.provider))]);
+      return await this.port.threadCatalog(threadId, [...new Set(lanes.map(lane => lane.provider))], hostId);
     } catch {
       return new Map<string, CatalogModel[]>();
     }
   }
 
-  presetCandidates(preset: Preset, host: string | null = null, catalog?: Map<string, CatalogModel[]>): { lane: Lane; preset: string; stepDown: boolean; usable: boolean; why: string | null }[] {
+  presetCandidates(preset: Preset, host: string | null = null, catalog?: Map<string, CatalogModel[]>, current?: Lane | null): { lane: Lane; preset: string; stepDown: boolean; usable: boolean; why: string | null }[] {
     const out: { lane: Lane; preset: string; stepDown: boolean; usable: boolean; why: string | null }[] = [];
     const visit = (p: Preset, stepDown: boolean) => {
       const needs = presetNeeds(p);
@@ -667,8 +672,10 @@ export class GovernorCore {
         if (out.some((x) => sameLane(x.lane, lane))) continue;
         let why: string | null = null;
         if (catalog) {
-          const models = catalog.get(lane.provider);
-          const match = lane.model ? models?.find(m => m.model === lane.model) : models?.find(m => m.isDefault) ?? models?.[0];
+          const models = catalog.get(lane.provider)?.filter(m => !m.selectedOnly || (current?.provider === lane.provider && current.model === m.model));
+          const preferred = lane.model ?? (current?.provider === lane.provider ? current.model : null);
+          let match = models?.find(m => m.model === preferred);
+          if (!match && !lane.model) match = models?.find(m => m.isDefault) ?? models?.[0];
           if (!match) why = models ? 'Unavailable on this thread’s machine' : 'Could not verify availability on this thread’s machine';
           else {
             lane = { ...lane, model: match.model };
@@ -707,8 +714,10 @@ export class GovernorCore {
   ): Promise<Decision | null> {
     const host = input.hostId ?? null;
     const current: Lane = { provider: input.providerId, model: input.model };
-    const catalog = await this.catalogForPreset(input.threadId, preset);
-    const cands = this.presetCandidates(preset, host, catalog).filter((c) => c.usable);
+    const catalog = await this.catalogForPreset(input.threadId, preset, host);
+    const candidates = this.presetCandidates(preset, host, catalog, current);
+    if (catalog && !catalog.has(current.provider) && candidates.some(c => covers(c.lane, current))) return null;
+    const cands = candidates.filter(c => c.usable);
     if (!cands.length) return null;
     const own = cands.filter((c) => !c.stepDown);
     const first = (own[0] ?? cands[0])!.lane;
@@ -863,15 +872,24 @@ export class GovernorCore {
   }
 
   /** Count checks in a row on which each moved thread's home lane is eligible again. */
-  private laneTicks(now: number, s: GovernorSettings): void {
+  private async laneTicks(now: number, s: GovernorSettings): Promise<void> {
     for (const row of this.db.prepare(`SELECT * FROM thread_lanes`).all() as LaneRow[]) {
       const home: Lane = { provider: row.home_provider, model: row.home_model };
       const c = this.db.prepare(`SELECT priority, host_id FROM thread_class WHERE thread_id = ?`).get(row.thread_id) as { priority: Priority; host_id: string | null } | undefined;
       const priority = c?.priority ?? 2;
-      if (this.laneCapacity(home, row.thread_id, priority, now, s, c?.host_id ?? null).ok) {
-        if (now - row.last_tick_at >= s.return_tick_gap_ms) {
-          this.db.prepare(`UPDATE thread_lanes SET return_ok_ticks = return_ok_ticks + 1, last_tick_at = ? WHERE thread_id = ?`).run(now, row.thread_id);
+      if (now - row.last_tick_at < s.return_tick_gap_ms) continue;
+      const scoped = !!this.port.threadCatalog && !!this.threadPreset(row.thread_id);
+      let available = true;
+      if (scoped) {
+        try {
+          const catalog = await this.port.threadCatalog!(row.thread_id, [home.provider], c?.host_id);
+          available = catalog.get(home.provider)?.some(m => !m.selectedOnly && (!home.model || m.model === home.model)) ?? false;
+        } catch {
+          available = false;
         }
+      }
+      if (available && this.laneCapacity(home, row.thread_id, priority, now, s, c?.host_id ?? null, scoped).ok) {
+        this.db.prepare(`UPDATE thread_lanes SET return_ok_ticks = return_ok_ticks + 1, last_tick_at = ? WHERE thread_id = ?`).run(now, row.thread_id);
       } else if (row.return_ok_ticks !== 0) {
         this.db.prepare(`UPDATE thread_lanes SET return_ok_ticks = 0, last_tick_at = ? WHERE thread_id = ?`).run(now, row.thread_id);
       }
@@ -975,7 +993,8 @@ export class GovernorCore {
     if (listed) {
       this.allProviderIds = listed.size ? listed : null;
       try {
-        await repointRemovedHarnesses(this, listed, this.readyProviders);
+        const fleet = this.port.fleetProviders ? await this.port.fleetProviders() : listed;
+        if (fleet) await repointRemovedHarnesses(this, fleet, this.readyProviders);
       } catch (err) {
         this.log('warn', `moving models off a removed harness failed: ${msg(err)}`);
       }
@@ -1560,7 +1579,7 @@ export class GovernorCore {
       await this.syncProviders(now, s);
     }
     await this.pollQuotas(now, s);
-    this.laneTicks(now, s);
+    await this.laneTicks(now, s);
     let released = 0;
     let tokens = 0;
     const active: { lease: LeaseRow; grew: boolean }[] = [];
@@ -2231,8 +2250,9 @@ export class GovernorCore {
     const current: Lane = { provider: row.provider, model: row.model };
     if (sameLane(current, target)) return;
     if (this.threadPreset(threadId) && this.port.threadCatalog) {
-      const catalog = await this.port.threadCatalog(threadId, [target.provider]);
-      const models = catalog.get(target.provider);
+      const catalog = await this.port.threadCatalog(threadId, [target.provider], this.threadHost(threadId));
+      const models = catalog.get(target.provider)?.filter(m => !m.selectedOnly);
+      if (!models) throw new Error("Could not verify availability on this thread’s machine");
       const model = target.model ? models?.find(m => m.model === target.model) : models?.find(m => m.isDefault) ?? models?.[0];
       if (!model) throw new Error('Model unavailable on this thread’s machine');
       target = { provider: target.provider, model: model.model };

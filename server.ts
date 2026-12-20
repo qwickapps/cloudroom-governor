@@ -239,6 +239,13 @@ export function sdkPort(bb: RoomPluginApi, clock: Clock = systemClock): Cloudroo
         tint: p.strings?.iconTint ?? null,
       }));
     },
+    async fleetProviders() {
+      const hosts = await bb.sdk.hosts.list();
+      if (!hosts.length || hosts.some(h => h.status !== 'connected')) return null;
+      const catalogs = await Promise.all(hosts.map(h => bb.sdk.providers.list({ hostId: h.id })));
+      if (catalogs.some(list => !list.length)) return null;
+      return new Set(catalogs.flat().map(provider => provider.id));
+    },
     async allProviders() {
       const r = (await bb.sdk.system.providerStates()) as { providers?: { providerId: string; status: string }[] };
       return (r.providers ?? []).map((p) => p.providerId);
@@ -263,19 +270,30 @@ export function sdkPort(bb: RoomPluginApi, clock: Clock = systemClock): Cloudroo
     async listThreads() {
       return (await bb.sdk.threads.list({ archived: false, sort: 'updated', limit: 500 } as Parameters<typeof bb.sdk.threads.list>[0])) as unknown as ListedThread[];
     },
-    async threadCatalog(threadId, providers) {
-      const thread = await bb.sdk.threads.get({ threadId });
+    async threadCatalog(threadId, providers, hostId) {
+      const signal = AbortSignal.timeout(5000);
+      const thread = await bb.sdk.threads.get({ threadId, signal });
       const result = new Map<string, CatalogModel[]>();
-      if (!thread.environmentId) return result;
-      const scope = { environmentId: thread.environmentId, projectId: thread.projectId };
+      if (!thread.environmentId && !hostId) return result;
+      const scope = thread.environmentId ? { environmentId: thread.environmentId } : { hostId: hostId! };
       await Promise.all(providers.map(async providerId => {
         try {
-          const options = await bb.sdk.providers.models({ ...scope, providerId });
+          const options = await bb.sdk.providers.models({ ...scope, projectId: thread.projectId, providerId, signal });
           if (options.modelLoadError) return;
-          const available = options.providers.some(p => p.id === providerId && p.available);
-          result.set(providerId, available ? options.models.filter(m => !m.routeProviderId || m.routeProviderId === providerId).map(m => ({
-            model: m.model, isDefault: m.isDefault, vision: m.modelInfo?.vision, contextWindow: m.modelInfo?.contextWindow,
-          })) : []);
+          if (!options.providers.some(p => p.id === providerId && p.available)) {
+            result.set(providerId, []);
+            return;
+          }
+          // routeProviderId identifies the upstream inside the harness (e.g. Pi).
+          // The scoped execution-options query identifies the Cloudroom provider.
+          const convert = (m: typeof options.models[number], selectedOnly: boolean): CatalogModel => ({
+            model: m.model, isDefault: m.isDefault, selectedOnly,
+            vision: m.modelInfo?.vision, contextWindow: m.modelInfo?.contextWindow,
+          });
+          result.set(providerId, [
+            ...options.models.map(m => convert(m, false)),
+            ...(options.selectedOnlyModels ?? []).map(m => convert(m, true)),
+          ]);
         } catch {
           // No verified catalog for this provider on this machine.
         }

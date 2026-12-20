@@ -37,7 +37,7 @@ async function backend(opts: { machine?: boolean; actions?: unknown[]; complete?
       providers: {
         models: ({ providerId, environmentId, projectId }: { providerId: string; environmentId?: string; projectId?: string }) =>
           opts.machine && environmentId === 'env-worker' && projectId === 'project-worker'
-            ? { providers: [{ id: providerId, available: true }], modelLoadError: null, models: providerId === 'gateway' ? [{ model: 'litellm/qwen', isDefault: true }] : [], selectedOnlyModels: [] }
+            ? { providers: [{ id: providerId, available: true }], modelLoadError: null, models: providerId === 'gateway' ? [{ model: 'litellm/qwen', isDefault: true, routeProviderId: 'litellm' }] : [], selectedOnlyModels: [] }
             :
           providerId === 'codex'
             ? {

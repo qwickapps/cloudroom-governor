@@ -3,6 +3,7 @@ import { getChange, undo } from '../../src/core/changes.js';
 import { upsertPolicy, getPolicy } from '../../src/core/policies.js';
 import { getPreset, upsertPreset } from '../../src/core/presets.js';
 import { replacementFor } from '../../src/core/repoint.js';
+import { sdkPort } from '../../server.js';
 import { setup } from '../helpers.js';
 
 const QWEN = 'custom:qwen4-think:default_model';
@@ -17,6 +18,25 @@ function world(all: string[]) {
 }
 
 describe('a harness removed from Cloudroom', () => {
+  it.each(['connected', 'disconnected'])('keeps a shared lane when the other machine is %s', async status => {
+    const { core, cloud, db } = world(['codex','acp-hermes-agent']);
+    const models = (id: string) => [{ id, available: true }];
+    const port = sdkPort({ sdk: {
+      hosts: { list: async () => [{id:'A',status:'connected'},{id:'B',status}] },
+      providers: { list: async ({hostId}: {hostId: string}) => {
+        if (hostId === 'B' && status === 'disconnected') throw new Error('offline');
+        return models(hostId === 'B' ? 'acp-hermes-lead' : 'acp-hermes-agent');
+      } },
+      system: { providerStates: async () => ({providers:[{providerId:'acp-hermes-agent',status:'ready'}]}) },
+    } } as never);
+    Object.assign(cloud, { fleetProviders: port.fleetProviders });
+    const before = getPreset(db, 'average')!.lanes;
+    await core.syncProviders();
+    await core.syncProviders();
+    expect(getPreset(db, 'average')!.lanes).toBe(before);
+    expect(getPolicy(db, 'codex')!.fallbacks).toContain('acp-hermes-lead');
+  });
+
   it('moves presets and fallbacks to the harness that offers the same model, as a change you can undo', async () => {
     const { core, cloud, db } = world(['claude-code', 'codex', 'opencode', 'acp-hermes-agent']);
     await core.syncProviders();

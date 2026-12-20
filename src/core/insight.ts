@@ -172,11 +172,11 @@ export function explain(core: GovernorCore, threadId: string, now = core.clock.n
 
   const presetRow = c?.preset ? getPreset(db, c.preset) : undefined;
   const presetView: Explanation['preset'] = presetRow
-    ? { id: presetRow.id, name: presetRow.name, lanes: core.presetCandidates(presetRow, host, catalog).map((x) => ({ lane: x.lane, stepDown: x.stepDown, usable: x.usable, why: x.why })) }
+    ? { id: presetRow.id, name: presetRow.name, lanes: core.presetCandidates(presetRow, host, catalog, lane).map((x) => ({ lane: x.lane, stepDown: x.stepDown, usable: x.usable, why: x.why })) }
     : null;
   const alternatives: Explanation['alternatives'] = [];
   if (lane && priority !== null && !pinned && presetRow) {
-    for (const x of core.presetCandidates(presetRow, host, catalog)) {
+    for (const x of core.presetCandidates(presetRow, host, catalog, lane)) {
       if (x.lane.provider === lane.provider && (x.lane.model ?? null) === (lane.model ?? null)) continue;
       if (!x.usable) {
         alternatives.push({ lane: x.lane, kind: core.laneKind(x.lane, host), ok: false, why: x.why ?? 'not usable' });

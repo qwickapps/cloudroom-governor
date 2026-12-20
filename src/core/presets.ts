@@ -108,6 +108,7 @@ export function deletePreset(db: DB, id: string): void {
 
 /** One model as a provider's catalog lists it (`bb.sdk.providers.models`). */
 export interface CatalogModel {
+  selectedOnly?: boolean;
   model: string;
   vision?: boolean | null;
   contextWindow?: number | null;
