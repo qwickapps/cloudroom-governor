@@ -722,14 +722,15 @@ export function createPlugin(options: PluginOptions = {}) {
       try {
         let metadata: Record<string, unknown> | null = null;
         let originMetadata: DispatchInput['originMetadata'] = null;
-        const known = db.prepare(`SELECT 1 FROM thread_class WHERE thread_id = ?`).get(ctx.thread.id);
-        if (!known && ctx.attempt !== 'join-turn') {
+        // Metadata is read only for a thread never classified, so it can't change a class later.
+        if (core.firstSeen(ctx.thread.id) && ctx.attempt !== 'join-turn') {
           try {
             metadata = (await bb.sdk.threads.getPluginMetadata({ threadId: ctx.thread.id })) as Record<string, unknown>;
           } catch {
             metadata = null;
           }
-          // Only the origin Cloudroom stamped on the thread, never the message's own claim.
+          // The origin stamped on the thread, not the message's. Whoever starts a thread can claim
+          // an origin, so this is routing, not a security boundary (and never priority 0).
           const origin = ctx.thread.originPluginId ?? null;
           if (origin && getSettings(db).tier_metadata_plugins.includes(origin)) {
             try {
@@ -749,9 +750,9 @@ export function createPlugin(options: PluginOptions = {}) {
       }
     });
 
-    const ended = (why: string, gone = false) => async ({ thread }: { thread: { id: string } }) => {
+    const ended = (why: string, gone = false, deleted = false) => async ({ thread }: { thread: { id: string } }) => {
       try {
-        await core.threadEnded(thread.id, why, { gone });
+        await core.threadEnded(thread.id, why, { gone, deleted });
         changed();
       } catch (err) {
         bb.log.warn(`releasing ${thread.id} failed: ${msg(err)}`);
@@ -760,7 +761,7 @@ export function createPlugin(options: PluginOptions = {}) {
     bb.events.on('thread.idle', ended('thread idle'));
     bb.events.on('thread.failed', ended('thread failed'));
     bb.events.on('thread.archived', ended('thread archived', true));
-    bb.events.on('thread.deleted', ended('thread deleted', true));
+    bb.events.on('thread.deleted', ended('thread deleted', true, true));
     bb.events.on('message.cancelled', ({ entry }) => {
       const w = entry.waitingOn as { kind?: string; pluginId?: string } | null;
       if (w?.kind === 'plugin' && w.pluginId === bb.pluginId) {

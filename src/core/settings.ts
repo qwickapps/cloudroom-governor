@@ -25,7 +25,9 @@ export interface GovernorSettings {
   p3_origin_plugins: string[];
   /**
    * Plugins whose metadata sets the tier, preset and role of the threads they start (priority 1 or 2
-   * only), read once on a thread's first dispatch. Only the origin Cloudroom stamps on the thread counts.
+   * only), read once on a thread's first dispatch. Uses the origin stamped on the thread, not the
+   * message's. A thread's origin can be claimed by whoever starts it, so this list routes work; it
+   * is not a security boundary, and is why it can't give priority 0.
    */
   tier_metadata_plugins: string[];
   /** Tier for a thread with a parent thread (a subagent). */
