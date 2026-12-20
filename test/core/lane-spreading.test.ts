@@ -126,7 +126,9 @@ describe('lane spreading (#21)', () => {
     // No machine catalog: only what the governor has recorded.
     Object.assign(cloud, { threadCatalog: undefined });
     cloud.ready = ['claude-code', 'codex', 'acp-hermes-agent'];
-    updateSettings(db, { spread_lanes: QWEN });
+    // As a policy fallback (judged without the machine); a spread lane would need the machine's list.
+    updateSettings(db, { spread_lanes: '' });
+    upsertPolicy(db, { id: 'claude-code', fallbacks: `codex, ${QWEN}` }, clock.t);
     // Hermes reports no model list; someone started a thread on local Qwen by hand.
     cloud.catalog.set('acp-hermes-agent', []);
     Object.assign(cloud, { listThreads: async () => [{ id: 'hand', providerId: 'acp-hermes-agent', model: 'custom:qwen4-think' }] });
@@ -135,5 +137,29 @@ describe('lane spreading (#21)', () => {
     expect((await core.decide(review('r'))).action).toBe('wait');
     expect(cloud.moved).toEqual([]);
     expect(events(core, 'no_lane')[0]!.detail).toMatch(/acp-hermes-agent \(custom:qwen4-think\): seen only on threads started by hand/);
+  });
+
+  for (const [label, catalog] of [
+    ["the thread's machine can't be asked (an empty answer)", async () => new Map()],
+    ['the machine catalog fails', async () => { throw new Error('unreachable'); }],
+    ['there is no machine catalog at all', undefined],
+  ] as const)
+    it(`never chooses a spread lane it can't verify on the thread's machine: ${label}`, async () => {
+      const { core, cloud } = await held();
+      Object.assign(cloud, { threadCatalog: catalog });
+      expect((await core.decide(review('r'))).action).toBe('wait');
+      expect(cloud.moved).toEqual([]);
+      const detail = events(core, 'no_lane')[0]!.detail;
+      expect(detail).toMatch(/acp-hermes-agent \(custom:qwen4-think\): could not be verified on this thread’s machine/);
+      expect(detail).toMatch(/acp-antigravity \(gemini-3-pro\): could not be verified on this thread’s machine/);
+    });
+
+  it("still judges a policy's own fallbacks as before when the machine can't be asked", async () => {
+    const { core, cloud, clock } = await held();
+    cloud.quota.set('codex', week(10, clock.t + 4.5 * DAY));
+    await core.pollQuotas(clock.t, undefined, true);
+    Object.assign(cloud, { threadCatalog: async () => new Map() });
+    await core.decide(review('r'));
+    expect(cloud.moved).toEqual([{ threadId: 'r', providerId: 'codex', model: 'gpt-6-astra' }]);
   });
 });
