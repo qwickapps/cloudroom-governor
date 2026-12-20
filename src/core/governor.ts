@@ -185,6 +185,8 @@ export interface DispatchInput extends ClassifyInput {
   initiator?: 'user' | 'agent' | 'system' | 'mixed' | null;
   /** The machine the thread runs on (Cloudroom's host id), for the account its usage is read from. */
   hostId?: string | null;
+  /** The thread's permission mode (accept-edits, auto, full): a lane must support it to take the thread. */
+  permissionMode?: string | null;
 }
 
 export type Decision = { action: 'proceed' } | { action: 'wait'; reason: string; sendAt?: number | null };
@@ -597,8 +599,12 @@ export class GovernorCore {
     const outage = this.providerBlock(current.provider, input.threadId, now, s);
     let target: Lane | null = null;
     let why = '';
+    let considered = '';
     if (capacityHold || p0OnReserve || overCap || outage) {
-      target = this.bestLane(input.threadId, priority, home, current, now, s, input.hostId ?? null);
+      const choice = await this.chooseLane(input, priority, home, current, now, s);
+      target = choice.lane;
+      considered = choice.notes.length > 1 || (!target && choice.notes.length) ? `; considered ${choice.notes.join('; ')}` : '';
+      if (!target && choice.notes.length) this.noteNoLane(input.threadId, priority, `${laneName(current)}: no other model can take it now${considered}`);
       why = outage
         ? outage.why
         : overCap
@@ -638,7 +644,7 @@ export class GovernorCore {
              since = excluded.since, return_ok_ticks = 0, last_tick_at = 0`,
         )
         .run(input.threadId, home.provider, home.model, target.provider, target.model, now);
-      this.event('rerouted', { thread_id: input.threadId, priority, detail: `${laneName(current)} → ${laneName(target)}: ${why}` });
+      this.event('rerouted', { thread_id: input.threadId, priority, detail: `${laneName(current)} → ${laneName(target)}: ${why}${considered}` });
     }
     // Moving onto a provider back from a pause makes this thread its one try, so no other thread
     // moves there before it has run.
@@ -822,19 +828,98 @@ export class GovernorCore {
     return c?.pinned === 1;
   }
 
-  /** The lanes a thread may use: its home, then the home policy's fallbacks, best eligible first. */
-  private bestLane(threadId: string, priority: Priority, home: Lane, current: Lane, now: number, s: GovernorSettings, host: string | null): Lane | null {
+  /**
+   * The lane held work should move to, and a note for every alternative: why it qualifies or not.
+   * Alternatives are its home, the home policy's fallbacks, then spread_lanes. Each is checked on
+   * the thread's own machine when Cloudroom can say (its model listed there, the list readable,
+   * the thread's permission mode supported). When it can't, a spread lane is unknown and never
+   * chosen; its own lanes are judged as before, except that a model known only from threads someone
+   * started by hand is not proof the lane runs. A lane whose account is unknown is never a target
+   * (home is always allowed back). Of those that qualify, agent work (P2, P3) takes a local lane
+   * with a free slot first; then the most slack per day to the reset, then a lane with no account limit, in order.
+   */
+  private async chooseLane(input: DispatchInput, priority: Priority, home: Lane, current: Lane, now: number, s: GovernorSettings): Promise<{ lane: Lane | null; notes: string[] }> {
+    const host = input.hostId ?? null;
     const homePolicy = matchPolicies(listPolicies(this.db, { enabledOnly: true }), home.provider, home.model)[0];
-    // A lane whose upstream account is unknown is never a target: its use may come out of an
-    // account that is already short, so it is not free capacity. Home is always allowed back.
-    const lanes: Lane[] = [home, ...parseLanes(homePolicy?.fallbacks ?? '')].filter(
-      (l, i, all) => !covers(l, current) && all.findIndex((x) => sameLane(x, l)) === i && (sameLane(l, home) || this.laneKind(l, host) !== 'unverified'),
+    const own = [home, ...parseLanes(homePolicy?.fallbacks ?? '')];
+    const lanes: Lane[] = [...own, ...parseLanes(s.spread_lanes)].filter(
+      (l, i, all) => !covers(l, current) && all.findIndex((x) => sameLane(x, l)) === i,
     );
-    const scored = lanes
-      .map((lane, order) => ({ lane, order, ...this.laneCapacity(lane, threadId, priority, now, s, host) }))
-      .filter((x) => x.ok);
-    scored.sort((a, b) => (a.score === null) !== (b.score === null) ? (a.score === null ? 1 : -1) : a.score !== null && b.score !== null && a.score !== b.score ? b.score - a.score : a.order - b.order);
-    return scored[0]?.lane ?? null;
+    // A spread lane is chosen only once verified on the thread's machine; its own fallbacks keep the old judgement.
+    const spread = (l: Lane) => !own.some((x) => sameLane(x, l));
+    if (!lanes.length) return { lane: null, notes: [] };
+    let catalog: Map<string, CatalogModel[]> | undefined;
+    if (this.port.threadCatalog) {
+      try {
+        catalog = await this.port.threadCatalog(input.threadId, [...new Set(lanes.map((l) => l.provider))], host);
+      } catch {
+        catalog = undefined;
+      }
+      // Nothing at all (the thread has no machine yet, or none could be asked): its own fallbacks
+      // are judged as before, without the machine; a spread lane is unknown. A list missing for
+      // one provider while others came back is a failure there.
+      if (catalog && catalog.size === 0) catalog = undefined;
+    }
+    const mode = input.permissionMode ?? null;
+    const notes: string[] = [];
+    const ok: { lane: Lane; order: number; local: boolean; score: number | null }[] = [];
+    lanes.forEach((listed, order) => {
+      let lane = listed;
+      let why: string | null = null;
+      if (!sameLane(lane, home) && this.laneKind(lane, host) === 'unverified') why = 'its account is unknown';
+      else if (!catalog && spread(listed)) why = 'could not be verified on this thread’s machine';
+      else if (!catalog && this.readyProviders && !this.readyProviders.has(lane.provider)) why = `${lane.provider} is not ready`;
+      else if (catalog) {
+        const models = catalog.get(lane.provider);
+        const usable = models?.filter((m) => !m.selectedOnly);
+        const match = lane.model ? usable?.find((m) => m.model === lane.model) : (usable?.find((m) => m.isDefault) ?? usable?.[0]);
+        if (!models) why = 'its model list could not be read on this thread’s machine';
+        else if (!match) why = 'not available on this thread’s machine';
+        else {
+          lane = { ...lane, model: match.model };
+          if (mode && match.permissionModes?.length && !match.permissionModes.includes(mode)) why = `it does not support ${mode} permission`;
+        }
+      } else if (this.seenOnlyOnThreads(lane)) why = 'seen only on threads started by hand, so not known to run here';
+      if (!why) {
+        const outage = this.providerBlock(lane.provider, input.threadId, now, s);
+        if (outage) why = outage.why;
+      }
+      if (!why) {
+        const cap = this.laneCapacity(lane, input.threadId, priority, now, s, host, !!catalog);
+        if (cap.ok) ok.push({ lane, order, local: priority >= 2 && this.laneKind(lane, host) === 'local' && this.hasFreeSlot(lane, now, s, host), score: cap.score });
+        else why = 'no budget to spare';
+      }
+      notes.push(`${laneName(lane)}: ${why ?? 'qualifies'}`);
+    });
+    ok.sort((a, b) =>
+      a.local !== b.local
+        ? (a.local ? -1 : 1)
+        : (a.score === null) !== (b.score === null)
+          ? (a.score === null ? 1 : -1)
+          : a.score !== null && b.score !== null && a.score !== b.score
+            ? b.score - a.score
+            : a.order - b.order,
+    );
+    return { lane: ok[0]?.lane ?? null, notes };
+  }
+
+  /** Every policy of a lane has a slot free for agent work now (a full local lane is a queue). */
+  private hasFreeSlot(lane: Lane, now: number, s: GovernorSettings, host: string | null): boolean {
+    return this.policiesFor(lane.provider, lane.model).every((p) => this.load(p, now, s, host).active < p.max_concurrent - p.reserved_slots);
+  }
+
+  /** A lane whose model the governor knows only from threads running it (no list from the harness). */
+  private seenOnlyOnThreads(lane: Lane): boolean {
+    const row = lane.model
+      ? (this.db.prepare(`SELECT observed_from FROM model_caps WHERE provider = ? AND model = ? AND in_catalog = 1`).get(lane.provider, lane.model) as { observed_from: string | null } | undefined)
+      : (this.db.prepare(`SELECT observed_from FROM model_caps WHERE provider = ? AND in_catalog = 1 ORDER BY observed_from IS NULL DESC LIMIT 1`).get(lane.provider) as { observed_from: string | null } | undefined);
+    return row?.observed_from === 'threads';
+  }
+
+  /** Record that held work found no other model, once until the reasons change. */
+  private noteNoLane(threadId: string, priority: Priority, detail: string): void {
+    const last = this.db.prepare(`SELECT detail FROM governor_events WHERE kind = 'no_lane' AND thread_id = ? ORDER BY id DESC LIMIT 1`).get(threadId) as { detail: string } | undefined;
+    if (last?.detail !== detail) this.event('no_lane', { thread_id: threadId, priority, detail });
   }
 
   /**

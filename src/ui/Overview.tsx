@@ -366,6 +366,7 @@ const EVENT_WORDS: Record<string, string> = {
   rerouted: 'Moved to another model',
   returned: 'Back on its own model',
   reroute_failed: "Couldn't move",
+  no_lane: 'No model to move to',
   auto_policy: 'New lane found',
   lane_manual: 'Lane picked by hand',
   preset_set: 'Preset set',

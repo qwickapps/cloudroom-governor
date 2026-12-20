@@ -169,7 +169,7 @@ const SETTING_GROUPS: [string, (keyof GovernorSettings)[]][] = [
   ],
   ['Who goes first', ['default_priority', 'subagent_priority', 'composer_priority', 'p0_origin_plugins', 'p3_origin_plugins', 'trust_metadata_p0', 'default_preset']],
   ['Urgent work and stopping', ['preemption_enabled', 'preemptible_min_priority', 'preempt_timeout_ms', 'resume_after_preemption', 'resume_message', 'stop_at_hard_stop']],
-  ['Moving work to other models', ['reroute_enabled', 'return_ticks', 'return_tick_gap_ms', 'min_dwell_ms']],
+  ['Moving work to other models', ['reroute_enabled', 'spread_lanes', 'return_ticks', 'return_tick_gap_ms', 'min_dwell_ms']],
   ['Failed turns', ['recovery_enabled', 'recovery_max_attempts', 'recovery_backoff_ms', 'recovery_backoff_max_ms', 'recovery_storm_limit', 'recovery_retry_interactive']],
   ['Stalled turns', ['stall_enabled', 'stall_after_ms', 'stall_open_item_ms', 'stall_max_restarts']],
   ['Provider outages', ['outage_failures', 'outage_window_ms', 'outage_cooldown_ms', 'outage_cooldown_max_ms']],

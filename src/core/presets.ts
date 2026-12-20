@@ -118,6 +118,8 @@ export interface CatalogModel {
   displayName?: string | null;
   /** The provider's default model. */
   isDefault?: boolean | null;
+  /** Permission modes its harness supports on this machine, when known. */
+  permissionModes?: string[] | null;
 }
 
 export interface ModelCaps {
