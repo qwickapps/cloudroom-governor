@@ -5,11 +5,7 @@
 // Nothing here is live: no settings or presets are changed anywhere but in this in-memory replay.
 //
 // Data notes:
-// - Lists over 60 models were cut when captured. macmini's acp-hermes-agent reports 144 and the 60
-//   captured have no custom:qwen4-think; the Lead states it lists custom:qwen4-think:default_model
-//   and custom:qwick-litellm:macstudio/qwen4 there, so those two are added (STATED). macmini's
-//   acp-opencode reports 91, and the 60 captured have no opencode/*-free model: taken as not listed,
-//   with one control that assumes they are.
+// - The catalogs are the full lists (observed-catalogs-full.json), used as they are: no model added.
 // - acp-hermes-lead is not ready live: Cloudroom offers no model of it.
 // - Accounts: claude-code and codex (seeded), Antigravity a weekly account whose reset moves with
 //   each read (no use recorded, as observed in #22). Local Qwen is a local source; OpenCode free
@@ -31,8 +27,6 @@ type Machine = 'macmini' | 'rupa' | 'macstudio';
 const OBS = (JSON.parse(readFileSync(new URL('../fixtures/observed-catalogs.json', import.meta.url), 'utf8')) as {
   machines: Record<Machine, { hostId: string; providers: Record<string, { count: number; error: string | null; models: string[] }> }>;
 }).machines;
-const STATED: Partial<Record<Machine, Record<string, string[]>>> = { macmini: { 'acp-hermes-agent': ['custom:qwen4-think:default_model', 'custom:qwick-litellm:macstudio/qwen4'] } };
-const FREE = ['deepseek-v4.1-flash-free', 'iceman-free', 'hy4-flash-free', 'muse-ember-1.1-free', 'nemotron-3.5-lightning-free', 'mimo-v2.6-flash-free'].map((m) => `opencode/${m}`);
 const NOT_READY = new Set(['acp-hermes-lead']);
 const AE_FULL = ['accept-edits', 'full'];
 const MODES: Record<string, string[]> = {
@@ -81,13 +75,12 @@ class Cloud implements CloudroomPort {
   constructor(
     readonly clock: { t: number },
     readonly machine: Machine,
-    readonly opencodeFree: boolean,
   ) {}
   list(p: string): CatalogModel[] | null {
     const o = OBS[this.machine].providers[p];
     if (!o || o.error) return null;
     if (NOT_READY.has(p)) return [];
-    const names = [...(STATED[this.machine]?.[p] ?? []), ...o.models, ...(this.opencodeFree && p === 'acp-opencode' ? FREE : [])];
+    const names = o.models;
     return [...new Set(names)].map((model, i) => ({ model, isDefault: i === 0, permissionModes: MODES[p] }));
   }
   async threadCatalog(_t: string, providers: string[]) {
@@ -152,7 +145,6 @@ interface Scenario {
   pinned?: boolean;
   /** A preset given by hand before the first dispatch. */
   manualPreset?: string;
-  opencodeFree?: boolean;
   /** Lanes to use for this preset instead of the config's. */
   lanesOverride?: string;
 }
@@ -180,7 +172,6 @@ const SCENARIOS: Scenario[] = [
   { name: 'CONTROL pinned pick (claude sonnet), Smart', preset: 'smart', pinned: true },
   { name: 'CONTROL manual preset Average, Roster says smart P1', manualPreset: 'average', roster: { priority: 1, role: 'coder', preset: 'smart' } },
   { name: 'CONTROL long_context: Super Smart with Qwen and Antigravity in front', preset: 'super-smart', lanesOverride: `${QWEN}, ${AG}, ${LIVE['super-smart']!.lanes}` },
-  { name: 'CONTROL macmini OpenCode free listed (unseen 31): Average, full', preset: 'average', mode: 'full', opencodeFree: true },
 ];
 
 const laneKey = (l: { provider: string; model: string | null }) => `${l.provider}:${l.model}`;
@@ -191,7 +182,7 @@ async function run(config: Config, pressure: boolean, sc: Scenario) {
   const mode = sc.mode ?? 'accept-edits';
   const clock = { t: Date.UTC(2026, 11, 17, 12) };
   const reset = clock.t + 4.5 * DAY;
-  const cloud = new Cloud(clock, machine, !!sc.opencodeFree);
+  const cloud = new Cloud(clock, machine);
   const db = new Database(':memory:');
   runMigrations(db);
   seedPolicies(db, clock.t);
@@ -242,11 +233,14 @@ async function run(config: Config, pressure: boolean, sc: Scenario) {
   const preset = row.preset ? getPreset(db, row.preset)! : null;
   let kind = 'FIRST CHOICE';
   let why = '';
+  /** The preset's lanes in order, each with why it can or can't take the thread now. */
+  let order: string[] = [];
   if (sc.pinned) kind = 'PINNED: never moved';
   else if (preset) {
     const catalog = await core.catalogForPreset('t', preset, host);
     const cands = core.presetCandidates(preset, host, catalog, null, mode);
     const first = cands[0]!;
+    order = cands.map((c) => `${laneKey(c.lane)}: ${c.usable ? laneOpen(core, c.lane, 't', row.priority as 1 | 2, host, clock.t, core.settings(), true).why : c.why}`);
     const chosen = cands.find((c) => c.lane.provider === lane.provider && c.lane.model === lane.model);
     if (!chosen || cands.indexOf(chosen) > 0 || d.action === 'wait' && !moved) {
       kind = `FALLBACK from ${laneKey(first.lane)}`;
@@ -263,7 +257,7 @@ async function run(config: Config, pressure: boolean, sc: Scenario) {
       : moved
         ? `-> ${laneKey(moved)} (${then})`
         : `waits on ${laneKey(lane)}: ${d.action === 'wait' ? d.reason.replace(/^Optimus: /, '') : ''}${events('no_lane')[0] ? ` | no other lane: ${events('no_lane')[0]}` : ''}`;
-  return { result, kind, why, priority: row.priority, preset: row.preset, moved, d };
+  return { result, kind, why, order, priority: row.priority, preset: row.preset, moved, d };
 }
 
 describe('routing verification: new dispatches, configs A/B/C, observed catalogs', () => {
@@ -295,5 +289,29 @@ describe('routing verification: new dispatches, configs A/B/C, observed catalogs
           expect(at(c, p, n).moved?.provider ?? '').not.toBe('acp-hermes-agent');
         expect(at(c, p, 'CONTROL long_context: Super Smart with Qwen and Antigravity in front').moved?.provider ?? '').not.toBe('acp-hermes-agent');
       }
+  }, 120_000);
+});
+
+describe('Average only, full catalogs: A (current) vs B (hermes-lead -> hermes-agent in place)', () => {
+  it('reports lane order, each skip, first choice or fallback, per machine, capacity and mode', async () => {
+    const lines: string[] = [];
+    const got: Record<string, Awaited<ReturnType<typeof run>>> = {};
+    for (const machine of ['macmini', 'rupa', 'macstudio'] as Machine[])
+      for (const config of ['A', 'B'] as Config[])
+        for (const pressure of [false, true])
+          for (const mode of ['accept-edits', 'full']) {
+            const r = await run(config, pressure, { name: 'Average', preset: 'average', machine, mode });
+            got[`${machine}|${config}|${pressure ? 'P' : 'N'}|${mode}`] = r;
+            lines.push('', `${machine} ${config} ${pressure ? 'PRESSURE' : 'normal'} ${mode}: ${r.result} :: ${r.kind}`, ...r.order.map((o, i) => `   ${i + 1}. ${o}`));
+          }
+    console.log(lines.join('\n'));
+    const lane = (k: string) => (got[k]!.moved ? laneKey(got[k]!.moved!) : null);
+    // acp-opencode is full only: in full mode its free model is the first choice where listed.
+    for (const m of ['macmini', 'rupa', 'macstudio']) for (const c of ['A', 'B']) for (const p of ['N', 'P']) expect(lane(`${m}|${c}|${p}|full`)).toBe('acp-opencode:opencode/deepseek-v4.1-flash-free');
+    // accept-edits on macmini: A falls to codex terra, B to Qwen on hermes-agent.
+    for (const p of ['N', 'P']) {
+      expect(lane(`macmini|A|${p}|accept-edits`)).toBe('codex:gpt-6.1-terra');
+      expect(lane(`macmini|B|${p}|accept-edits`)).toBe(QWEN);
+    }
   }, 120_000);
 });

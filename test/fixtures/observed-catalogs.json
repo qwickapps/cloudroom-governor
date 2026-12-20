@@ -1,11 +1,11 @@
 {
- "_source": "agent-scratch/optimus-e2e/observed-catalogs.json (read only), header rows removed; lists over 60 were cut when captured (see count)",
+ "_source": "agent-scratch/optimus-e2e/observed-catalogs-full.json (read only), full lists; raw_head left out",
  "machines": {
   "macmini": {
    "hostId": "host_pba9zrc52x",
    "providers": {
     "claude-code": {
-     "count": 18,
+     "count": 16,
      "error": null,
      "models": [
       "claude-opus-5-5[1m]",
@@ -27,7 +27,7 @@
      ]
     },
     "codex": {
-     "count": 11,
+     "count": 9,
      "error": null,
      "models": [
       "gpt-6.3-astra",
@@ -42,7 +42,7 @@
      ]
     },
     "acp-antigravity": {
-     "count": 4,
+     "count": 2,
      "error": null,
      "models": [
       "gemini-helium",
@@ -50,7 +50,7 @@
      ]
     },
     "acp-hermes-agent": {
-     "count": 144,
+     "count": 142,
      "error": null,
      "models": [
       "nous:anthropic/claude-fable-5.2",
@@ -110,11 +110,95 @@
       "anthropic:claude-opus-4-7",
       "anthropic:claude-opus-4-6",
       "anthropic:claude-sonnet-4-6",
-      "anthropic:claude-opus-4-5-20251101"
+      "anthropic:claude-opus-4-5-20251101",
+      "anthropic:claude-sonnet-4-5-20250929",
+      "anthropic:claude-opus-4-20250514",
+      "anthropic:claude-sonnet-4-20250514",
+      "anthropic:claude-haiku-4-5-20251001",
+      "openai-api:gpt-6.2-sol",
+      "openai-api:gpt-6.2-astra",
+      "openai-api:gpt-6.1-sol",
+      "openai-api:gpt-6.1-sol-pro",
+      "openai-api:gpt-6-sol",
+      "openai-api:gpt-6-sol-pro",
+      "openai-api:gpt-6-luna",
+      "openai-api:gpt-6-luna-pro",
+      "openai-api:gpt-5.6-sol",
+      "openai-api:gpt-5.6-sol-pro",
+      "openai-api:gpt-5.6-terra",
+      "openai-api:gpt-5.6-terra-pro",
+      "openai-api:gpt-5.6-luna",
+      "openai-api:gpt-5.6-luna-pro",
+      "openai-api:gpt-5.5",
+      "openai-api:gpt-5.5-pro",
+      "openai-api:gpt-5.4",
+      "openai-api:gpt-5.4-mini",
+      "openai-api:gpt-5.4-nano",
+      "openai-api:gpt-5-mini",
+      "openai-api:gpt-5.3-codex",
+      "openai-api:gpt-4.1",
+      "openai-api:gpt-4o",
+      "openai-api:gpt-4o-mini",
+      "custom:qwick-litellm:macstudio/qwen4",
+      "custom:qwick-litellm:macstudio/qwen4-hop",
+      "custom:qwick-litellm:qwickai/opus",
+      "custom:qwick-litellm:qwickai/sonnet",
+      "custom:qwick-litellm:windmill/default",
+      "custom:qwick-litellm:windmill/exo-fallback",
+      "custom:qwick-litellm:qwickai/haiku",
+      "custom:qwick-litellm:qwickai/embed-fastembed",
+      "custom:qwick-litellm:qwickapps/coder",
+      "custom:qwick-litellm:qwickapps/tester",
+      "custom:qwick-litellm:qwickapps/ops",
+      "custom:qwick-litellm:qwickapps/reviewer",
+      "custom:qwick-litellm:qwickapps/architect",
+      "custom:qwick-litellm:qwickapps/product-manager",
+      "custom:qwick-litellm:qwickapps/pm",
+      "custom:qwick-litellm:qwickapps/engineer-manager",
+      "custom:qwick-litellm:qwickapps/em",
+      "custom:qwick-litellm:qwickapps/manager",
+      "custom:qwick-litellm:qwickapps/main",
+      "custom:qwick-litellm:qwickapps/assistant",
+      "custom:qwick-litellm:qwickapps/messenger",
+      "custom:qwick-litellm:qwickapps/approval-agent",
+      "custom:qwick-litellm:qwickapps/engineering-manager",
+      "custom:qwick-litellm:qwickapps/team-lead",
+      "custom:qwick-litellm:qwickapps/ux-architect",
+      "custom:qwick-litellm:qwickapps/builder",
+      "custom:qwick-litellm:qwickapps/devops",
+      "custom:qwick-litellm:qwickapps/qa-manager",
+      "custom:qwick-litellm:qwickapps/tech-writer",
+      "custom:qwick-litellm:qwickapps/planner",
+      "custom:qwick-litellm:qwickapps/writer",
+      "custom:qwick-litellm:claude-api/opus",
+      "custom:qwick-litellm:claude-api/sonnet",
+      "custom:qwick-litellm:claude-api/haiku",
+      "custom:qwick-litellm:anthropic/claude-opus-4-7",
+      "custom:qwick-litellm:anthropic/claude-sonnet-4-6",
+      "custom:qwick-litellm:anthropic/claude-haiku-4-5",
+      "custom:qwick-litellm:gemini/gemini-2.0-flash",
+      "custom:qwick-litellm:gemini/flash",
+      "custom:qwick-litellm:gemini/flash-lite",
+      "custom:qwick-litellm:groq/llama-3.3-70b",
+      "custom:qwick-litellm:groq/llama-3.1-8b",
+      "custom:qwick-litellm:cloudflare/llama-4-scout",
+      "custom:qwick-litellm:cloudflare/llama-3.3-70b",
+      "custom:qwick-litellm:claude-opus-5",
+      "custom:qwick-litellm:claude-sonnet-5",
+      "custom:qwick-litellm:claude-fable-5-1",
+      "custom:qwick-litellm:qwickai/gfe",
+      "custom:qwick-litellm:cloudflare/llama-3.1-8b",
+      "custom:qwick-litellm:openrouter/free",
+      "custom:qwick-litellm:appa/qwen3-8b",
+      "custom:qwick-litellm:appa/llama3.1-8b",
+      "custom:qwick-litellm:appa/qwen2.5-coder-14b",
+      "custom:qwen4-think:default_model",
+      "custom:qwen4-think-p2:default_model",
+      "custom:qwen4-local:default_model"
      ]
     },
     "acp-hermes-lead": {
-     "count": 144,
+     "count": 142,
      "error": null,
      "models": [
       "nous:anthropic/claude-fable-5.2",
@@ -174,11 +258,95 @@
       "anthropic:claude-opus-4-7",
       "anthropic:claude-opus-4-6",
       "anthropic:claude-sonnet-4-6",
-      "anthropic:claude-opus-4-5-20251101"
+      "anthropic:claude-opus-4-5-20251101",
+      "anthropic:claude-sonnet-4-5-20250929",
+      "anthropic:claude-opus-4-20250514",
+      "anthropic:claude-sonnet-4-20250514",
+      "anthropic:claude-haiku-4-5-20251001",
+      "openai-api:gpt-6.2-sol",
+      "openai-api:gpt-6.2-astra",
+      "openai-api:gpt-6.1-sol",
+      "openai-api:gpt-6.1-sol-pro",
+      "openai-api:gpt-6-sol",
+      "openai-api:gpt-6-sol-pro",
+      "openai-api:gpt-6-luna",
+      "openai-api:gpt-6-luna-pro",
+      "openai-api:gpt-5.6-sol",
+      "openai-api:gpt-5.6-sol-pro",
+      "openai-api:gpt-5.6-terra",
+      "openai-api:gpt-5.6-terra-pro",
+      "openai-api:gpt-5.6-luna",
+      "openai-api:gpt-5.6-luna-pro",
+      "openai-api:gpt-5.5",
+      "openai-api:gpt-5.5-pro",
+      "openai-api:gpt-5.4",
+      "openai-api:gpt-5.4-mini",
+      "openai-api:gpt-5.4-nano",
+      "openai-api:gpt-5-mini",
+      "openai-api:gpt-5.3-codex",
+      "openai-api:gpt-4.1",
+      "openai-api:gpt-4o",
+      "openai-api:gpt-4o-mini",
+      "custom:qwick-litellm:macstudio/qwen4",
+      "custom:qwick-litellm:macstudio/qwen4-hop",
+      "custom:qwick-litellm:qwickai/opus",
+      "custom:qwick-litellm:qwickai/sonnet",
+      "custom:qwick-litellm:windmill/default",
+      "custom:qwick-litellm:windmill/exo-fallback",
+      "custom:qwick-litellm:qwickai/haiku",
+      "custom:qwick-litellm:qwickai/embed-fastembed",
+      "custom:qwick-litellm:qwickapps/coder",
+      "custom:qwick-litellm:qwickapps/tester",
+      "custom:qwick-litellm:qwickapps/ops",
+      "custom:qwick-litellm:qwickapps/reviewer",
+      "custom:qwick-litellm:qwickapps/architect",
+      "custom:qwick-litellm:qwickapps/product-manager",
+      "custom:qwick-litellm:qwickapps/pm",
+      "custom:qwick-litellm:qwickapps/engineer-manager",
+      "custom:qwick-litellm:qwickapps/em",
+      "custom:qwick-litellm:qwickapps/manager",
+      "custom:qwick-litellm:qwickapps/main",
+      "custom:qwick-litellm:qwickapps/assistant",
+      "custom:qwick-litellm:qwickapps/messenger",
+      "custom:qwick-litellm:qwickapps/approval-agent",
+      "custom:qwick-litellm:qwickapps/engineering-manager",
+      "custom:qwick-litellm:qwickapps/team-lead",
+      "custom:qwick-litellm:qwickapps/ux-architect",
+      "custom:qwick-litellm:qwickapps/builder",
+      "custom:qwick-litellm:qwickapps/devops",
+      "custom:qwick-litellm:qwickapps/qa-manager",
+      "custom:qwick-litellm:qwickapps/tech-writer",
+      "custom:qwick-litellm:qwickapps/planner",
+      "custom:qwick-litellm:qwickapps/writer",
+      "custom:qwick-litellm:claude-api/opus",
+      "custom:qwick-litellm:claude-api/sonnet",
+      "custom:qwick-litellm:claude-api/haiku",
+      "custom:qwick-litellm:anthropic/claude-opus-4-7",
+      "custom:qwick-litellm:anthropic/claude-sonnet-4-6",
+      "custom:qwick-litellm:anthropic/claude-haiku-4-5",
+      "custom:qwick-litellm:gemini/gemini-2.0-flash",
+      "custom:qwick-litellm:gemini/flash",
+      "custom:qwick-litellm:gemini/flash-lite",
+      "custom:qwick-litellm:groq/llama-3.3-70b",
+      "custom:qwick-litellm:groq/llama-3.1-8b",
+      "custom:qwick-litellm:cloudflare/llama-4-scout",
+      "custom:qwick-litellm:cloudflare/llama-3.3-70b",
+      "custom:qwick-litellm:claude-opus-5",
+      "custom:qwick-litellm:claude-sonnet-5",
+      "custom:qwick-litellm:claude-fable-5-1",
+      "custom:qwick-litellm:qwickai/gfe",
+      "custom:qwick-litellm:cloudflare/llama-3.1-8b",
+      "custom:qwick-litellm:openrouter/free",
+      "custom:qwick-litellm:appa/qwen3-8b",
+      "custom:qwick-litellm:appa/llama3.1-8b",
+      "custom:qwick-litellm:appa/qwen2.5-coder-14b",
+      "custom:qwen4-think:default_model",
+      "custom:qwen4-think-p2:default_model",
+      "custom:qwen4-local:default_model"
      ]
     },
     "acp-opencode": {
-     "count": 91,
+     "count": 89,
      "error": null,
      "models": [
       "openai/gpt-5.2",
@@ -238,7 +406,38 @@
       "openai/gpt-6.1-terra",
       "openai/gpt-6.1-terra-fast",
       "openai/gpt-6.1-terra-flex",
-      "openai/gpt-6.1-terra-healthcare"
+      "openai/gpt-6.1-terra-healthcare",
+      "openai/gpt-6.1-terra-healthcare-fast",
+      "openai/gpt-6.1-terra-pro",
+      "openai/gpt-6.2-astra",
+      "openai/gpt-6.2-astra-fast",
+      "openai/gpt-6.2-astra-healthcare",
+      "openai/gpt-6.2-astra-healthcare-fast",
+      "openai/gpt-6.2-astra-pro",
+      "openai/gpt-6.2-astra-ultrafast",
+      "openai/gpt-6.2-sol",
+      "openai/gpt-6.2-sol-fast",
+      "openai/gpt-6.2-sol-healthcare",
+      "openai/gpt-6.2-sol-healthcare-fast",
+      "openai/gpt-6.2-sol-pro",
+      "openai/gpt-6.2-sol-ultrafast",
+      "openai/gpt-6.3-astra",
+      "openai/gpt-6.3-astra-fast",
+      "openai/gpt-6.3-astra-healthcare",
+      "openai/gpt-6.3-astra-healthcare-fast",
+      "openai/text-embedding-3-large",
+      "openai/text-embedding-3-small",
+      "openai/text-embedding-ada-002",
+      "opencode/big-pickle",
+      "opencode/deepseek-v4.1-flash-free",
+      "opencode/flint-v1.1-free",
+      "opencode/hy4-flash-free",
+      "opencode/iceman-free",
+      "opencode/mimo-v2.6-flash-free",
+      "opencode/muse-ember-1.1-free",
+      "opencode/nemotron-3.5-lightning-free",
+      "opencode/nemotron-3.5-super-vl-free",
+      "opencode/subq-savant-1.4-free"
      ]
     },
     "acp-opencode-rupa": {
@@ -247,7 +446,7 @@
      "models": []
     },
     "acp-opencode-mac": {
-     "count": 91,
+     "count": 89,
      "error": null,
      "models": [
       "openai/gpt-5.2",
@@ -307,7 +506,38 @@
       "openai/gpt-6.1-terra",
       "openai/gpt-6.1-terra-fast",
       "openai/gpt-6.1-terra-flex",
-      "openai/gpt-6.1-terra-healthcare"
+      "openai/gpt-6.1-terra-healthcare",
+      "openai/gpt-6.1-terra-healthcare-fast",
+      "openai/gpt-6.1-terra-pro",
+      "openai/gpt-6.2-astra",
+      "openai/gpt-6.2-astra-fast",
+      "openai/gpt-6.2-astra-healthcare",
+      "openai/gpt-6.2-astra-healthcare-fast",
+      "openai/gpt-6.2-astra-pro",
+      "openai/gpt-6.2-astra-ultrafast",
+      "openai/gpt-6.2-sol",
+      "openai/gpt-6.2-sol-fast",
+      "openai/gpt-6.2-sol-healthcare",
+      "openai/gpt-6.2-sol-healthcare-fast",
+      "openai/gpt-6.2-sol-pro",
+      "openai/gpt-6.2-sol-ultrafast",
+      "openai/gpt-6.3-astra",
+      "openai/gpt-6.3-astra-fast",
+      "openai/gpt-6.3-astra-healthcare",
+      "openai/gpt-6.3-astra-healthcare-fast",
+      "openai/text-embedding-3-large",
+      "openai/text-embedding-3-small",
+      "openai/text-embedding-ada-002",
+      "opencode/big-pickle",
+      "opencode/deepseek-v4.1-flash-free",
+      "opencode/flint-v1.1-free",
+      "opencode/hy4-flash-free",
+      "opencode/iceman-free",
+      "opencode/mimo-v2.6-flash-free",
+      "opencode/muse-ember-1.1-free",
+      "opencode/nemotron-3.5-lightning-free",
+      "opencode/nemotron-3.5-super-vl-free",
+      "opencode/subq-savant-1.4-free"
      ]
     }
    }
@@ -316,7 +546,7 @@
    "hostId": "host_45ibckqjb6",
    "providers": {
     "claude-code": {
-     "count": 12,
+     "count": 10,
      "error": null,
      "models": [
       "claude-opus-5-5[1m]",
@@ -332,7 +562,7 @@
      ]
     },
     "codex": {
-     "count": 11,
+     "count": 9,
      "error": null,
      "models": [
       "gpt-6.3-astra",
@@ -347,7 +577,7 @@
      ]
     },
     "acp-antigravity": {
-     "count": 4,
+     "count": 2,
      "error": null,
      "models": [
       "gemini-helium",
@@ -365,7 +595,7 @@
      "models": []
     },
     "acp-opencode": {
-     "count": 12,
+     "count": 10,
      "error": null,
      "models": [
       "opencode/big-pickle",
@@ -381,7 +611,7 @@
      ]
     },
     "acp-opencode-rupa": {
-     "count": 12,
+     "count": 10,
      "error": null,
      "models": [
       "opencode/big-pickle",
@@ -398,7 +628,7 @@
     },
     "acp-opencode-mac": {
      "count": 0,
-     "error": "No models available. opencode mac can't list models: its CLI failed to start or answer. Its error: spawn /usr/local/bin/opencode-sandboxed E",
+     "error": "No models available. opencode mac can't list models: its CLI failed to start or answer. Its error: spawn /usr/local/bin/opencode-sandboxed ENOENT",
      "models": []
     }
    }
@@ -407,7 +637,7 @@
    "hostId": "host_f7hv3i6bgv",
    "providers": {
     "claude-code": {
-     "count": 12,
+     "count": 10,
      "error": null,
      "models": [
       "claude-opus-5-5[1m]",
@@ -423,7 +653,7 @@
      ]
     },
     "codex": {
-     "count": 14,
+     "count": 12,
      "error": null,
      "models": [
       "gpt-6.3-astra",
@@ -446,7 +676,7 @@
      "models": []
     },
     "acp-hermes-agent": {
-     "count": 7,
+     "count": 5,
      "error": null,
      "models": [
       "openrouter:gpt-5.6-terra",
@@ -462,7 +692,7 @@
      "models": []
     },
     "acp-opencode": {
-     "count": 41,
+     "count": 39,
      "error": null,
      "models": [
       "exo/mlx-community/Qwen3-0.6B-4bit",
@@ -513,7 +743,7 @@
     },
     "acp-opencode-mac": {
      "count": 0,
-     "error": "No models available. opencode mac can't list models: its CLI failed to start or answer. Its error: spawn /usr/local/bin/opencode-sandboxed E",
+     "error": "No models available. opencode mac can't list models: its CLI failed to start or answer. Its error: spawn /usr/local/bin/opencode-sandboxed ENOENT",
      "models": []
     }
    }
