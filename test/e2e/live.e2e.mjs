@@ -102,14 +102,44 @@ try {
         check(`${where}: axe WCAG A/AA on the open dialog`, violations.length === 0, violations.join(','));
         check(`${where}: no horizontal overflow`, await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
         if (renders) await page.screenshot({ path: `${renders}/live-${action.toLowerCase()}-${w}-${theme}.png` });
+        // Cloudroom listens for keys above the plugin; an Escape that reaches it leaves the plugin page.
+        await page.evaluate(() => {
+          window.__keys = [];
+          window.addEventListener('keydown', (e) => window.__keys.push(`window:${e.key}`));
+          document.addEventListener('keydown', (e) => window.__keys.push(`document:${e.key}`));
+        });
         await page.keyboard.press('Escape');
         await page.waitForFunction(() => !document.querySelector('dialog')?.open);
         await page.waitForTimeout(50);
         check(`${where}: Escape closes and focus returns to ${action} thread`, await trigger.evaluate((el) => el === document.activeElement));
+        check(`${where}: Escape does not reach Cloudroom's page`, (await page.evaluate(() => window.__keys)).length === 0, JSON.stringify(await page.evaluate(() => window.__keys)));
         check(`${where}: nothing was archived or deleted`, actions.length === 0, JSON.stringify(actions));
         check(`${where}: no page errors`, errors.length === 0, errors.join(' | '));
         await page.close();
       }
+
+  // While Cloudroom works on the request, Escape neither closes the dialog nor reaches the page.
+  for (const action of ['Archive', 'Delete']) {
+    const actions = await family({ actionDelayMs: 800 });
+    const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+    await page.goto(`http://127.0.0.1:${port}/test/e2e/live/index.html?path=threads/lead`);
+    await page.getByRole('button', { name: `${action} thread`, exact: true }).click();
+    const dialog = page.getByRole('dialog', { name: `${action} Release work?` });
+    await dialog.waitFor();
+    await page.evaluate(() => {
+      window.__keys = [];
+      window.addEventListener('keydown', (e) => window.__keys.push(`window:${e.key}`));
+      document.addEventListener('keydown', (e) => window.__keys.push(`document:${e.key}`));
+    });
+    await dialog.getByRole('button', { name: `${action} thread family`, exact: true }).click();
+    await page.keyboard.press('Escape');
+    await page.waitForTimeout(100);
+    check(`${action} while busy: Escape leaves the dialog open`, await page.evaluate(() => !!document.querySelector('dialog')?.open));
+    check(`${action} while busy: Escape does not reach Cloudroom's page`, (await page.evaluate(() => window.__keys)).length === 0, JSON.stringify(await page.evaluate(() => window.__keys)));
+    await page.waitForFunction(() => !document.querySelector('dialog')?.open, null, { timeout: 5000 });
+    check(`${action} while busy: the request still finishes once`, actions.length === 1, JSON.stringify(actions));
+    await page.close();
+  }
 
   // Cloudroom refuses the delete: the error shows and focus goes back to the Delete button.
   for (const [w, h] of [

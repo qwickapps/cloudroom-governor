@@ -29,6 +29,8 @@ type BackendOptions = {
   hiddenDescendants?: Record<string, string[]>;
   /** Every model list in the thread's environment fails to load (Cloudroom's modelLoadError). */
   envModelError?: boolean;
+  /** Cloudroom takes this long to archive or delete, so a test can act while the request runs. */
+  actionDelayMs?: number;
 };
 
 /** A real plugin backend in the SDK's fake host; the pages talk to it through rpc. */
@@ -45,8 +47,8 @@ async function backend(opts: BackendOptions = {}) {
           return { ...makeThreadResponse({ id: threadId, status: 'active' }), ...(opts.machine ? { environmentId: 'env-worker', projectId: 'project-worker' } : {}) };
         },
         experimental_listDescendants: ({threadIds}) => ({threads: threadIds.map(threadId => ({threadId, descendantIds: [...listed.filter(t => t.parentThreadId === threadId).map(t => String(t.id)), ...(opts.hiddenDescendants?.[threadId] ?? [])]}))}),
-        archive: (args) => { opts.actions?.push(['archive', args]); if (opts.keptLive) return { ok: true, archivedThreadIds: [], keptLiveThreadIds: [args.threadId] }; return { ok: true, archivedThreadIds: [args.threadId] }; },
-        delete: (args) => { opts.actions?.push(['delete', args]); if (opts.refuse) throw new Error('Cloudroom refused deletion'); return { ok: true }; },
+        archive: async (args) => { if (opts.actionDelayMs) await new Promise((r) => setTimeout(r, opts.actionDelayMs)); opts.actions?.push(['archive', args]); if (opts.keptLive) return { ok: true, archivedThreadIds: [], keptLiveThreadIds: [args.threadId] }; return { ok: true, archivedThreadIds: [args.threadId] }; },
+        delete: async (args) => { if (opts.actionDelayMs) await new Promise((r) => setTimeout(r, opts.actionDelayMs)); opts.actions?.push(['delete', args]); if (opts.refuse) throw new Error('Cloudroom refused deletion'); return { ok: true }; },
         stop: () => ({ ok: true }),
         // Any move of a thread (model, provider or machine) goes through here: recorded, never applied.
         update: (args: unknown) => { opts.actions?.push(['update', args]); return { ok: true }; },

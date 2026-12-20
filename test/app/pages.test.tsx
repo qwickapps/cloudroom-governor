@@ -190,6 +190,37 @@ describe('archive and delete confirmations (#19)', () => {
     expect(calls).toEqual([]);
   });
 
+  it.each(['archive', 'delete'] as const)("%s: Escape closes the dialog without reaching Cloudroom's page, and is ignored while the request runs", async (action) => {
+    // Cloudroom listens for keys above the plugin: an Escape that reaches it leaves the plugin page.
+    const seen: string[] = [];
+    const onWindow = (e: KeyboardEvent) => seen.push(`window:${e.key}`);
+    const onDocument = (e: KeyboardEvent) => seen.push(`document:${e.key}`);
+    window.addEventListener('keydown', onWindow);
+    document.addEventListener('keydown', onDocument);
+    try {
+      const calls: unknown[] = [];
+      await open('threads/lead', await backend({ listed: family(), actions: calls, actionDelayMs: 300 }));
+      const label = action === 'archive' ? 'Archive thread' : 'Delete thread';
+      fireEvent.click(await screen.findByRole('button', { name: label }));
+      let dialog = await screen.findByRole('dialog');
+      fireEvent.keyDown(within(dialog).getByRole('button', { name: 'Cancel' }), { key: 'Escape' });
+      expect(dialog.hasAttribute('open')).toBe(false);
+      expect(seen).toEqual([]);
+      expect(document.activeElement).toBe(screen.getByRole('button', { name: label }));
+      // While Cloudroom works on it: Escape neither closes the dialog nor reaches the page.
+      fireEvent.click(screen.getByRole('button', { name: label }));
+      dialog = await screen.findByRole('dialog');
+      fireEvent.click(await confirmIn(action));
+      fireEvent.keyDown(dialog, { key: 'Escape' });
+      expect(dialog.hasAttribute('open')).toBe(true);
+      expect(seen).toEqual([]);
+      await waitFor(() => expect(calls).toHaveLength(1));
+    } finally {
+      window.removeEventListener('keydown', onWindow);
+      document.removeEventListener('keydown', onDocument);
+    }
+  });
+
   it('gives Archive and Delete different emphasis', async () => {
     await open('threads/lead', await backend({ listed: family() }));
     const archive = await screen.findByRole('button', { name: 'Archive thread' });
