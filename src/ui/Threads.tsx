@@ -107,7 +107,7 @@ export function Threads({ go, selected }: { go: Go; selected: string | null }) {
             <span className="op-sr-only">Find a thread</span>
             <input className="op-input" type="search" placeholder="Find a thread" value={find} onChange={(ev) => setFind(ev.target.value)} />
           </label>
-          {shown.length === 0 && <p className="op-empty">{q ? 'No thread matches.' : 'No threads yet. Every thread that is not archived shows here.'}</p>}
+          {shown.length === 0 && <p className="op-empty">{q ? (all.data.more ? `No thread matches among the ${rows.length} newest.` : 'No thread matches.') : 'No threads yet. Every thread that is not archived shows here.'}</p>}
           <ul className="op-stack" style={{ gap: 4 }} aria-label="Threads, live">
             {shown.map((t) => {
               const l = live.data?.[t.id];

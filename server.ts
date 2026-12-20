@@ -243,8 +243,11 @@ export function sdkPort(bb: RoomPluginApi, clock: Clock = systemClock): Cloudroo
     },
     async updateThread(threadId, providerId, model, effort) {
       if (!model) throw new Error(`no model to pick on ${providerId}`);
-      const current = (await bb.sdk.threads.get({ threadId })) as { providerId?: string | null };
+      const current = (await bb.sdk.threads.get({ threadId })) as { providerId?: string | null; status?: string | null };
       const sameHarness = !current?.providerId || current.providerId === providerId;
+      // The move to another harness goes without idleSessionOnly, which is what refused a busy
+      // thread. Refuse it here as Cloudroom would: it counts starting and active as running.
+      if (!sameHarness && (current?.status === 'active' || current?.status === 'starting')) throw new Error('thread is busy; it moves to another harness only when idle');
       // Same harness: Cloudroom's idle-session shortcut changes the model on the live session, so
       // nothing is carried over. Another harness: Cloudroom moves the thread in place (its ADR 0211),
       // a new session of that harness that reads the earlier conversation; the shortcut refuses that
@@ -772,13 +775,20 @@ export function createPlugin(options: PluginOptions = {}) {
         // Cloudroom pages its list (limit and offset): read pages until one comes back short, up to a cap.
         const PAGE = 200;
         const CAP = 2000;
-        const listed: ListedThread[] = [];
-        for (let offset = 0; offset < CAP; offset += PAGE) {
-          const page = (await bb.sdk.threads.list({ archived: false, sort: 'updated', limit: PAGE, offset } as Parameters<typeof bb.sdk.threads.list>[0])) as unknown as ListedThread[];
-          listed.push(...page);
+        // A thread that moves up while the pages are read can show twice: keep its first (newest) row.
+        const byId = new Map<string, ListedThread>();
+        let more = false;
+        for (let offset = 0; ; offset += PAGE) {
+          const limit = offset >= CAP ? 1 : PAGE;
+          const page = (await bb.sdk.threads.list({ archived: false, sort: 'updated', limit, offset } as Parameters<typeof bb.sdk.threads.list>[0])) as unknown as ListedThread[];
+          if (offset >= CAP) {
+            more = page.length > 0;
+            break;
+          }
+          for (const t of page) if (!byId.has(t.id)) byId.set(t.id, t);
           if (page.length < PAGE) break;
         }
-        const more = listed.length >= CAP;
+        const listed = [...byId.values()];
         const classOf = db.prepare(`SELECT title, provider, model, priority, preset FROM thread_class WHERE thread_id = ?`);
         const held = new Map<string, { governed: 'running' | 'waiting' | 'stopping'; since: number }>();
         for (const l of db.prepare(`SELECT thread_id, status, acquired_at FROM leases`).all() as { thread_id: string; status: string; acquired_at: number }[])

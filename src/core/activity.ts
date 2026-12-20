@@ -1,5 +1,5 @@
-// What a thread is doing right now, in plain words, from its newest item events: the live view of
-// a thread's activity on the Threads page. Items are Cloudroom's
+// What a thread is doing right now, in plain words, from its newest item events: a live view of the
+// thread's activity, with a way to go to the thread. Items are Cloudroom's
 // thread items: commandExecution, fileChange, fileRead, search, webSearch, webFetch, toolCall,
 // reasoning, agentMessage, planSteps, delegation, contextCompaction, imageView, imageGeneration.
 
@@ -35,8 +35,8 @@ export function commandWords(command: string): string {
   if (/\b(eslint|prettier|ruff|tsc|lint|typecheck|mypy)\b/.test(c)) return 'Checking the code';
   if (/\b(npm|pnpm|yarn|bun) (i|install|add|ci)\b|\bpip install\b|\bbrew install\b|\bapt(-get)? install\b/.test(c)) return 'Installing packages';
   // git first: a commit message can say "make" or "build".
-  if (/(^|[;&|])\s*git (push|pull|fetch)\b/.test(c)) return 'Syncing with GitHub';
-  if (/(^|[;&|])\s*git (commit|add|merge|rebase|checkout|switch)\b/.test(c)) return 'Saving its work in git';
+  if (/(^|[;&|\n])\s*(sudo\s+)?(\w+=\S*\s+)*git(\s+-c\s+\S+)?\s+(push|pull|fetch)\b/.test(c)) return 'Syncing with GitHub';
+  if (/(^|[;&|\n])\s*(sudo\s+)?(\w+=\S*\s+)*git(\s+-c\s+\S+)?\s+(commit|add|merge|rebase|checkout|switch)\b/.test(c)) return 'Saving its work in git';
   if (/\b(build|webpack|vite build|esbuild|cargo build|make)\b/.test(c)) return 'Building';
   if (/\bgh (pr|api|run|issue)\b/.test(c)) return 'Working on GitHub';
   if (/\b(curl|wget)\b/.test(c)) return 'Fetching from the web';

@@ -33,6 +33,9 @@ describe('thread words (Raaj, Dec 19)', () => {
     expect(shortTitle('Rename max_concurrent_slots and src/**/*.ts')).toBe('Rename max_concurrent_slots and src/**/*.ts');
     expect(shortTitle('Check the parser, e.g. the lane parser')).toBe('Check the parser, e.g. the lane parser');
     expect(shortTitle('Make the *settings* page __clear__')).toBe('Make the settings page clear');
+    expect(shortTitle('**Fix the flaky test**')).toBe('Fix the flaky test');
+    expect(shortTitle('**Important:** fix the login')).toBe('Important: fix the login');
+    expect(shortTitle('*Note*: check the cache')).toBe('Note: check the cache');
     expect(shortTitle('Look at [the PR](https://github.com/x/y/pull/4) and `server.ts`. Then more.')).toBe('Look at the PR and server.ts');
     const cut = shortTitle('Refactor the **settings page** so that every field has a label, a short help line, an inline error message and the save button stays visible')!;
     expect(cut.endsWith('…')).toBe(true);

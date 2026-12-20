@@ -28,7 +28,7 @@ export interface ProviderRow {
 
 /**
  * What tells apart providers that Cloudroom shows under the same name (two OpenCodes, say): the
- * part of each id that isn't the name, such as "ACP" or "ACP" and a machine name, and "Built-in" for the one
+ * part of each id that isn't the name, such as "ACP" or "ACP review", and "Built-in" for the one
  * whose id is just the name. Providers with a name of their own get no chip.
  */
 export function sourceChips(ids: string[], nameOf: (id: string) => string): Map<string, string> {
