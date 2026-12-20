@@ -230,6 +230,51 @@ describe('archive and delete confirmations (#19)', () => {
     }
   });
 
+  it.each([0, 1])('with %s subagents, Tab and Shift+Tab wrap inside the dialog', async (n) => {
+    const listed = family().filter((t) => t.id !== 'kid' || n > 0);
+    await open('threads/lead', await backend({ listed }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Delete thread' }));
+    const dialog = await screen.findByRole('dialog');
+    const focusable = [...dialog.querySelectorAll<HTMLElement>('button:not([disabled]), [tabindex="0"]')];
+    const first = focusable[0]!;
+    const last = focusable[focusable.length - 1]!;
+    last.focus();
+    expect(fireEvent.keyDown(last, { key: 'Tab' })).toBe(false); // default prevented
+    expect(document.activeElement).toBe(first);
+    expect(fireEvent.keyDown(first, { key: 'Tab', shiftKey: true })).toBe(false);
+    expect(document.activeElement).toBe(last);
+  });
+
+  it('catches an Escape pressed with focus outside the dialog, idle or busy, before Cloudroom sees it', async () => {
+    const seen: string[] = [];
+    const onWindow = (e: KeyboardEvent) => seen.push(`window:${e.key}`);
+    window.addEventListener('keydown', onWindow);
+    try {
+      const calls: unknown[] = [];
+      await open('threads/lead', await backend({ listed: family(), actions: calls, actionDelayMs: 300 }));
+      fireEvent.click(await screen.findByRole('button', { name: 'Delete thread' }));
+      let dialog = await screen.findByRole('dialog');
+      (document.activeElement as HTMLElement | null)?.blur();
+      fireEvent.keyDown(document.body, { key: 'Escape' });
+      expect(seen).toEqual([]);
+      expect(dialog.hasAttribute('open')).toBe(false);
+      fireEvent.click(screen.getByRole('button', { name: 'Delete thread' }));
+      dialog = await screen.findByRole('dialog');
+      fireEvent.click(await confirmIn('delete'));
+      (document.activeElement as HTMLElement | null)?.blur();
+      fireEvent.keyDown(document.body, { key: 'Escape' });
+      expect(seen).toEqual([]);
+      expect(dialog.hasAttribute('open')).toBe(true);
+      await waitFor(() => expect(calls).toHaveLength(1));
+      // Once the dialog is gone, Escape is Cloudroom's again.
+      await waitFor(() => expect(dialog.hasAttribute('open')).toBe(false));
+      fireEvent.keyDown(document.body, { key: 'Escape' });
+      expect(seen).toEqual(['window:Escape']);
+    } finally {
+      window.removeEventListener('keydown', onWindow);
+    }
+  });
+
   it('gives Archive and Delete different emphasis', async () => {
     await open('threads/lead', await backend({ listed: family() }));
     const archive = await screen.findByRole('button', { name: 'Archive thread' });

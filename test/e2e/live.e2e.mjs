@@ -51,11 +51,11 @@ const { backend } = await server.ssrLoadModule('/test/app/fake-backend.ts');
 const { makeThreadResponse } = await import('@cloudroom-dev/plugin-sdk/testing');
 
 /** A lead with four subagents, and one other thread. Anonymized. */
-async function family(extra = {}) {
+async function family(extra = {}, kids = ['Check the docs', 'Run the tests', 'Fix the parser', 'Write the notes']) {
   const actions = [];
   const listed = [
     { ...makeThreadResponse({ id: 'lead', title: 'Release work', status: 'idle' }), lastActivityAt: 9 },
-    ...['Check the docs', 'Run the tests', 'Fix the parser', 'Write the notes'].map((title, i) => ({
+    ...kids.map((title, i) => ({
       ...makeThreadResponse({ id: `kid${i}`, title, status: 'idle' }),
       parentThreadId: 'lead',
       lastActivityAt: 8 - i,
@@ -142,6 +142,52 @@ try {
     if (renders) await page.screenshot({ path: `${renders}/live-long-titles-390-${theme}.png`, fullPage: true });
     await page.close();
   }
+
+  // Few focusable elements (0 or 1 subagent): Tab and Shift+Tab never leave the dialog for the
+  // page or the browser, and an Escape pressed with focus blurred (on body) still never reaches
+  // Cloudroom's page, idle or while the request runs.
+  for (const kids of [[], ['Check the docs']])
+    for (const action of ['Archive', 'Delete']) {
+      const where = `${action} with ${kids.length} subagent${kids.length === 1 ? '' : 's'}`;
+      const actions = await family({ actionDelayMs: 800 }, kids);
+      const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+      await page.goto(`http://127.0.0.1:${port}/test/e2e/live/index.html?path=threads/lead`);
+      const trigger = page.getByRole('button', { name: `${action} thread`, exact: true });
+      await trigger.click();
+      await page.getByRole('dialog', { name: `${action} Release work?` }).waitFor();
+      await page.waitForTimeout(50);
+      const left = [];
+      for (const key of ['Tab', 'Shift+Tab'])
+        for (let i = 0; i < 6; i++) {
+          await page.keyboard.press(key);
+          const at = await page.evaluate(() => (document.querySelector('dialog').contains(document.activeElement) ? null : document.activeElement?.tagName ?? 'none'));
+          if (at) left.push(`${key}#${i + 1}:${at}`);
+        }
+      check(`${where}: Tab and Shift+Tab x6 stay inside the dialog`, left.length === 0, left.join(' '));
+      await page.evaluate(() => {
+        window.__keys = [];
+        window.addEventListener('keydown', (e) => window.__keys.push(`window:${e.key}`));
+        document.addEventListener('keydown', (e) => window.__keys.push(`document:${e.key}`));
+        document.activeElement?.blur();
+      });
+      await page.keyboard.press('Escape');
+      await page.waitForTimeout(100);
+      check(`${where}: Escape with focus blurred does not reach Cloudroom's page`, (await page.evaluate(() => window.__keys)).length === 0, JSON.stringify(await page.evaluate(() => window.__keys)));
+      check(`${where}: Escape with focus blurred closes the dialog`, await page.evaluate(() => !document.querySelector('dialog')?.open));
+      // Again while the request runs: blurred Escape neither closes nor leaks.
+      await trigger.click();
+      const dialog = page.getByRole('dialog', { name: `${action} Release work?` });
+      await dialog.waitFor();
+      await dialog.getByRole('button', { name: kids.length ? `${action} thread family` : `${action} thread`, exact: true }).click();
+      await page.evaluate(() => { window.__keys = []; document.activeElement?.blur(); });
+      await page.keyboard.press('Escape');
+      await page.waitForTimeout(100);
+      check(`${where}, busy: blurred Escape leaves the dialog open`, await page.evaluate(() => !!document.querySelector('dialog')?.open));
+      check(`${where}, busy: blurred Escape does not reach Cloudroom's page`, (await page.evaluate(() => window.__keys)).length === 0, JSON.stringify(await page.evaluate(() => window.__keys)));
+      await page.waitForFunction(() => !document.querySelector('dialog')?.open, null, { timeout: 5000 });
+      check(`${where}: the request finishes once`, actions.length === 1, JSON.stringify(actions));
+      await page.close();
+    }
 
   // While Cloudroom works on the request, Escape neither closes the dialog nor reaches the page.
   for (const action of ['Archive', 'Delete']) {
