@@ -151,4 +151,23 @@ describe('manual overrides survive lane spreading (compat 21-24 + roster)', () =
     expect(t.row('p')).toMatchObject({ priority: 2, preset: 'lightweight' });
     expect(t.reads.slice(before)).toEqual([]);
   });
+
+  it('a model picked with Choose model stays, against its preset and after archive', async () => {
+    const t = await load();
+    expect(await t.rpc('policies.upsert', { id: 'antigravity', provider: 'acp-antigravity', model_pattern: '*', quota_provider: 'acp-antigravity', max_concurrent: 4 })).toMatchObject({ ok: true });
+    expect(await t.rpc('presets.upsert', { id: 'smart', lanes: 'acp-hermes-agent:custom:qwen4-think, acp-antigravity:gemini-3-pro' })).toMatchObject({ ok: true });
+    await t.tick();
+    t.metadata.set('c', { priority: 2, preset: 'smart' });
+    await t.dispatch('c');
+    expect(t.moves).toEqual([{ threadId: 'c', providerId: 'acp-hermes-agent', model: 'custom:qwen4-think' }]);
+    expect(await t.rpc('threads.chooseModel', { threadId: 'c', provider: 'acp-antigravity', model: 'gemini-3-pro' })).toMatchObject({ ok: true });
+    expect(t.moves).toHaveLength(2);
+    const again = () => t.dispatch('c', 'acp-antigravity', 'gemini-3-pro');
+    expect(await again()).toMatchObject({ action: 'proceed' });
+    await t.event('thread.archived', 'c');
+    t.clock.advance(60_000); // past the gap between starts
+    expect(await again()).toMatchObject({ action: 'proceed' });
+    expect(t.moves).toHaveLength(2);
+    expect(t.row('c')).toMatchObject({ priority: 2, preset: 'smart' });
+  });
 });

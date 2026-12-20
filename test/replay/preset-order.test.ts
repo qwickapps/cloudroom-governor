@@ -5,10 +5,9 @@
 //
 // Roster's SpawnRequest sets no provider, model or permission mode, so each case runs with the
 // thread at auto, accept-edits and full; a thread starts on the project's default lane
-// (assumed claude-code:claude-sonnet-5-5) and its preset moves it. Preset routing does not check
-// permission mode (finding): "mode-incompatible" counts starts on a harness lacking the thread's
-// mode. "proposed + check" emulates such a check in the replay only (the machine's list leaves
-// out harnesses lacking the mode); it is not code in Optimus.
+// (assumed claude-code:claude-sonnet-5-5) and its preset moves it. Before cf365c3 preset routing
+// ignored the permission mode (the finding of the first run of this replay); now no start may be on
+// a harness lacking the thread's mode ("mode-incompatible" must be 0 everywhere).
 import Database from 'better-sqlite3';
 import { describe, expect, it } from 'vitest';
 import { GovernorCore, type CloudroomPort, type DispatchInput, type TokenCounters } from '../../src/core/governor.js';
@@ -86,7 +85,7 @@ const ROSTER: Record<string, { priority: 1 | 2; role?: string }[]> = {
   lightweight: [{ priority: 2, role: 'ops' }],
 };
 
-type Variant = 'current' | 'proposed' | 'proposed + check';
+type Variant = 'current' | 'proposed';
 interface Run {
   starts: Record<string, number>;
   incompatible: number;
@@ -101,8 +100,6 @@ class Cloud implements CloudroomPort {
   constructor(
     readonly clock: { t: number },
     readonly reset: number,
-    readonly mode: string,
-    readonly check: boolean,
   ) {}
   async usageLimits(): Promise<Record<string, QuotaReading>> {
     const out: Record<string, QuotaReading> = {};
@@ -119,8 +116,7 @@ class Cloud implements CloudroomPort {
     const out = new Map<string, CatalogModel[]>();
     for (const p of providers) {
       if (!MACMINI[p]) continue;
-      // The emulated check: a harness lacking the thread's mode offers it nothing.
-      out.set(p, this.check && !MODES[p]!.includes(this.mode) ? [] : await this.models(p));
+      out.set(p, await this.models(p));
     }
     return out;
   }
@@ -160,7 +156,7 @@ class Cloud implements CloudroomPort {
 async function run(preset: string, mode: string, variant: Variant, threads = 6): Promise<Run> {
   const start = Date.UTC(2026, 11, 16);
   const clock = { t: start };
-  const cloud = new Cloud(clock, start + 4.5 * DAY, mode, variant === 'proposed + check');
+  const cloud = new Cloud(clock, start + 4.5 * DAY);
   const db = new Database(':memory:');
   runMigrations(db);
   seedPolicies(db, start);
@@ -175,10 +171,8 @@ async function run(preset: string, mode: string, variant: Variant, threads = 6):
 
   const r: Run = { starts: {}, incompatible: 0, waits: 0, waitMin: 0, excluded: [] };
   const p = getPreset(db, preset)!;
-  for (const c of core.presetCandidates(p, HOST, await cloud.threadCatalog('x', [...new Set(lanes.split(',').map((l) => l.trim().split(':')[0]!))]), null)) {
-    const name = `${c.lane.provider}:${c.lane.model}`;
-    if (!c.usable) r.excluded.push(`${name}: ${variant === 'proposed + check' && !MODES[c.lane.provider]?.includes(mode) ? `lacks ${mode} permission (emulated check)` : c.why}`);
-    else if (!MODES[c.lane.provider]!.includes(mode)) r.excluded.push(`${name}: lacks ${mode} permission, NOT checked by preset routing`);
+  for (const c of core.presetCandidates(p, HOST, await cloud.threadCatalog('x', [...new Set(lanes.split(',').map((l) => l.trim().split(':')[0]!))]), null, mode)) {
+    if (!c.usable) r.excluded.push(`${c.lane.provider}:${c.lane.model}: ${c.why}`);
   }
 
   const fx = ROSTER[preset]!;
@@ -229,7 +223,7 @@ describe('preset order replay: Roster starts, live vs proposed, per permission m
     const out: Record<string, Run> = {};
     for (const preset of Object.keys(PRESETS))
       for (const mode of ALL)
-        for (const v of ['current', 'proposed', 'proposed + check'] as Variant[]) {
+        for (const v of ['current', 'proposed'] as Variant[]) {
           const r = await run(preset, mode, v);
           out[`${preset}|${mode}|${v}`] = r;
           const starts = Object.entries(r.starts).sort((a, b) => b[1] - a[1]).map(([k, n]) => `${k}=${n}`).join(' ');
@@ -242,8 +236,6 @@ describe('preset order replay: Roster starts, live vs proposed, per permission m
     for (const mode of ALL) expect(Object.keys(out[`super-smart|${mode}|proposed`]!.starts).some((k) => k.startsWith('acp-hermes-agent'))).toBe(false);
     for (const preset of ['smart', 'average', 'lightweight'])
       for (const mode of ['accept-edits', 'full']) expect(out[`${preset}|${mode}|proposed`]!.starts[QWEN] ?? 0).toBeGreaterThan(0);
-    // The finding: without a permission check, preset routing starts auto threads on harnesses without auto.
-    expect(out['smart|auto|proposed']!.incompatible).toBeGreaterThan(0);
-    for (const k of Object.keys(out)) if (k.endsWith('proposed + check')) expect(out[k]!.incompatible).toBe(0);
+    for (const r of Object.values(out)) expect(r.incompatible).toBe(0);
   }, 120_000);
 });
