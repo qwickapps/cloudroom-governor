@@ -163,9 +163,8 @@ export function modelCaps(db: DB, provider: string, model: string): ModelCaps | 
 }
 
 /**
- * Whether a provider's real catalog has been read. A list guessed from the models its threads run
- * on (observed_from 'threads', for a harness that reports none) is not its catalog: it must not
- * make every other model "not in its list".
+ * Whether the provider reported a model list of its own. A list made from the models its threads
+ * run on (observed_from 'threads') only adds models to pick; it never rules a model out.
  */
 export function catalogKnown(db: DB, provider: string): boolean {
   return !!db.prepare(`SELECT 1 FROM model_caps WHERE provider = ? AND in_catalog = 1 AND observed_from IS NULL`).get(provider);

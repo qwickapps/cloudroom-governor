@@ -37,3 +37,11 @@ describe('what a thread is doing, in plain words', () => {
     expect(liveFrom([])).toEqual({ doing: null, active: false, at: null, step: null, said: null, feed: [] });
   });
 });
+
+describe('review on #10', () => {
+  it('reads a git command as git, whatever its message says', () => {
+    expect(commandWords('git commit -m "make it work"')).toBe('Saving its work in git');
+    expect(commandWords('cd repo && git push origin x')).toBe('Syncing with GitHub');
+    expect(commandWords('make build')).toBe('Building');
+  });
+});

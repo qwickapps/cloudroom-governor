@@ -28,6 +28,11 @@ describe('thread words (Raaj, Dec 19)', () => {
     const { shortTitle } = await import('../../src/core/labels.js');
     expect(shortTitle('## Build the usage governor\n\nWe need a plugin that...')).toBe('Build the usage governor');
     expect(shortTitle('fix bug')).toBe('Fix bug');
+    // Review on #10: names keep their underscores and globs, and "e.g." doesn't end the sentence.
+    expect(shortTitle('Fix thread_class migration')).toBe('Fix thread_class migration');
+    expect(shortTitle('Rename max_concurrent_slots and src/**/*.ts')).toBe('Rename max_concurrent_slots and src/**/*.ts');
+    expect(shortTitle('Check the parser, e.g. the lane parser')).toBe('Check the parser, e.g. the lane parser');
+    expect(shortTitle('Make the *settings* page __clear__')).toBe('Make the settings page clear');
     expect(shortTitle('Look at [the PR](https://github.com/x/y/pull/4) and `server.ts`. Then more.')).toBe('Look at the PR and server.ts');
     const cut = shortTitle('Refactor the **settings page** so that every field has a label, a short help line, an inline error message and the save button stays visible')!;
     expect(cut.endsWith('…')).toBe(true);

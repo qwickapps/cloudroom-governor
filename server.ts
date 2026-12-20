@@ -906,7 +906,16 @@ export function createPlugin(options: PluginOptions = {}) {
         return bb.sdk.threads.delete({ threadId, childThreadsConfirmed: descendantIds.length > 0 });
       },
       'threads.all': async () => {
-        const listed = (await bb.sdk.threads.list({ archived: false, sort: 'updated', limit: 200 } as Parameters<typeof bb.sdk.threads.list>[0])) as unknown as ListedThread[];
+        // Cloudroom pages its list (limit and offset): read pages until one comes back short, up to a cap.
+        const PAGE = 200;
+        const CAP = 2000;
+        const listed: ListedThread[] = [];
+        for (let offset = 0; offset < CAP; offset += PAGE) {
+          const page = (await bb.sdk.threads.list({ archived: false, sort: 'updated', limit: PAGE, offset } as Parameters<typeof bb.sdk.threads.list>[0])) as unknown as ListedThread[];
+          listed.push(...page);
+          if (page.length < PAGE) break;
+        }
+        const more = listed.length >= CAP;
         const classOf = db.prepare(`SELECT title, provider, model, priority, preset, host_id FROM thread_class WHERE thread_id = ?`);
         const held = new Map<string, { governed: 'running' | 'waiting' | 'stopping'; since: number }>();
         for (const l of db.prepare(`SELECT thread_id, status, acquired_at FROM leases`).all() as { thread_id: string; status: string; acquired_at: number }[])
@@ -948,7 +957,7 @@ export function createPlugin(options: PluginOptions = {}) {
             if (!/\b404\b|not.?found/i.test(msg(err))) throw err;
           }
         }
-        return { threads: [...listed.map((t) => row(t.id, t)), ...extra] };
+        return { threads: [...listed.map((t) => row(t.id, t)), ...extra], more };
       },
       'machines.catalog': ({ refresh }) => readMachines(refresh === true),
       'presets.forThread': async ({ threadId }) => {
