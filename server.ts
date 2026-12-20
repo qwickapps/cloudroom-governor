@@ -10,7 +10,7 @@ import {
   type RoomPluginApi,
 } from '@cloudroom-dev/plugin-sdk';
 import { z } from 'zod';
-import { GovernorCore, msg, systemClock, type Clock, type CloudroomPort, type DispatchInput, type ListedThread } from './src/core/governor.js';
+import { clipReason, GovernorCore, msg, systemClock, type Clock, type CloudroomPort, type DispatchInput, type ListedThread } from './src/core/governor.js';
 import { ask, type AskTurn, type Complete } from './src/core/ask.js';
 import { liveFrom, type ItemEvent } from './src/core/activity.js';
 import { applyNew, applyProposed, ChangeError, describe, discard, forecast, listChanges, propose, undo, validateOps, type ChangeOp, type ChangeStatus, type NewChange } from './src/core/changes.js';
@@ -730,7 +730,8 @@ export function createPlugin(options: PluginOptions = {}) {
         }
         const decision = await core.decide(toDispatchInput(ctx, metadata));
         changed();
-        return decision;
+        // Cloudroom fails a message whose wait reason is over 200 characters: never send one.
+        return decision.action === 'wait' ? { ...decision, reason: clipReason(decision.reason) } : decision;
       } catch (err) {
         bb.log.error(`dispatch decision failed, letting the message through: ${msg(err)}`);
         return { action: 'proceed' };

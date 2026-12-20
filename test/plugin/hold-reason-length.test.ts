@@ -67,3 +67,22 @@ describe('wait reasons fit Cloudroom (at most 200 characters)', () => {
     expect(details.some((x) => x === full)).toBe(true);
   });
 });
+
+describe('clipReason', () => {
+  it('keeps a reason of 200 or less, and cuts a longer one to 200 at a word, ending in …', async () => {
+    const { clipReason } = await import('../../src/core/governor.js');
+    const at200 = 'x'.repeat(200);
+    expect(clipReason(at200)).toBe(at200);
+    const words = Array.from({ length: 60 }, (_, i) => `word${i}`).join(' ');
+    const c = clipReason(words);
+    expect(c.length).toBeLessThanOrEqual(200);
+    expect(c.endsWith('…')).toBe(true);
+    expect(words.startsWith(c.slice(0, -1))).toBe(true);
+    expect(c.slice(0, -1).endsWith(' ')).toBe(false);
+    // No space to cut at, and characters outside the basic plane (2 in a string's length), still fit, unsplit.
+    expect(clipReason('é'.repeat(300)).length).toBe(200);
+    const emoji = clipReason('🙂'.repeat(300));
+    expect(emoji.length).toBeLessThanOrEqual(200);
+    expect(emoji).toBe(`${'🙂'.repeat(99)}…`);
+  });
+});
