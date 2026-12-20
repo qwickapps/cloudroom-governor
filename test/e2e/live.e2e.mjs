@@ -48,7 +48,7 @@ const server = await createViteServer({
 await server.listen();
 const port = server.httpServer.address().port;
 const { backend } = await server.ssrLoadModule('/test/app/fake-backend.ts');
-const { makeThreadResponse } = await import('@cloudroom-dev/plugin-sdk/testing');
+const { makeThreadResponse, makeHostResponse } = await import('@cloudroom-dev/plugin-sdk/testing');
 
 /** A lead with four subagents, and one other thread. Anonymized. */
 async function family(extra = {}, kids = ['Check the docs', 'Run the tests', 'Fix the parser', 'Write the notes']) {
@@ -348,6 +348,60 @@ try {
       await dialog.getByRole('button', { name: 'Use this model' }).click();
       await page.waitForFunction(() => !document.querySelector('dialog.op-choose')?.open, null, { timeout: 5000 });
       check(`${where}: Use this model moves it once, to Codex, naming no machine`, actions.length === 1 && actions[0][1].providerId === 'codex' && !('hostId' in actions[0][1]) && !('environmentId' in actions[0][1]), JSON.stringify(actions));
+      check(`${where}: no page errors`, errors.length === 0, errors.join(' | '));
+      await page.close();
+    }
+
+  // #24 Machines: grouped by harness, filters and search, one line per failed harness. Guidance only.
+  const ok = (id, models) => ({ providers: [{ id, available: true, capabilities: { modelCatalogScope: 'host' } }], models, selectedOnlyModels: [], modelLoadError: null });
+  const failed = (id, code) => ({ providers: [], models: [], selectedOnlyModels: [], modelLoadError: { providerId: id, code } });
+  for (const [w, h] of [
+    [1280, 900],
+    [390, 844],
+  ])
+    for (const theme of ['light', 'dark']) {
+      const where = `Machines ${w}px ${theme}`;
+      const actions = [];
+      current = await backend({
+        actions,
+        hosts: { a: makeHostResponse({ id: 'host-a', name: 'Machine A' }), b: makeHostResponse({ id: 'host-b', name: 'Machine B' }) },
+        hostProviders: {
+          'host-a': [{ id: 'claude-code', displayName: 'Claude Code' }, { id: 'codex', displayName: 'Codex' }, { id: 'acp-hermes', displayName: 'Hermes' }],
+          'host-b': [{ id: 'codex', displayName: 'Codex' }],
+        },
+        hostModels: {
+          'host-a': {
+            'claude-code': ok('claude-code', [{ model: 'claude-opus', displayName: 'Opus' }, { model: 'claude-sonnet', displayName: 'Sonnet' }]),
+            codex: ok('codex', Array.from({ length: 40 }, (_, i) => ({ model: `codex-model-${i + 1}`, displayName: `Codex model ${i + 1}` }))),
+            'acp-hermes': failed('acp-hermes', 'missing_executable'),
+          },
+          'host-b': { codex: failed('codex', 'auth_required') },
+        },
+      });
+      const page = await browser.newPage({ viewport: { width: w, height: h } });
+      const errors = [];
+      page.on('pageerror', (e) => errors.push(e.message));
+      await page.goto(`http://127.0.0.1:${port}/test/e2e/live/index.html?path=machines/host-a&theme=${theme}`);
+      await page.getByRole('list', { name: 'Codex on Machine A' }).waitFor();
+      check(`${where}: Hermes needs attention once`, (await page.getByRole('list', { name: 'Harnesses that need attention on Machine A' }).getByRole('listitem').count()) === 1);
+      await page.getByRole('button', { name: 'How to set up Hermes on Machine A' }).click();
+      if (renders) await page.screenshot({ path: `${renders}/live-machines-${w}-${theme}.png`, fullPage: false });
+      await page.addScriptTag({ path: axePath });
+      const violations = await page.evaluate(async () => (await window.axe.run(document.querySelector('[data-testid="optimus-machines"]'), { runOnly: { type: 'tag', values: ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa'] } })).violations.map((v) => `${v.id}:${v.nodes.length}`));
+      check(`${where}: axe WCAG A/AA on the page`, violations.length === 0, violations.join(','));
+      check(`${where}: no horizontal overflow`, await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+      // Keyboard: the harness filter is a radio group; arrow keys move within it.
+      await page.getByRole('group', { name: 'Harness' }).getByRole('radio', { name: 'All' }).focus();
+      await page.keyboard.press('ArrowRight');
+      await page.keyboard.press('ArrowRight');
+      check(`${where}: arrow keys pick Codex in the harness filter`, await page.getByRole('radio', { name: 'Codex' }).isChecked());
+      check(`${where}: only Codex is listed (Hermes's attention line is filtered out too)`, (await page.getByRole('list', { name: /on Machine A$/ }).count()) === 1);
+      await page.getByRole('searchbox', { name: 'Search models' }).fill('model 3');
+      const shown = await page.getByRole('list', { name: 'Codex on Machine A' }).getByRole('listitem').count();
+      check(`${where}: search narrows within the filter`, shown === 11, String(shown)); // 3, 30..39
+      await page.getByRole('button', { name: 'Clear filters' }).click();
+      check(`${where}: Clear filters restores every group`, (await page.getByRole('list', { name: /on Machine A$/ }).count()) === 3);
+      check(`${where}: nothing ran by itself`, actions.length === 0, JSON.stringify(actions));
       check(`${where}: no page errors`, errors.length === 0, errors.join(' | '));
       await page.close();
     }

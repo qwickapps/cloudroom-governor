@@ -18,7 +18,7 @@ import { explainThread, laneOpen, modelChoices, pools, simulate, type Change } f
 import { PRIORITY_NAMES, shortTitle } from './src/core/labels.js';
 import { listSources, SOURCE_KINDS, sourceLabel, sourceOf } from './src/core/upstreams.js';
 import { LOG_GROUPS, queryLogs } from './src/core/logs.js';
-import { loadErrorWords, machineSummary, type MachineCatalog, type MachineProvider } from './src/core/machines.js';
+import { fixForCode, loadErrorWords, machineSummary, type MachineCatalog, type MachineProvider } from './src/core/machines.js';
 import { deletePreset, EFFORTS, getPreset, knownContext, listPresets, presetLanes, PresetError, tagModel, upsertPreset, type CatalogModel } from './src/core/presets.js';
 import { STORE_MAX_AGE_MS, STORE_METHOD, STORE_PLUGIN, UsageSource } from './src/core/cloudroom-usage.js';
 import type { FailedTurn } from './src/core/recovery.js';
@@ -564,7 +564,7 @@ export async function machineCatalogs(bb: RoomPluginApi): Promise<MachineCatalog
               models?: { model: string; displayName?: string; isDefault?: boolean }[];
               selectedOnlyModels?: { model: string; displayName?: string; isDefault?: boolean }[];
             };
-            if (r.modelLoadError) return { ...row, error: loadErrorWords(r.modelLoadError) };
+            if (r.modelLoadError) return { ...row, error: loadErrorWords(r.modelLoadError), fix: fixForCode(r.modelLoadError.code) };
             const entry = r.providers?.find((x) => x.id === p.id);
             const model = (m: { model: string; displayName?: string; isDefault?: boolean }, selectedOnly: boolean) => ({ model: m.model, displayName: m.displayName?.trim() || null, isDefault: m.isDefault === true, selectedOnly });
             return {
@@ -574,7 +574,7 @@ export async function machineCatalogs(bb: RoomPluginApi): Promise<MachineCatalog
               models: [...(r.models ?? []).map((m) => model(m, false)), ...(r.selectedOnlyModels ?? []).map((m) => model(m, true))],
             };
           } catch {
-            return { ...row, error: "its model list couldn't be read" };
+            return { ...row, error: "its model list couldn't be read", fix: 'recheck' };
           }
         }),
       );
