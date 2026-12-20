@@ -1,140 +1,18 @@
 // @vitest-environment jsdom
-import { createFakePluginHost, makeMessageDispatchHookContext, makeThreadResponse } from '@cloudroom-dev/plugin-sdk/testing';
+import { makeThreadResponse } from '@cloudroom-dev/plugin-sdk/testing';
 import { loadPluginApp, renderSlot } from '@cloudroom-dev/plugin-sdk/testing/app';
 import { cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { VERSION } from '../../src/version.js';
 import app, { parseRoute } from '../../app.js';
-import { createPlugin, type rpcContract } from '../../server.js';
-import type { PluginRpcTestHandlers } from '@cloudroom-dev/plugin-sdk/testing/app';
-import { FakeClock } from '../helpers.js';
 import type { Complete } from '../../src/core/ask.js';
-import { TEST_POLICIES } from '../fixtures/example-policies.js';
+import { backend, open, readQuota } from './backend.js';
 
 afterEach(() => {
   cleanup();
   sessionStorage.clear();
 });
 
-/** A real plugin backend in the SDK's fake host; the pages talk to it through rpc. */
-async function backend(opts: { machine?: boolean; activityReads?: string[]; actions?: unknown[]; removed?: Set<string>; keptLive?: boolean; refuse?: boolean; complete?: Complete | null; harnesses?: boolean; hermes?: boolean; events?: Record<string, unknown[]>; listed?: Record<string, unknown>[] } = {}) {
-  const clock = new FakeClock(Date.now());
-  // Cloudroom's GET /threads: ThreadResponse-shaped entries plus the picked model (domain/thread.ts threadListEntrySchema).
-  const listed: Record<string, unknown>[] = [...(opts.listed ?? [])];
-  const host = createFakePluginHost({
-    pluginId: 'usage-governor',
-    sdk: {
-      threads: {
-        get: ({ threadId }) => {
-          if (opts.removed?.has(threadId)) throw new Error('404 thread not found');
-          return { ...makeThreadResponse({ id: threadId, status: 'active' }), ...(opts.machine ? { environmentId: 'env-worker', projectId: 'project-worker' } : {}) };
-        },
-        experimental_listDescendants: ({threadIds}) => ({threads: threadIds.map(threadId => ({threadId, descendantIds: listed.filter(t => t.parentThreadId === threadId).map(t => String(t.id))}))}),
-        archive: (args) => { opts.actions?.push(['archive', args]); if (opts.keptLive) return { ok: true, archivedThreadIds: [], keptLiveThreadIds: [args.threadId] }; return { ok: true, archivedThreadIds: [args.threadId] }; },
-        delete: (args) => { opts.actions?.push(['delete', args]); if (opts.refuse) throw new Error('Cloudroom refused deletion'); return { ok: true }; },
-        stop: () => ({ ok: true }),
-        send: () => ({ ok: true }),
-        getPluginMetadata: () => ({}),
-        list: (({ archived }: { archived?: boolean }) => (archived ? [] : listed)) as never,
-        events: { list: (({ threadId, types }: { threadId: string; types?: readonly string[] }) => (types?.includes('item/started') && types.includes('item/completed') ? (opts.activityReads?.push(threadId), opts.events?.[threadId] ?? []) : [])) as never },
-      },
-      providers: {
-        models: ({ providerId, environmentId, projectId }: { providerId: string; environmentId?: string; projectId?: string }) =>
-          opts.machine && environmentId === 'env-worker' && projectId === 'project-worker'
-            ? { providers: [{ id: providerId, available: true }], modelLoadError: null, models: providerId === 'gateway' ? [{ model: 'litellm/qwen', isDefault: true, routeProviderId: 'litellm' }] : [], selectedOnlyModels: [] }
-            :
-          providerId === 'codex'
-            ? {
-                models: [
-                  { model: 'gpt-6-astra', displayName: '6.3-Astra', isDefault: true },
-                  { model: 'codex-mini', displayName: 'Codex Mini' },
-                ],
-              }
-            : opts.hermes && providerId === 'acp-hermes'
-              ? { models: [] }
-              : opts.harnesses && providerId === 'opencode'
-              ? { models: [{ model: 'opencode/flint-v1.1-free', displayName: 'Flint V1.1 Free' }] }
-              : opts.harnesses && providerId === 'acp-opencode'
-                ? { models: [{ model: 'lmstudio/qwen4-think', displayName: 'Qwen4 Think' }] }
-                : { models: [] },
-        // Two harnesses Cloudroom names alike, and one (not ready) with no logo.
-        list: () =>
-          opts.hermes
-            ? [{ id: 'acp-hermes', displayName: 'Hermes', logoUrl: null, pluginId: 'provider-acp' }]
-            : opts.harnesses
-            ? [
-                { id: 'codex', displayName: 'Codex', logoUrl: '/logos/codex.svg', pluginId: 'provider-codex' },
-                { id: 'opencode', displayName: 'OpenCode', logoUrl: null, pluginId: 'provider-opencode' },
-                { id: 'acp-opencode', displayName: 'OpenCode', logoUrl: null, pluginId: 'provider-acp' },
-              ]
-            : [],
-      } as never,
-      system: {
-        providerStates: () => ({
-          providers: [
-            { providerId: 'pi', status: 'ready' },
-            { providerId: 'codex', status: 'ready' },
-            ...(opts.hermes ? [{ providerId: 'acp-hermes', status: 'ready' }] : []),
-            ...(opts.harnesses
-              ? [
-                  { providerId: 'opencode', status: 'ready' },
-                  { providerId: 'acp-opencode', status: 'unknown' },
-                ]
-              : []),
-          ],
-        }),
-        usageLimits: () => ({
-          codex: {
-            status: 'ok',
-            accountEmail: null,
-            planLabel: null,
-            windows: [
-              { label: '5h', usedPercent: 20, resetsAt: new Date(Date.now() + 3_600_000).toISOString() },
-              { label: 'weekly', usedPercent: 40, resetsAt: new Date(Date.now() + 86_400_000).toISOString() },
-            ],
-          },
-        }),
-      } as never,
-    },
-  });
-  await createPlugin({ clock, complete: opts.complete ?? null, seedPolicies: TEST_POLICIES })(host.bb);
-  const hook = host.harness.registrations.hooks['message.dispatch']!;
-  const dispatch = (id: string, over: { parent?: string; origin?: string; title?: string } = {}) => {
-    if (!listed.some((t) => t.id === id))
-      listed.push({ ...makeThreadResponse({ id, title: over.title ?? `Thread ${id}`, status: 'active', providerId: 'opencode' }), parentThreadId: over.parent ?? null, model: 'qwen3-coder-30b' });
-    return hook(
-      makeMessageDispatchHookContext({
-        thread: { id, title: over.title ?? `Thread ${id}`, parentThreadId: over.parent ?? null, originPluginId: over.origin ?? null },
-        requestedExecution: { providerId: 'opencode', model: 'qwen3-coder-30b' },
-        parentThreadId: over.parent ?? null,
-        originPluginId: over.origin ?? null,
-      }),
-    );
-  };
-  const methods = host.harness.registrations.rpcMethods;
-  const rpc = Object.fromEntries(methods.map((m) => [m, (input: unknown) => host.harness.callRpc(m, input)])) as unknown as PluginRpcTestHandlers<typeof rpcContract>;
-  return { host, clock, dispatch, rpc, listed };
-}
-
-describe('app registration', () => {
-  it('adds a nav panel and a settings section', async () => {
-    const captured = await loadPluginApp(app);
-    expect(captured.navPanels.map((p) => ({ id: p.id, path: p.path }))).toEqual([{ id: 'governor', path: 'governor' }]);
-    expect(captured.settingsSections).toHaveLength(1);
-  });
-});
-
-async function readQuota(host: Awaited<ReturnType<typeof backend>>['host']) {
-  const svc = host.harness.runService('control-loop');
-  await new Promise((r) => setTimeout(r, 20));
-  svc.controller.abort();
-  await svc.done;
-}
-
-async function open(subPath: string, b: Awaited<ReturnType<typeof backend>>) {
-  const captured = await loadPluginApp(app);
-  return renderSlot(captured.navPanels[0]!, { subPath }, { rpc: b.rpc, pluginId: 'usage-governor' });
-}
 
 describe('route parsing', () => {
   it('splits the tab, the rest and the query', () => {
@@ -142,6 +20,17 @@ describe('route parsing', () => {
     expect(parseRoute('ask?q=why').params.get('q')).toBe('why');
     expect(parseRoute('logs?thread=t1').params.get('thread')).toBe('t1');
     expect(parseRoute('nonsense').tab).toBe('');
+  });
+});
+
+describe('navigation destinations', () => {
+  it('offers Overview, Threads, Machines, Presets, Settings, History and Logs in order', async () => {
+    const b = await backend();
+    await open('', b);
+    await screen.findByTestId('optimus-overview');
+    const nav = screen.getByRole('navigation', { name: 'Optimus' });
+    const names = within(nav).getAllByRole('button').map((b) => (b.textContent ?? '').replace(/\s*\d+\s*waiting$/, '').trim());
+    expect(names).toEqual(['Overview', 'Threads', 'Machines', 'Presets', 'Settings', 'History', 'Logs']);
   });
 });
 
