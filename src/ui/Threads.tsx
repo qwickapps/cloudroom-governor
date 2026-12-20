@@ -73,23 +73,24 @@ export function orderThreads(rows: ListedRow[]): ListedRow[] {
 }
 
 /** Insert each matching thread's ancestry in busy-first order, then visit each family together. */
-function families(rows: ListedRow[], query: string) {
+function families(rows: ListedRow[], matches: ListedRow[]) {
   const byId = new Map(rows.map(row => [row.id, row]));
   const children = new Map<string | null, ListedRow[]>();
   const added = new Set<string>();
+  const visiting = new Set<string>();
   function insert(row: ListedRow) {
     if (added.has(row.id)) return;
     added.add(row.id);
-    const parent = row.parentThreadId && byId.get(row.parentThreadId);
+    visiting.add(row.id);
+    const parent = row.parentThreadId && !visiting.has(row.parentThreadId) && byId.get(row.parentThreadId);
     if (parent) insert(parent);
+    visiting.delete(row.id);
     const key = parent ? parent.id : null;
     const siblings = children.get(key) ?? [];
     siblings.push(row);
     children.set(key, siblings);
   }
-  for (const row of rows) {
-    if (!query || row.title?.toLowerCase().includes(query)) insert(row);
-  }
+  for (const row of matches) insert(row);
   const result: { row: ListedRow; depth: number }[] = [];
   function visit(parent: string | null, depth: number) {
     for (const row of children.get(parent) ?? []) {
@@ -109,13 +110,15 @@ export function Threads({ go, selected }: { go: Go; selected: string | null }) {
   const [find, setFind] = useState('');
   const rows = orderThreads(all.data ?? []);
   const q = find.trim().toLowerCase();
-  const shown = families(rows, q);
-  const live = useThreadLive(shown.slice(0, 40).map(({ row }) => row.id));
+  const matches = q ? rows.filter(t => t.title?.toLowerCase().includes(q)) : rows;
+  const shown = families(rows, matches);
+  const titles = new Map(rows.map(t => [t.id, shortTitle(t.title)]));
+  const live = useThreadLive(matches.slice(0, 40).map(row => row.id));
   if (!all.data) {
     const err = all.error;
     return <main className="op-main">{err ? <ErrorNote error={`Couldn't load: ${err}`} /> : <Loading lines={6} />}</main>;
   }
-  const current = selected ?? shown[0]?.row.id ?? null;
+  const current = selected ?? matches[0]?.id ?? null;
   const pick = current ? rows.find((t) => t.id === current) ?? null : null;
   const now = Date.now();
   const busy = rows.filter((t) => stateWord(t).text !== 'Idle').length;
@@ -150,7 +153,7 @@ export function Threads({ go, selected }: { go: Go; selected: string | null }) {
                   <button type="button" className="op-thread-btn" onClick={() => go(`threads/${encodeURIComponent(t.id)}`)}>
                     <span className="op-grow" style={{ minWidth: 0 }}>
                       <span className="op-h3 op-ellipsis" style={{ display: 'block' }} title={t.title ?? undefined}>
-                        {name}{t.parentThreadId && <span className="op-muted op-small"> · Subagent</span>}
+                        {name}{t.parentThreadId && <span className="op-muted op-small"> · Subagent<span className="op-sr-only">{titles.get(t.parentThreadId) ? ' of ' + titles.get(t.parentThreadId) : ', parent outside this list'}</span></span>}
                       </span>
                       {doing && word.text !== 'Idle' && t.governed !== 'waiting' ? (
                         <span className="op-live op-ellipsis">

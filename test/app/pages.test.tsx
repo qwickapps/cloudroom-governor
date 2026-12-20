@@ -17,7 +17,7 @@ afterEach(() => {
 });
 
 /** A real plugin backend in the SDK's fake host; the pages talk to it through rpc. */
-async function backend(opts: { actions?: unknown[]; complete?: Complete | null; harnesses?: boolean; hermes?: boolean; events?: Record<string, unknown[]>; listed?: Record<string, unknown>[] } = {}) {
+async function backend(opts: { activityReads?: string[]; actions?: unknown[]; complete?: Complete | null; harnesses?: boolean; hermes?: boolean; events?: Record<string, unknown[]>; listed?: Record<string, unknown>[] } = {}) {
   const clock = new FakeClock(Date.now());
   // Cloudroom's GET /threads: ThreadResponse-shaped entries plus the picked model (domain/thread.ts threadListEntrySchema).
   const listed: Record<string, unknown>[] = [...(opts.listed ?? [])];
@@ -32,7 +32,7 @@ async function backend(opts: { actions?: unknown[]; complete?: Complete | null; 
         send: () => ({ ok: true }),
         getPluginMetadata: () => ({}),
         list: (({ archived }: { archived?: boolean }) => (archived ? [] : listed)) as never,
-        events: { list: (({ threadId, types }: { threadId: string; types?: readonly string[] }) => (types?.includes('item/started') && types.includes('item/completed') ? (opts.events?.[threadId] ?? []) : [])) as never },
+        events: { list: (({ threadId, types }: { threadId: string; types?: readonly string[] }) => (types?.includes('item/started') && types.includes('item/completed') ? (opts.activityReads?.push(threadId), opts.events?.[threadId] ?? []) : [])) as never },
       },
       providers: {
         models: ({ providerId }: { providerId: string }) =>
@@ -332,6 +332,28 @@ describe("what failed on Raaj's install of 0.6.5 (Dec 19)", () => {
     expect(titles()).toEqual(['Open Parent work', 'Open Child work', 'Open Other work']);
     fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'Child work' } });
     expect(titles()).toEqual(['Open Parent work', 'Open Child work']);
+    await screen.findByRole('heading', { level: 2, name: 'Child work' });
+  });
+
+  it('shows cycles and orphans once, including a self-parent', async () => {
+    const listed = [['a','b'], ['b','a'], ['c','c'], ['d','absent']].map(([id,parentThreadId]) => ({
+      ...makeThreadResponse({ id, title: id }), parentThreadId,
+    }));
+    await open('threads', await backend({ listed }));
+    const list = await screen.findByRole('list', { name: 'Threads, live' });
+    expect(within(list).getAllByRole('button', { name: /^Open / }).map(b => b.getAttribute('aria-label')).sort())
+      .toEqual(['Open A', 'Open B', 'Open C', 'Open D']);
+  });
+
+  it('polls another busy family before spending the live limit on idle children', async () => {
+    const first = makeThreadResponse({ id: 'first', status: 'active' });
+    const second = makeThreadResponse({ id: 'second', status: 'active' });
+    const children = Array.from({ length: 40 }, (_, i) => ({
+      ...makeThreadResponse({ id: `child-${i}`, status: 'idle' }), parentThreadId: 'first',
+    }));
+    const activityReads: string[] = [];
+    await open('threads', await backend({ listed: [{ ...first, lastActivityAt: Date.now() }, ...children, second], activityReads }));
+    await waitFor(() => expect(activityReads).toContain('second'));
   });
 
   it('lists every thread that is not archived, idle ones too, and sets a preset and priority on one Optimus never saw start', async () => {
