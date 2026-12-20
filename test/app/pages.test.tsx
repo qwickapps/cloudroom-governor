@@ -359,26 +359,28 @@ describe('machines (#19)', () => {
     expect(calls.length).toBe(once * 2); // refresh reads again
   });
 
-  it('shows what each machine can run, where else a model is, and why a list could not be checked', async () => {
+  it('shows what each machine can run, grouped by harness, and why a list could not be checked (once)', async () => {
     const b = await fleet();
     const view = await open('machines/host-b', b);
     await screen.findByTestId('optimus-machines');
-    const list = await screen.findByRole('list', { name: 'Models on Machine B' });
-    const state = (name: string) => within(list).getByText(name).closest('li')!.querySelector('.op-pill')!.textContent;
+    // #24: models grouped by harness; a failed harness shows once, never on each model.
+    const list = await screen.findByRole('list', { name: 'Team gateway on Machine B' });
     expect(screen.getByRole('button', { name: 'Machine B' }).getAttribute('aria-pressed')).toBe('true');
-    expect(state('Team Vision')).toBe('Available');
-    expect(state('Team Coder')).toBe('Available');
-    expect(state('Team Old')).toBe('Only for threads already using it');
-    expect(state('Codex Mini')).toBe("Couldn't check: reading its model list timed out");
+    for (const name of ['Team Vision', 'Team Coder']) expect(within(list).getByText(name).closest('li')!.querySelector('.op-pill')).toBeNull();
+    expect(within(list).getByText('Team Old').closest('li')!.querySelector('.op-pill')!.textContent).toBe('Only for threads already using it');
+    const attention = screen.getByRole('list', { name: 'Harnesses that need attention on Machine B' });
+    expect(within(attention).getByRole('listitem').textContent).toContain('Codex: reading its model list timed out');
+    expect(document.body.textContent).not.toContain('private detail');
+    expect(screen.queryAllByText(/Couldn't check/)).toHaveLength(0);
     cleanup();
     await open('machines/host-a', b);
-    const a = await screen.findByRole('list', { name: 'Models on Machine A' });
-    expect(within(a).getByText('Team Vision').closest('li')!.querySelector('.op-pill')!.textContent).toBe('Only on Machine B');
-    expect(within(a).getByText('Codex Mini').closest('li')!.querySelector('.op-pill')!.textContent).toBe('Available');
+    const a = await screen.findByRole('list', { name: 'Codex on Machine A' });
+    expect(within(a).getByText('Codex Mini')).toBeTruthy();
+    expect(within(screen.getByRole('list', { name: 'Team gateway on Machine A' })).queryByText('Team Vision')).toBeNull();
     cleanup();
     const c = await open('machines/host-c', b);
     await screen.findByText("Machine C is disconnected. Its models can't be checked until it is back.");
-    expect(within(screen.getByRole('list', { name: 'Models on Machine C' })).getAllByText("Couldn't check: Machine C is disconnected").length).toBeGreaterThan(0);
+    expect(screen.queryAllByRole('list', { name: /on Machine C$/ })).toHaveLength(0);
     // Switching machine only navigates: no write, and no thread changes.
     fireEvent.click(screen.getByRole('button', { name: 'Machine A' }));
     expect(JSON.stringify(c.inspection.navigateCalls.at(-1))).toContain('machines/host-a');

@@ -38,7 +38,11 @@ const fleet = () =>
       'host-b': { codex: failed('codex', 'auth_required'), 'acp-hermes': ok('acp-hermes', [{ model: 'custom:qwen4-think', displayName: 'Qwen4 Think' }]) },
     },
   });
-const groups = () => screen.queryAllByRole('list', { name: /on Machine A$/ }).map((l) => l.getAttribute('aria-label'));
+const groups = () =>
+  screen
+    .queryAllByRole('list', { name: /on Machine A$/ })
+    .map((l) => l.getAttribute('aria-label'))
+    .filter((n) => !n!.startsWith('Harnesses that need attention'));
 
 describe('Machines grouped (#24)', () => {
   it("groups the machine's models by harness", async () => {
@@ -80,7 +84,7 @@ describe('Machines grouped (#24)', () => {
     expect(guide.textContent).toMatch(/choose Machine A/);
     expect(guide.textContent).toMatch(/Optimus doesn't install anything/);
     // Check again is a read; nothing else is called.
-    fireEvent.click(within(items[0]!).getByRole('button', { name: 'Check Hermes on Machine A again' }));
+    fireEvent.click(within(items[0]!).getByRole('button', { name: 'Check again for Hermes on Machine A' }));
     await waitFor(() => expect(view.inspection.rpcCalls.some((c) => c.method === 'machines.catalog' && (c.input as { refresh?: boolean })?.refresh === true)).toBe(true));
     fireEvent.click(within(items[0]!).getByRole('button', { name: 'Ask about Hermes on Machine A' }));
     const box = (await screen.findByRole('textbox', { name: 'Message Optimus' })) as HTMLTextAreaElement;
@@ -95,7 +99,7 @@ describe('Machines grouped (#24)', () => {
     const item = within(attention).getByRole('listitem');
     expect(item.textContent).toContain('Codex: it needs signing in on this machine');
     fireEvent.click(within(item).getByRole('button', { name: 'How to sign in to Codex on Machine B' }));
-    expect(within(item).getByText(/sign in to Codex/).textContent).toMatch(/Optimus never signs in for you/);
+    expect(within(item).getByText(/^To sign in to Codex/).textContent).toMatch(/Optimus never signs in for you/);
     expect(view.inspection.rpcCalls.filter((c) => Object.hasOwn(WRITE_RPCS, c.method))).toEqual([]);
   });
 

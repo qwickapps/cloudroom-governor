@@ -19,6 +19,8 @@ export interface MachineProvider {
   scope: 'host' | 'workspace' | null;
   /** Why its list couldn't be read, in plain words; null when it was read. */
   error: string | null;
+  /** What would fix a failed list: set the harness up, sign in, or just check again. */
+  fix?: HarnessFix | null;
   models: MachineModel[];
 }
 
@@ -40,6 +42,27 @@ const LOAD_ERRORS: Record<string, string> = {
   provider_unavailable: "it isn't available on this machine",
   timeout: 'reading its model list timed out',
 };
+
+export type HarnessFix = 'setup' | 'sign-in' | 'recheck';
+
+/** What would fix a harness whose list failed with this modelLoadError code. */
+export function fixForCode(code: string | null | undefined): HarnessFix {
+  if (code === 'missing_executable' || code === 'provider_unavailable') return 'setup';
+  if (code === 'auth_required') return 'sign-in';
+  return 'recheck';
+}
+
+/**
+ * What a person can do about a failed harness on one machine, in words. Setting up and signing in
+ * happen in Cloudroom, by the person: Optimus only says where.
+ */
+export function fixWords(m: { name: string }, p: { name: string; error: string | null; fix?: HarnessFix | null }): string {
+  if (p.fix === 'setup')
+    return `To set up ${p.name} on ${m.name}: in Cloudroom, open Settings → Agents, choose ${m.name}, and follow ${p.name}'s setup steps there. Optimus doesn't install anything; check again here when it is done.`;
+  if (p.fix === 'sign-in')
+    return `To sign in to ${p.name} on ${m.name}: in Cloudroom, open Settings → Agents, choose ${m.name}, and sign in to ${p.name} there. Optimus never signs in for you; check again here afterwards.`;
+  return `Check ${p.name} on ${m.name} again; if its list still can't be read, look at ${p.name} in Cloudroom's Settings → Agents for ${m.name}.`;
+}
 
 /** Cloudroom's modelLoadError in plain words. Never the raw detail. */
 export function loadErrorWords(err: { code: string; hostUnavailable?: string | null }): string {
@@ -73,8 +96,12 @@ export function machineSummary(m: MachineCatalog, limit = 60): string {
   if (m.reason) return `${m.name}: ${m.reason}.`;
   const can: string[] = [];
   const other: string[] = [];
+  const guides: string[] = [];
   for (const p of m.providers) {
-    if (p.error) other.push(`${p.name} couldn't be checked (${p.error})`);
+    if (p.error) {
+      other.push(`${p.name} couldn't be checked (${p.error})`);
+      guides.push(fixWords(m, p));
+    }
     else if (!p.available) other.push(`${p.name} isn't available there`);
     else
       for (const x of p.models) {
@@ -84,5 +111,5 @@ export function machineSummary(m: MachineCatalog, limit = 60): string {
       }
   }
   const more = can.length > limit ? `, and ${can.length - limit} more` : '';
-  return `${m.name} can run ${can.length ? can.slice(0, limit).join(', ') + more : 'no models it could list'}.${other.length ? ` ${other.slice(0, 20).join('; ')}.` : ''}`;
+  return `${m.name} can run ${can.length ? can.slice(0, limit).join(', ') + more : 'no models it could list'}.${other.length ? ` ${other.slice(0, 20).join('; ')}.` : ''}${guides.length ? ` ${guides.slice(0, 10).join(' ')}` : ''}`;
 }

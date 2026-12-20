@@ -1717,3 +1717,49 @@
 .op[data-layout='phone'] .op-ask-btn {
   margin-left: auto;
 }
+
+/* ---------------------------------------------------------------- machines grouped (#24) */
+.op-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px 20px;
+  align-items: flex-end;
+}
+.op .op-filter {
+  border: 0;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  align-items: center;
+}
+.op .op-filter > legend {
+  margin-bottom: 4px;
+}
+.op-chip-radio {
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
+  min-height: 24px;
+}
+.op-filter-search {
+  flex: 1 1 240px;
+}
+.op-filter-search .op-input {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.op .op-attention-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.op-attention {
+  padding: 8px 0;
+  border-top: 1px solid var(--op-rule);
+}
+.op-harness > summary {
+  cursor: pointer;
+  padding: 6px 0;
+}
