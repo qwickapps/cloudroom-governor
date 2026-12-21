@@ -2,7 +2,8 @@
 // Applying one records what undoes it; a change from an agent or from Ask waits as a proposal
 // until someone applies it on the page. Undo applies the recorded inverse.
 
-import { laneName, type GovernorCore } from './governor.js';
+import { laneName, type GovernorCore, type HandState } from './governor.js';
+import { quotaView } from './quota.js';
 import { checkLane, type Snapshot } from './insight.js';
 import { PRIORITY_NAMES, SETTING_LABELS, laneLabel } from './labels.js';
 import { deletePolicy, getPolicy, PolicyError, upsertPolicy, type Lane } from './policies.js';
@@ -19,7 +20,8 @@ export type ChangeOp =
   | { kind: 'presetDelete'; id: string }
   | { kind: 'threadPriority'; threadId: string; priority: Priority; reason?: string | null }
   | { kind: 'threadPreset'; threadId: string; preset: string | null }
-  | { kind: 'threadMove'; threadId: string; provider: string; model: string | null }
+  /** `was` is set only on the undo of a move: the pin and home to put back. A move asked for pins the thread. */
+  | { kind: 'threadMove'; threadId: string; provider: string; model: string | null; was?: HandState }
   | { kind: 'source'; id: string; sourceKind: SourceKind; quota_provider?: string | null };
 
 export type ChangeStatus = 'proposed' | 'applied' | 'undone' | 'discarded';
@@ -227,7 +229,8 @@ export function validateOps(core: GovernorCore, ops: unknown): ChangeOp[] {
   if (!Array.isArray(ops) || ops.length === 0) throw new ChangeError('a change needs at least one operation');
   if (ops.length > 30) throw new ChangeError('a change has at most 30 operations');
   const out: ChangeOp[] = [];
-  const hasThread = (id: unknown) => typeof id === 'string' && !!core.db.prepare(`SELECT 1 FROM thread_class WHERE thread_id = ?`).get(id);
+  // A thread Optimus has seen start, or one Cloudroom listed (Threads shows every thread, idle ones too).
+  const hasThread = (id: unknown) => typeof id === 'string' && (core.listedThreads.has(id) || core.threadPriority(id) !== null);
   for (const raw of ops as Record<string, unknown>[]) {
     const kind = raw?.kind;
     switch (kind) {
@@ -284,6 +287,8 @@ function withoutStamp<T extends { updated_at: number }>(row: T): Omit<T, 'update
 /** What undoes each operation, from the state now (before it is applied). Null: no undo. */
 function inverseOf(core: GovernorCore, op: ChangeOp): ChangeOp | null {
   const db = core.db;
+  // An archived thread's class is read from its row, put back first.
+  if ('threadId' in op) core.restoreSeen(op.threadId);
   switch (op.kind) {
     case 'settings': {
       const s = core.settings() as unknown as Record<string, unknown>;
@@ -321,7 +326,7 @@ function inverseOf(core: GovernorCore, op: ChangeOp): ChangeOp | null {
       return { kind: 'threadPreset', threadId: op.threadId, preset: core.threadPreset(op.threadId) };
     case 'threadMove': {
       const l = core.threadLane(op.threadId);
-      return l ? { kind: 'threadMove', threadId: op.threadId, provider: l.provider, model: l.model } : null;
+      return l ? { kind: 'threadMove', threadId: op.threadId, provider: l.provider, model: l.model, was: core.handState(op.threadId) } : null;
     }
     case 'source': {
       const prev = getSource(db, op.id);
@@ -387,7 +392,7 @@ export async function applyOps(core: GovernorCore, ops: ChangeOp[], by: string):
   for (const op of ops) {
     if (op.kind !== 'threadMove') continue;
     try {
-      await core.moveThread(op.threadId, { provider: op.provider, model: op.model }, by);
+      await core.moveThread(op.threadId, { provider: op.provider, model: op.model }, by, op.was);
     } catch (err) {
       throw new ChangeError(`couldn't move the thread: ${err instanceof Error ? err.message : String(err)}`);
     }
@@ -451,7 +456,9 @@ function poolsAndWaiting(core: GovernorCore, now: number): Snapshot {
     if (!key || seen.has(key)) continue;
     seen.add(key);
     const load = core.load(policy, now, s, null);
-    pools.push({ key, utilization: load.utilization, slack: load.slack ?? null, label: load.slackLabel ?? null });
+    // An account that records no use has no measured number to compare.
+    const view = quotaView(db, key, now, s, policy);
+    pools.push({ key, utilization: view.state === 'ok' && !view.measured ? null : load.utilization, slack: load.slack ?? null, label: load.slackLabel ?? null });
   }
   const waiting: Snapshot['waiting'] = [];
   for (const w of db

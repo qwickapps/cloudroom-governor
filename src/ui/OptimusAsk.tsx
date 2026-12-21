@@ -5,9 +5,16 @@ import type { StatusSnapshot } from '../core/stats.js';
 import { AskDock, type AskLayout, type AskTurn } from './ask/AskDock.js';
 import { ChangeCard } from './ChangeCard.js';
 import { useGov, type Go } from './shared.js';
+import { shortTitle } from '../core/labels.js';
 
-/** Open the Ask panel from anywhere on the page, optionally with a message to send. */
-export const AskContext = createContext<(text?: string) => void>(() => undefined);
+/** How to open Ask: send the text (default), or put it in the box as a draft; and a machine it is about. */
+export interface AskOptions {
+  draft?: boolean;
+  machineId?: string | null;
+}
+
+/** Open the Ask panel from anywhere on the page, optionally with a message to send or a draft. */
+export const AskContext = createContext<(text?: string, opts?: AskOptions) => void>(() => undefined);
 export const useAsk = () => useContext(AskContext);
 
 interface Extra {
@@ -25,6 +32,7 @@ export function OptimusAsk({
   prefill,
   onPrefilled,
   looking,
+  machineId = null,
   contextLabel,
   snap,
   layout,
@@ -39,6 +47,8 @@ export function OptimusAsk({
   prefill?: string | null;
   onPrefilled?: () => void;
   looking: string | null;
+  /** A machine the conversation is about: Ask reads its catalog. */
+  machineId?: string | null;
   contextLabel: string | null;
   snap: StatusSnapshot | null;
   layout: AskLayout;
@@ -52,16 +62,17 @@ export function OptimusAsk({
         text,
         history: history.map((h) => ({ role: h.role === 'you' ? ('you' as const) : ('optimus' as const), text: h.text })),
         ...(looking ? { looking } : {}),
+        ...(machineId ? { machineId } : {}),
       })) as AskAnswer;
       const extra: Extra | undefined = a.change || a.threadId ? { change: a.change, threadId: a.threadId } : undefined;
       return { text: a.reply, extra, note: a.fallback };
     },
-    [rpc, looking],
+    [rpc, looking, machineId],
   );
   const waiting = snap?.waiting[0];
   const prompts = useMemo(
     () => [
-      waiting ? `Why is ${waiting.title ?? 'the first waiting thread'} waiting?` : 'Is anything waiting right now?',
+      waiting ? `Why is ${shortTitle(waiting.title, 40) ?? 'the first waiting thread'} waiting?` : 'Is anything waiting right now?',
       'Which account is closest to its limit, and when does it reset?',
       'Keep background work off Claude until the week resets.',
       'Let Lightweight work try the local model first.',

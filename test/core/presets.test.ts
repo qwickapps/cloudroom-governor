@@ -57,6 +57,18 @@ describe('presets', () => {
 });
 
 describe('the resolver', () => {
+  it('skips another machine’s model and routes to a registered LiteLLM model', async () => {
+    const { core, cloud, db, clock } = await fleet();
+    Object.assign(cloud, { threadCatalog: async () => new Map([
+      ['claude-code', []], ['gateway', [{ model: 'litellm/qwen' }]],
+    ]) });
+    upsertPreset(db, { id: 'mixed', lanes: 'claude-code:claude-sonnet-5-5, gateway:litellm/qwen' }, clock.t);
+    core.setThreadPreset('t', 'mixed');
+    await core.decide(on('codex', 'gpt-6-astra', 't', { hostId: 'machine-b' }));
+    expect(cloud.moved).toEqual([{ threadId: 't', providerId: 'gateway', model: 'litellm/qwen' }]);
+    await expect(core.moveThread('t', { provider: 'claude-code', model: 'claude-sonnet-5-5' }, 'page')).rejects.toThrow(/machine/);
+  });
+
   it('moves a thread onto its preset, at the preset effort, and lets it start there', async () => {
     const { core, cloud } = await fleet();
     core.setThreadPreset('t', 'smart');
@@ -213,3 +225,17 @@ describe('reservations from outside a thread (Hermes child calls)', () => {
 function listPolicyById(db: Parameters<typeof getPreset>[0], id: string) {
   return db.prepare(`SELECT * FROM policies WHERE id = ?`).get(id) as import('../../src/core/types.js').ModelPolicy;
 }
+
+describe('a model list made from threads (review on #10)', () => {
+  it('adds models to pick but never rules one out', async () => {
+    const { db } = setup();
+    const { recordCatalog } = await import('../../src/core/presets.js');
+    // opencode reports no list; one thread runs m-y.
+    recordCatalog(db, 'opencode', [{ model: 'm-y' }], 1, 'threads');
+    expect(laneFits(db, { provider: 'opencode', model: 'm-x' }, [])).toEqual({ ok: true, why: null });
+    expect(laneFits(db, { provider: 'opencode', model: 'm-y' }, [])).toEqual({ ok: true, why: null });
+    // A real list does rule a model out.
+    recordCatalog(db, 'opencode', [{ model: 'm-y' }], 2);
+    expect(laneFits(db, { provider: 'opencode', model: 'm-x' }, []).ok).toBe(false);
+  });
+});

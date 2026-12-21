@@ -2,13 +2,13 @@
    follow the approved mockups; the dark set is picked from the host's background at runtime. */
 
 .op {
-  --op-bg: #f6f6f3;
+  --op-bg: #f1f3f7;
   --op-surface: #ffffff;
-  --op-border: #e4e4df;
-  --op-rule: #ededE8;
-  --op-ink: #18181b;
-  --op-ink2: #4a4a52;
-  --op-ink3: #5b5b63;
+  --op-border: #d6dce6;
+  --op-rule: #e3e7ee;
+  --op-ink: #182335;
+  --op-ink2: #465468;
+  --op-ink3: #505e73;
   --op-accent: #2f54c7;
   --op-accent-ink: #213d94;
   --op-accent-bg: #eef1fb;
@@ -21,10 +21,16 @@
   --op-warn-bg: #fceee4;
   --op-bad: #b42318;
   --op-bad-bg: #fdecea;
-  --op-chip: #f1f1ec;
-  --op-track: #ededE8;
-  --op-field: #cfcfc8;
-  --op-pace: #18181b;
+  --op-on-bad: #ffffff;
+  --op-hero: #182641;
+  --op-hero-ink: #ffffff;
+  --op-hero-ink2: #d6e0f4;
+  --op-hero-accent: #ffda96;
+  --op-chip: #e9edf3;
+  --op-track: #e3e7ee;
+  --op-field: #727e91;
+  --op-btn-border: #c4ccd8;
+  --op-pace: #182335;
   --op-shadow: 0 1px 2px rgba(24, 24, 27, 0.04);
   box-sizing: border-box;
   min-height: 100%;
@@ -36,13 +42,13 @@
   -webkit-font-smoothing: antialiased;
 }
 .op[data-op-theme='dark'] {
-  --op-bg: #141416;
-  --op-surface: #1c1c1f;
-  --op-border: #2e2e33;
-  --op-rule: #26262a;
-  --op-ink: #ededef;
-  --op-ink2: #b9b9c0;
-  --op-ink3: #9a9aa2;
+  --op-bg: #101721;
+  --op-surface: #192332;
+  --op-border: #2f3b50;
+  --op-rule: #263245;
+  --op-ink: #eff4ff;
+  --op-ink2: #c3cfdf;
+  --op-ink3: #a9b7ca;
   --op-accent: #7c9bff;
   --op-accent-ink: #c9d5ff;
   --op-accent-bg: #232b45;
@@ -55,10 +61,16 @@
   --op-warn-bg: #3a2414;
   --op-bad: #ff8a80;
   --op-bad-bg: #3b1a18;
-  --op-chip: #26262a;
-  --op-track: #2a2a2f;
-  --op-field: #3a3a40;
-  --op-pace: #ededef;
+  --op-on-bad: #2a0b09;
+  --op-hero: #202e49;
+  --op-hero-ink: #ffffff;
+  --op-hero-ink2: #d7e2f4;
+  --op-hero-accent: #ffda96;
+  --op-chip: #222e41;
+  --op-track: #263245;
+  --op-field: #8d9bb2;
+  --op-btn-border: #39475e;
+  --op-pace: #eff4ff;
   --op-shadow: none;
 }
 .op *,
@@ -79,13 +91,13 @@
   padding: 0;
   list-style: none;
 }
-.op a {
+/* Resets carry no weight (:where), so a class such as .op-btn-primary or .ask-fab sets its own
+   colour. As `.op button` they outranked every button class: primary buttons and the Ask button
+   drew body text on the accent colour, which fails contrast. */
+:where(.op) a {
   color: var(--op-accent);
 }
-.op button,
-.op input,
-.op select,
-.op textarea {
+:where(.op) :where(button, input, select, textarea) {
   font: inherit;
   color: inherit;
 }
@@ -329,7 +341,8 @@
   height: 40px;
   padding: 0 16px;
   border-radius: 10px;
-  border: 1px solid var(--op-field);
+  /* A button is told by its label, so its border can be light; inputs and switches need 3:1. */
+  border: 1px solid var(--op-btn-border);
   background: var(--op-surface);
   color: var(--op-ink);
   font-size: 14px;
@@ -467,9 +480,6 @@
   flex-direction: column;
   gap: 10px;
 }
-.op-hero-ask {
-  flex: 1 1 340px;
-}
 .op-legend {
   display: flex;
   flex-wrap: wrap;
@@ -529,6 +539,10 @@
 .op-bar-used {
   background: var(--op-accent);
 }
+.op-bar-unknown {
+  background: none;
+  border: 1px dashed var(--op-btn-border);
+}
 .op-bar-used.op-over {
   background: var(--op-warn);
 }
@@ -576,6 +590,9 @@
   min-width: 0;
 }
 .op-ellipsis {
+  /* The containing block for anything absolutely positioned inside (screen-reader text), so the
+     clip holds it and it can't widen the page. */
+  position: relative;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -588,7 +605,92 @@
   gap: 24px;
   align-items: start;
 }
+.op-thread-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  border-radius: 10px;
+  border: 1px solid transparent;
+  padding-right: 8px;
+}
+.op-thread-row[aria-current='true'] {
+  background: var(--op-accent-bg);
+  border-color: var(--op-accent-soft);
+}
+.op-live {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--op-ink2);
+  font-size: 13px;
+}
+.op-live-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--op-ok-dot);
+  animation: op-pulse 1.6s ease-in-out infinite;
+}
+@keyframes op-pulse {
+  50% {
+    opacity: 0.35;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .op-live-dot {
+    animation: none;
+  }
+}
+.op-live-card {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--op-chip);
+}
+.op-said {
+  font-style: italic;
+}
+.op-feed {
+  list-style: none;
+  margin: 4px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 260px;
+  overflow-y: auto;
+}
+.op-feed-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--op-ink);
+}
+.op-feed-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  border: 1px solid var(--op-ink3);
+}
+.op-sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
 .op-thread-btn {
+  flex: 1;
+  min-width: 0;
   width: 100%;
   text-align: left;
   display: flex;
@@ -603,9 +705,12 @@
 .op-thread-btn:hover {
   background: var(--op-chip);
 }
-.op-thread-btn[aria-current='true'] {
-  background: var(--op-accent-bg);
-  border-color: var(--op-accent-soft);
+.op-why-steps > summary {
+  cursor: pointer;
+  list-style-position: inside;
+}
+.op-why-steps[open] > summary {
+  margin-bottom: 12px;
 }
 .op-steps {
   display: flex;
@@ -1007,13 +1112,20 @@
   flex-direction: column;
   overflow: hidden;
 }
-.op-picker-tabs {
+.op-picker-strip {
   display: flex;
+  align-items: center;
   gap: 4px;
   padding: 8px;
+  border-bottom: 1px solid var(--op-rule);
+}
+.op-picker-tabs {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  gap: 4px;
   overflow-x: auto;
   scrollbar-width: none;
-  border-bottom: 1px solid var(--op-rule);
 }
 .op-picker-tabs::-webkit-scrollbar {
   display: none;
@@ -1028,6 +1140,38 @@
   font-weight: 600;
   white-space: nowrap;
   cursor: pointer;
+}
+.op-picker-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+}
+.op-picker-connect {
+  flex: none;
+  font-size: 16px;
+  line-height: 1;
+  min-width: 32px;
+  justify-content: center;
+}
+.op-picker-tab-off {
+  /* Not ready in Cloudroom: marked by a dashed outline, not by fading, so it stays readable. */
+  outline: 1px dashed var(--op-field);
+  outline-offset: -1px;
+}
+.op-picker-logo {
+  width: 18px;
+  height: 18px;
+  flex: none;
+}
+.op-picker-chip {
+  font-size: 10px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--op-chip);
+  border: 1px solid var(--op-border);
+  color: var(--op-ink2);
 }
 .op-picker-tab:hover {
   background: var(--op-chip);
@@ -1102,7 +1246,9 @@
 }
 .op-picker-foot {
   display: flex;
+  align-items: center;
   gap: 8px;
+  font-size: 12px;
   padding: 10px;
   border-top: 1px solid var(--op-rule);
   background: var(--op-bg);
@@ -1391,4 +1537,262 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
+}
+
+/* ---------------------------------------------------------------- machines */
+.op-machines {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 4px;
+  border-radius: 10px;
+  background: var(--op-chip);
+}
+.op-machines button {
+  flex: 1 1 auto;
+  min-height: 36px;
+  padding: 6px 12px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: none;
+  color: var(--op-ink2);
+  font-weight: 600;
+  cursor: pointer;
+}
+.op-machines button[aria-pressed='true'] {
+  background: var(--op-surface);
+  border-color: var(--op-field);
+  color: var(--op-ink);
+}
+.op-catalog-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--op-rule);
+}
+.op-catalog-row:last-child {
+  border-bottom: 0;
+}
+.op-catalog-row .op-pill {
+  flex: none;
+  white-space: normal;
+  text-align: right;
+}
+.op-slot.op-kept {
+  background: none;
+  border: 1.5px dashed var(--op-warn);
+}
+
+/* ---------------------------------------------------------------- confirmations */
+.op-btn-danger {
+  border-color: var(--op-bad);
+}
+.op-btn-danger-fill {
+  background: var(--op-bad);
+  border-color: var(--op-bad);
+  color: var(--op-on-bad);
+  font-weight: 650;
+}
+.op-btn-danger-fill:hover:not(:disabled) {
+  background: var(--op-bad);
+  filter: brightness(0.92);
+}
+.op-dialog {
+  margin: auto;
+  max-width: min(460px, calc(100vw - 32px));
+  max-height: calc(100vh - 32px);
+  overflow: auto;
+  padding: 22px;
+  border: 1px solid var(--op-border);
+  border-radius: 14px;
+  background: var(--op-surface);
+  color: var(--op-ink);
+}
+.op-dialog::backdrop {
+  background: rgb(10 12 18 / 0.55);
+}
+/* .op ul (a reset) outranks a single class: scope it so the list keeps its padding and bullets. */
+.op .op-confirm-list {
+  max-height: 168px;
+  overflow: auto;
+  padding: 8px 12px;
+  border: 1px solid var(--op-border);
+  border-radius: 10px;
+  list-style: disc;
+  padding-left: 30px;
+}
+
+/* ---------------------------------------------------------------- thread families */
+.op-family {
+  border: 1px solid var(--op-border);
+  border-radius: 10px;
+  overflow: hidden;
+}
+.op-family > ul {
+  padding: 4px;
+}
+.op-family-toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 36px;
+  padding: 6px 12px;
+  border: 0;
+  border-bottom: 1px solid var(--op-border);
+  background: var(--op-chip);
+  color: var(--op-ink);
+  font-weight: 650;
+  text-align: left;
+  cursor: pointer;
+}
+.op-family-toggle:disabled {
+  cursor: default;
+}
+.op-family-toggle:focus-visible {
+  outline-offset: -3px;
+}
+
+/* ---------------------------------------------------------------- thread workspace */
+.op-board {
+  display: grid;
+  grid-template-columns: minmax(0, 1.6fr) minmax(280px, 1fr);
+  gap: 18px;
+  align-items: stretch;
+}
+.op[data-layout='phone'] .op-board,
+.op[data-layout='tablet'] .op-board {
+  grid-template-columns: minmax(0, 1fr);
+}
+.op-focus {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 22px 24px;
+  border-radius: 14px;
+  background: var(--op-hero);
+  color: var(--op-hero-ink);
+  min-width: 0;
+}
+.op-focus-eyebrow {
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--op-hero-accent);
+}
+.op-focus-title {
+  font-size: 30px;
+  line-height: 1.12;
+  letter-spacing: -0.03em;
+  overflow-wrap: anywhere;
+}
+.op-focus-by,
+.op-focus-reason {
+  color: var(--op-hero-ink2);
+  max-width: 60ch;
+}
+.op-focus :focus-visible {
+  outline-color: var(--op-hero-accent);
+}
+.op-focus .op-inline {
+  margin-top: auto;
+  padding-top: 6px;
+}
+.op[data-layout='phone'] .op-focus-title {
+  font-size: 24px;
+}
+.op-queue-list {
+  max-height: 560px;
+  overflow: auto;
+}
+
+/* ---------------------------------------------------------------- header Ask, phone navigation */
+.op-ask-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.op[data-layout='phone'] .op-nav {
+  flex-wrap: wrap;
+  overflow: visible;
+}
+.op[data-layout='phone'] .op-ask-btn {
+  margin-left: auto;
+}
+
+/* ---------------------------------------------------------------- choose model (#23) */
+.op-dialog.op-choose {
+  width: min(560px, calc(100vw - 32px));
+  max-width: min(560px, calc(100vw - 32px));
+}
+/* Bounded: a long catalog scrolls inside the dialog, never stretches the page. */
+.op .op-choose-list {
+  max-height: min(48vh, 420px);
+  overflow: auto;
+  padding-right: 4px;
+}
+.op .op-choose-group {
+  border: 0;
+  margin: 0 0 12px;
+  padding: 0;
+}
+.op .op-choose-group ul {
+  list-style: none;
+  margin: 6px 0;
+  padding: 0;
+}
+.op-choose-row {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  padding: 6px 2px;
+  min-height: 24px;
+}
+
+/* ---------------------------------------------------------------- machines grouped (#24) */
+.op-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px 20px;
+  align-items: flex-end;
+}
+.op .op-filter {
+  border: 0;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  align-items: center;
+}
+.op .op-filter > legend {
+  margin-bottom: 4px;
+}
+.op-chip-radio {
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
+  min-height: 24px;
+}
+.op-filter-search {
+  flex: 1 1 240px;
+}
+.op-filter-search .op-input {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.op .op-attention-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.op-attention {
+  padding: 8px 0;
+  border-top: 1px solid var(--op-rule);
+}
+.op-harness > summary {
+  cursor: pointer;
+  padding: 6px 0;
 }

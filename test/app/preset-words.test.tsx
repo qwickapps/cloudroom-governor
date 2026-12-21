@@ -22,3 +22,38 @@ describe('preset model cards', () => {
     expect(providerLabel('acp-hermes-agent')).toBe('Hermes agent');
   });
 });
+
+describe('thread words (Raaj, Dec 19)', () => {
+  it('keeps a title to its first sentence, in plain words, cut at a word', async () => {
+    const { shortTitle } = await import('../../src/core/labels.js');
+    expect(shortTitle('## Build the usage governor\n\nWe need a plugin that...')).toBe('Build the usage governor');
+    expect(shortTitle('fix bug')).toBe('Fix bug');
+    // Review on #10: names keep their underscores and globs, and "e.g." doesn't end the sentence.
+    expect(shortTitle('Fix thread_class migration')).toBe('Fix thread_class migration');
+    expect(shortTitle('Rename max_concurrent_slots and src/**/*.ts')).toBe('Rename max_concurrent_slots and src/**/*.ts');
+    expect(shortTitle('Check the parser, e.g. the lane parser')).toBe('Check the parser, e.g. the lane parser');
+    expect(shortTitle('Make the *settings* page __clear__')).toBe('Make the settings page clear');
+    expect(shortTitle('**Fix the flaky test**')).toBe('Fix the flaky test');
+    expect(shortTitle('**Important:** fix the login')).toBe('Important: fix the login');
+    expect(shortTitle('*Note*: check the cache')).toBe('Note: check the cache');
+    expect(shortTitle('Look at [the PR](https://github.com/x/y/pull/4) and `server.ts`. Then more.')).toBe('Look at the PR and server.ts');
+    const cut = shortTitle('Refactor the **settings page** so that every field has a label, a short help line, an inline error message and the save button stays visible')!;
+    expect(cut.endsWith('…')).toBe(true);
+    expect(cut.length).toBeLessThanOrEqual(65);
+    expect(shortTitle(null)).toBeNull();
+  });
+
+  it('says how long in plain words', async () => {
+    const { forWords } = await import('../../src/ui/format.js');
+    expect([forWords(20_000), forWords(4 * 60_000), forWords(80 * 60_000), forWords(3 * 86_400_000)]).toEqual(['a moment', '4 min', '1 h 20 min', '3 days']);
+  });
+});
+
+describe('model picker chips', () => {
+  it('marks only providers that share a name, by what else their id says', async () => {
+    const { sourceChips } = await import('../../src/ui/ModelPicker.js');
+    const names: Record<string, string> = { opencode: 'OpenCode', 'acp-opencode': 'OpenCode', 'acp-opencode-rupa': 'OpenCode', codex: 'Codex' };
+    const chips = sourceChips(Object.keys(names), (id) => names[id]!);
+    expect(Object.fromEntries(chips)).toEqual({ opencode: 'Built-in', 'acp-opencode': 'ACP', 'acp-opencode-rupa': 'ACP rupa' });
+  });
+});

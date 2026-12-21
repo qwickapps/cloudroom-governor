@@ -5,11 +5,11 @@ import type { StatusSnapshot } from './src/core/stats.js';
 import { History } from './src/ui/History.js';
 import { Logs } from './src/ui/Logs.js';
 import './app.css';
-import { AskLauncher } from './src/ui/ask/AskDock.js';
+import { AskLauncher, SparkIcon } from './src/ui/ask/AskDock.js';
 import './src/ui/ask/ask-dock.css';
 import { BrandFooter } from './src/ui/brand/Brand.js';
 import './src/ui/brand/brand.css';
-import { AskContext, OptimusAsk } from './src/ui/OptimusAsk.js';
+import { AskContext, OptimusAsk, type AskOptions } from './src/ui/OptimusAsk.js';
 import { Overview } from './src/ui/Overview.js';
 import { Presets } from './src/ui/Presets.js';
 import { SettingsPage } from './src/ui/SettingsPage.js';
@@ -17,17 +17,28 @@ import { OPTIMUS, OPTIMUS_LEGAL, OptimusMark } from './src/ui/product.js';
 import { LegalPage } from './src/ui/brand/LegalPage.js';
 import { useGov, useHostTheme, useLive, usePanelBox, type Go, type PanelBox } from './src/ui/shared.js';
 import { Threads } from './src/ui/Threads.js';
+import { Machines } from './src/ui/Machines.js';
+import { shortTitle } from './src/core/labels.js';
 
 export const PANEL_PATH = 'governor';
 
 const TABS = [
   { id: '', name: 'Overview' },
   { id: 'threads', name: 'Threads' },
+  { id: 'machines', name: 'Machines' },
   { id: 'presets', name: 'Presets' },
   { id: 'settings', name: 'Settings' },
   { id: 'history', name: 'History' },
   { id: 'logs', name: 'Logs' },
 ] as const;
+
+function safeDecode(v: string): string {
+  try {
+    return decodeURIComponent(v);
+  } catch {
+    return v;
+  }
+}
 
 /** subPath "threads/abc?x=1" → tab "threads", rest "abc", params x=1. */
 export function parseRoute(subPath: string): {
@@ -35,13 +46,17 @@ export function parseRoute(subPath: string): {
   rest: string | null;
   params: URLSearchParams;
 } {
-  const [path = '', query = ''] = subPath.replace(/^\/+/, '').split('?');
+  // Cloudroom puts each segment through encodeURIComponent and hands the panel the route's raw,
+  // still-encoded remainder (matchPath on location.pathname), so "logs?thread=x" arrives as
+  // "logs%3Fthread%3Dx". Decode each segment once before reading the path and the query.
+  const decoded = subPath.replace(/^\/+/, '').split('/').map(safeDecode).join('/');
+  const [path = '', query = ''] = decoded.split('?');
   const [tab = '', ...rest] = path.split('/');
   // "ask" is no tab: it opens the Ask panel over the overview (kept for old links).
   const known = TABS.some((t) => t.id === tab) || tab === 'ask' || tab === 'terms' || tab === 'privacy' ? tab : '';
   return {
     tab: known,
-    rest: rest.length ? decodeURIComponent(rest.join('/')) : null,
+    rest: rest.length ? safeDecode(rest.join('/')) : null,
     params: new URLSearchParams(query),
   };
 }
@@ -112,12 +127,16 @@ function Shell({ subPath, parts }: { subPath: string; parts: OpParts }) {
   const [askOpen, setAskOpen] = useState(false);
   const [pending, setPending] = useState<string | null>(null);
   const [prefill, setPrefill] = useState<string | null>(null);
-  const openAsk = useCallback((text?: string) => {
-    if (text?.trim()) setPending(text.trim());
+  const [askMachine, setAskMachine] = useState<string | null>(null);
+  const openAsk = useCallback((text?: string, opts?: AskOptions) => {
+    if (text?.trim()) (opts?.draft ? setPrefill : setPending)(text.trim().slice(0, 2000));
+    setAskMachine(opts?.machineId ?? null);
     setAskOpen(true);
   }, []);
   const clearPending = useCallback(() => setPending(null), []);
   const clearPrefill = useCallback(() => setPrefill(null), []);
+  // A machine named by a button counts until the page changes.
+  useEffect(() => setAskMachine(null), [subPath]);
   // An old "ask?q=…" link opens the panel with its question in the box, not sent: a link can come
   // from anywhere, so you send it.
   const asked = route.tab === 'ask' ? (route.params.get('q') ?? '') : null;
@@ -130,14 +149,17 @@ function Shell({ subPath, parts }: { subPath: string; parts: OpParts }) {
   const snap = counts.data?.snap ?? null;
   const thread = route.tab === 'threads' && route.rest ? [...(snap?.running ?? []), ...(snap?.waiting ?? [])].find((t) => t.thread_id === route.rest) : undefined;
   const tabName = TABS.find((t) => t.id === route.tab)?.name ?? 'Overview';
-  const looking = route.tab === 'threads' && route.rest ? `the Threads page, thread ${route.rest}${thread?.title ? ` ("${thread.title}")` : ''}` : `the ${tabName} page`;
-  const contextLabel = route.tab === 'threads' && route.rest ? `Thread: ${thread?.title ?? 'this thread'}` : null;
+  const looking = route.tab === 'threads' && route.rest ? `the Threads page, thread ${route.rest}${thread?.title ? ` ("${thread.title}")` : ''}` : route.tab === 'machines' && route.rest ? `the Machines page, machine ${route.rest}` : `the ${tabName} page`;
+  const contextLabel = route.tab === 'threads' && route.rest ? `Thread: ${shortTitle(thread?.title) ?? 'this thread'}` : null;
   const badge = (id: string) => (id === 'threads' ? (counts.data?.waiting ?? 0) : id === 'history' ? (counts.data?.proposed ?? 0) : 0);
 
   let page: ReactNode;
   switch (route.tab) {
     case 'threads':
       page = <Threads go={go} selected={route.rest} />;
+      break;
+    case 'machines':
+      page = <Machines go={go} selected={route.rest} />;
       break;
     case 'presets':
       page = <Presets />;
@@ -184,19 +206,20 @@ function Shell({ subPath, parts }: { subPath: string; parts: OpParts }) {
               })}
             </nav>
             <LiveBadge />
+            <button type="button" className="op-btn op-btn-primary op-ask-btn" title="Ask Optimus (⌘K)" onClick={() => setAskOpen(true)}>
+              <SparkIcon size={16} />
+              Ask Optimus
+            </button>
           </div>
         </header>
         {page}
         <div className="op-footer-wrap">
           <BrandFooter product={OPTIMUS} onLegal={(d) => go(d)} />
         </div>
-        {/* Sticks to the bottom of Optimus's own panel. */}
-        <div className="op-bottom">
-          <AskLauncher label="Ask Optimus" onOpen={() => setAskOpen(true)} hidden={askOpen} shortcut compact={box.layout === 'phone'} />
-        </div>
       </div>
       <OptimusAsk
         go={go}
+        machineId={askMachine ?? (route.tab === 'machines' ? route.rest : null)}
         open={askOpen}
         onOpenChange={setAskOpen}
         pending={pending}

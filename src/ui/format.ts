@@ -1,3 +1,5 @@
+import { usePct } from '../core/quota.js';
+
 export const P_LABEL = ['P0', 'P1', 'P2', 'P3'] as const;
 
 /** Tailwind default-palette classes per tier (host tokens have no tier colors). */
@@ -21,6 +23,11 @@ export function ago(ms: number): string {
 
 export function clock(t: number): string {
   return new Date(t).toLocaleTimeString();
+}
+
+/** Use 0..1 as a whole percent that never rounds small use down to 0%: 0.3% is "<1%". */
+export function usedPct(x: number): string {
+  return Number.isFinite(x) ? usePct(x) : pct0(x);
 }
 
 /** 0..1 as a whole percent, or a dash. */
@@ -59,6 +66,19 @@ export function inTime(t: number, now = Date.now()): string {
   if (ms < 3_600_000) return `in ${Math.round(ms / 60_000)} min`;
   if (ms < 48 * 3_600_000) return `in ${Math.round(ms / 3_600_000)} h`;
   return `in ${Math.round(ms / 86_400_000)} days`;
+}
+
+/** How long something has gone on, in plain words: "a moment", "4 min", "1 h 20 min", "2 days". */
+export function forWords(ms: number): string {
+  const min = Math.round(Math.max(0, ms) / 60_000);
+  if (min < 1) return 'a moment';
+  if (min < 60) return `${min} min`;
+  if (min < 48 * 60) {
+    const h = Math.floor(min / 60);
+    const m = min % 60;
+    return m ? `${h} h ${m} min` : `${h} h`;
+  }
+  return `${Math.round(min / 1440)} days`;
 }
 
 /** "1 thread" / "3 threads". */

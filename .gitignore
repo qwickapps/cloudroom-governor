@@ -6,3 +6,4 @@ coverage/
 *.db-wal
 *.db-shm
 .e2e-tmp/
+.a11y/

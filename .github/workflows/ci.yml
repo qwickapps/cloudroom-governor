@@ -65,3 +65,21 @@ jobs:
           cd "$dir" && npm install --ignore-scripts --omit=dev --omit=optional --no-audit --no-fund
           node -e "const p=require('./package.json'); if(!p.room||!p.room.server||!p.room.app) process.exit(1); console.log('manifest ok:', p.name)"
           test -f server.ts && test -f app.tsx && test -f skills/usage-governor/SKILL.md
+
+  accessibility:
+    name: accessibility (WCAG 2.1 AA in Chromium)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Render every page, light and dark, and save them
+        run: A11Y_SNAPSHOT_DIR=.a11y npx vitest run test/app/pages.test.tsx -t accessibility
+      - name: Install Chromium
+        run: npx playwright install --with-deps chromium
+      - name: Audit them in Chromium with axe (contrast included)
+        run: node test/e2e/a11y.e2e.mjs .a11y

@@ -1,0 +1,416 @@
+// Live check in a real browser: the real Optimus page (app.tsx), its rpc answered by the real plugin
+// server in the SDK's fake host, in installed Google Chrome. It covers what jsdom can't: a native
+// modal dialog's focus, Tab and Escape, and axe with real layout and colours. Nothing here ships
+// (test/ is not in the package), and nothing reaches a real Cloudroom: archive and delete go to the
+// fake host, and the checks always cancel or are refused.
+//
+//   node test/e2e/live.e2e.mjs [renders-dir]
+import { createRequire } from 'node:module';
+import { mkdirSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { chromium } from 'playwright';
+import { createViteServer } from 'vitest/node';
+/* global window, document, innerWidth, innerHeight, getComputedStyle */
+
+const renders = process.argv[2] ? resolve(process.argv[2]) : null;
+if (renders) mkdirSync(renders, { recursive: true });
+const axePath = createRequire(import.meta.url).resolve('axe-core/axe.min.js');
+
+let current = null; // the fake backend the page talks to now
+const server = await createViteServer({
+  root: process.cwd(),
+  configFile: false,
+  logLevel: 'error',
+  appType: 'mpa',
+  server: { host: '127.0.0.1', port: 0 },
+  plugins: [
+    {
+      name: 'optimus-rpc',
+      configureServer(s) {
+        s.middlewares.use(async (req, res, next) => {
+          if (!req.url?.startsWith('/rpc/')) return next();
+          let body = '';
+          for await (const chunk of req) body += chunk;
+          const method = decodeURIComponent(req.url.slice(5));
+          try {
+            const result = await current.host.harness.callRpc(method, JSON.parse(body || 'null'));
+            res.setHeader('content-type', 'application/json');
+            res.end(JSON.stringify({ result }));
+          } catch (err) {
+            res.statusCode = 500;
+            res.end(JSON.stringify({ error: err instanceof Error ? err.message : String(err) }));
+          }
+        });
+      },
+    },
+  ],
+});
+await server.listen();
+const port = server.httpServer.address().port;
+const { backend } = await server.ssrLoadModule('/test/app/fake-backend.ts');
+const { makeThreadResponse, makeHostResponse } = await import('@cloudroom-dev/plugin-sdk/testing');
+
+/** A lead with four subagents, and one other thread. Anonymized. */
+async function family(extra = {}, kids = ['Check the docs', 'Run the tests', 'Fix the parser', 'Write the notes']) {
+  const actions = [];
+  const listed = [
+    { ...makeThreadResponse({ id: 'lead', title: 'Release work', status: 'idle' }), lastActivityAt: 9 },
+    ...kids.map((title, i) => ({
+      ...makeThreadResponse({ id: `kid${i}`, title, status: 'idle' }),
+      parentThreadId: 'lead',
+      lastActivityAt: 8 - i,
+    })),
+    { ...makeThreadResponse({ id: 'other', title: 'Other work', status: 'idle' }), lastActivityAt: 1 },
+  ];
+  current = await backend({ listed, actions, ...extra });
+  return actions;
+}
+
+const browser = await chromium.launch({ channel: 'chrome' });
+const results = [];
+const check = (name, ok, detail = '') => results.push({ name, ok: !!ok, detail });
+try {
+  for (const [w, h] of [
+    [1280, 900],
+    [390, 844],
+  ])
+    for (const theme of ['light', 'dark'])
+      for (const action of ['Archive', 'Delete']) {
+        const where = `${action} ${w}px ${theme}`;
+        const actions = await family();
+        const page = await browser.newPage({ viewport: { width: w, height: h } });
+        const errors = [];
+        page.on('pageerror', (e) => errors.push(e.message));
+        await page.goto(`http://127.0.0.1:${port}/test/e2e/live/index.html?path=threads/lead&theme=${theme}`);
+        const trigger = page.getByRole('button', { name: `${action} thread`, exact: true });
+        await trigger.waitFor();
+        await trigger.focus();
+        await page.keyboard.press('Enter');
+        const dialog = page.getByRole('dialog', { name: `${action} Release work?` });
+        await dialog.waitFor();
+        await page.waitForFunction(() => document.querySelector('dialog')?.matches(':modal'));
+        await page.waitForTimeout(50);
+        const focused = await page.evaluate(() => ({ tag: document.activeElement?.tagName, text: document.activeElement?.textContent, cls: document.activeElement?.className }));
+        check(`${where}: Cancel has initial focus in a family dialog`, focused.tag === 'BUTTON' && focused.text === 'Cancel', JSON.stringify(focused));
+        check(`${where}: names all four subagents`, (await dialog.getByRole('listitem').count()) === 4);
+        const list = await page.evaluate(() => { const st = getComputedStyle(document.querySelector('.op-confirm-list')); return { pad: st.paddingLeft, bullets: st.listStyleType }; });
+        check(`${where}: the subagent list keeps its padding and bullets`, list.pad !== '0px' && list.bullets !== 'none', JSON.stringify(list));
+        for (let i = 0; i < 5; i++) await page.keyboard.press('Tab');
+        check(`${where}: Tab stays inside the dialog`, await page.evaluate(() => document.querySelector('dialog').contains(document.activeElement)));
+        await page.addScriptTag({ path: axePath });
+        const violations = await page.evaluate(async () => (await window.axe.run(document.querySelector('dialog'), { runOnly: { type: 'tag', values: ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa'] } })).violations.map((v) => v.id));
+        check(`${where}: axe WCAG A/AA on the open dialog`, violations.length === 0, violations.join(','));
+        check(`${where}: no horizontal overflow`, await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+        if (renders) await page.screenshot({ path: `${renders}/live-${action.toLowerCase()}-${w}-${theme}.png` });
+        // Cloudroom listens for keys above the plugin; an Escape that reaches it leaves the plugin page.
+        await page.evaluate(() => {
+          window.__keys = [];
+          window.addEventListener('keydown', (e) => window.__keys.push(`window:${e.key}`));
+          document.addEventListener('keydown', (e) => window.__keys.push(`document:${e.key}`));
+        });
+        await page.keyboard.press('Escape');
+        await page.waitForFunction(() => !document.querySelector('dialog')?.open);
+        await page.waitForTimeout(50);
+        check(`${where}: Escape closes and focus returns to ${action} thread`, await trigger.evaluate((el) => el === document.activeElement));
+        check(`${where}: Escape does not reach Cloudroom's page`, (await page.evaluate(() => window.__keys)).length === 0, JSON.stringify(await page.evaluate(() => window.__keys)));
+        check(`${where}: nothing was archived or deleted`, actions.length === 0, JSON.stringify(actions));
+        check(`${where}: no page errors`, errors.length === 0, errors.join(' | '));
+        await page.close();
+      }
+
+  // Real-shaped long titles on a phone-sized panel: nothing may widen the page (the list's
+  // screen-reader text included).
+  for (const theme of ['light', 'dark']) {
+    const lead = 'Hi, can you look at the failing CI on the governor repo and fix the flaky delivery test that fails about one run in five';
+    const listed = [
+      { ...makeThreadResponse({ id: 'long', title: lead, status: 'idle' }), lastActivityAt: 9 },
+      ...['Investigate the intermittent timeout in the delivery integration test suite on macOS runners', 'Rewrite the parser error messages so they name the file, the line and the expected token'].map((title, i) => ({
+        ...makeThreadResponse({ id: `long-kid${i}`, title, status: 'idle' }),
+        parentThreadId: 'long',
+        lastActivityAt: 8 - i,
+      })),
+    ];
+    current = await backend({ listed });
+    const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
+    await page.goto(`http://127.0.0.1:${port}/test/e2e/live/index.html?path=threads/long&theme=${theme}`);
+    await page.getByRole('list', { name: 'Threads, live' }).getByRole('button', { name: /^Open Investigate/ }).waitFor();
+    const widths = await page.evaluate(() => {
+      const op = document.querySelector('.op');
+      return { op: op.scrollWidth, opClient: op.clientWidth, doc: document.documentElement.scrollWidth, view: innerWidth };
+    });
+    check(`long titles 390px ${theme}: Threads does not scroll sideways`, widths.op <= widths.opClient && widths.doc <= widths.view, JSON.stringify(widths));
+    if (renders) await page.screenshot({ path: `${renders}/live-long-titles-390-${theme}.png`, fullPage: true });
+    await page.close();
+  }
+
+  // Few focusable elements (0 or 1 subagent): Tab and Shift+Tab never leave the dialog for the
+  // page or the browser, and an Escape pressed with focus blurred (on body) still never reaches
+  // Cloudroom's page, idle or while the request runs.
+  for (const kids of [[], ['Check the docs']])
+    for (const action of ['Archive', 'Delete']) {
+      const where = `${action} with ${kids.length} subagent${kids.length === 1 ? '' : 's'}`;
+      const actions = await family({ actionDelayMs: 800 }, kids);
+      const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+      await page.goto(`http://127.0.0.1:${port}/test/e2e/live/index.html?path=threads/lead`);
+      const trigger = page.getByRole('button', { name: `${action} thread`, exact: true });
+      await trigger.click();
+      await page.getByRole('dialog', { name: `${action} Release work?` }).waitFor();
+      await page.waitForTimeout(50);
+      const left = [];
+      for (const key of ['Tab', 'Shift+Tab'])
+        for (let i = 0; i < 6; i++) {
+          await page.keyboard.press(key);
+          const at = await page.evaluate(() => (document.querySelector('dialog').contains(document.activeElement) ? null : document.activeElement?.tagName ?? 'none'));
+          if (at) left.push(`${key}#${i + 1}:${at}`);
+        }
+      check(`${where}: Tab and Shift+Tab x6 stay inside the dialog`, left.length === 0, left.join(' '));
+      await page.evaluate(() => {
+        window.__keys = [];
+        window.addEventListener('keydown', (e) => window.__keys.push(`window:${e.key}`));
+        document.addEventListener('keydown', (e) => window.__keys.push(`document:${e.key}`));
+        document.activeElement?.blur();
+      });
+      await page.keyboard.press('Escape');
+      await page.waitForTimeout(100);
+      check(`${where}: Escape with focus blurred does not reach Cloudroom's page`, (await page.evaluate(() => window.__keys)).length === 0, JSON.stringify(await page.evaluate(() => window.__keys)));
+      check(`${where}: Escape with focus blurred closes the dialog`, await page.evaluate(() => !document.querySelector('dialog')?.open));
+      // Again while the request runs: blurred Escape neither closes nor leaks.
+      await trigger.click();
+      const dialog = page.getByRole('dialog', { name: `${action} Release work?` });
+      await dialog.waitFor();
+      await dialog.getByRole('button', { name: kids.length ? `${action} thread family` : `${action} thread`, exact: true }).click();
+      await page.evaluate(() => { window.__keys = []; document.activeElement?.blur(); });
+      await page.keyboard.press('Escape');
+      await page.waitForTimeout(100);
+      check(`${where}, busy: blurred Escape leaves the dialog open`, await page.evaluate(() => !!document.querySelector('dialog')?.open));
+      check(`${where}, busy: blurred Escape does not reach Cloudroom's page`, (await page.evaluate(() => window.__keys)).length === 0, JSON.stringify(await page.evaluate(() => window.__keys)));
+      await page.waitForFunction(() => !document.querySelector('dialog')?.open, null, { timeout: 5000 });
+      check(`${where}: the request finishes once`, actions.length === 1, JSON.stringify(actions));
+      await page.close();
+    }
+
+  // A long family: the descendant list scrolls, so it must be reachable by keyboard both ways and
+  // scroll with the arrow keys.
+  for (const action of ['Archive', 'Delete']) {
+    const kids = Array.from({ length: 19 }, (_, i) => `Subagent task number ${i + 1}`);
+    await family({}, kids);
+    const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+    await page.goto(`http://127.0.0.1:${port}/test/e2e/live/index.html?path=threads/lead`);
+    await page.getByRole('button', { name: `${action} thread`, exact: true }).click();
+    const dialog = page.getByRole('dialog', { name: `${action} Release work?` });
+    await dialog.waitFor();
+    await page.waitForTimeout(50);
+    const list = dialog.getByRole('list', { name: 'Descendant threads affected' });
+    check(`${action} with 19 subagents: the list overflows`, await list.evaluate((el) => el.scrollHeight > el.clientHeight));
+    const onList = () => list.evaluate((el) => el === document.activeElement);
+    // From Cancel: Tab to the confirm button, Tab wraps to the list.
+    await page.keyboard.press('Tab');
+    await page.keyboard.press('Tab');
+    check(`${action} with 19 subagents: Tab from the confirm button reaches the list`, await onList(), await page.evaluate(() => document.activeElement?.textContent?.slice(0, 40)));
+    await page.keyboard.press('ArrowDown');
+    await page.keyboard.press('ArrowDown');
+    await page.keyboard.press('PageDown');
+    // Chrome animates keyboard scrolling: wait for it rather than a fixed pause.
+    const scrolled = await page.waitForFunction(() => document.querySelector('.op-confirm-list').scrollTop > 0, null, { timeout: 2000 }).then(() => true, () => false);
+    check(`${action} with 19 subagents: arrow keys scroll the list`, scrolled, String(await list.evaluate((el) => el.scrollTop)));
+    // Back to Cancel, then Shift+Tab reaches the list too.
+    await page.keyboard.press('Tab');
+    check(`${action} with 19 subagents: Tab from the list goes to Cancel`, await page.evaluate(() => document.activeElement?.textContent === 'Cancel'));
+    await page.keyboard.press('Shift+Tab');
+    check(`${action} with 19 subagents: Shift+Tab from Cancel reaches the list`, await onList(), await page.evaluate(() => document.activeElement?.textContent?.slice(0, 40)));
+    const named = await list.evaluate((el) => ({ label: el.getAttribute('aria-label'), tabindex: el.getAttribute('tabindex') }));
+    check(`${action} with 19 subagents: the list has a name and is focusable`, named.label === 'Descendant threads affected' && named.tabindex === '0', JSON.stringify(named));
+    await page.keyboard.press('Escape');
+    await page.close();
+  }
+
+  // While Cloudroom works on the request, Escape neither closes the dialog nor reaches the page.
+  for (const action of ['Archive', 'Delete']) {
+    const actions = await family({ actionDelayMs: 800 });
+    const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+    await page.goto(`http://127.0.0.1:${port}/test/e2e/live/index.html?path=threads/lead`);
+    await page.getByRole('button', { name: `${action} thread`, exact: true }).click();
+    const dialog = page.getByRole('dialog', { name: `${action} Release work?` });
+    await dialog.waitFor();
+    await page.evaluate(() => {
+      window.__keys = [];
+      window.addEventListener('keydown', (e) => window.__keys.push(`window:${e.key}`));
+      document.addEventListener('keydown', (e) => window.__keys.push(`document:${e.key}`));
+    });
+    await dialog.getByRole('button', { name: `${action} thread family`, exact: true }).click();
+    await page.keyboard.press('Escape');
+    await page.waitForTimeout(100);
+    check(`${action} while busy: Escape leaves the dialog open`, await page.evaluate(() => !!document.querySelector('dialog')?.open));
+    check(`${action} while busy: Escape does not reach Cloudroom's page`, (await page.evaluate(() => window.__keys)).length === 0, JSON.stringify(await page.evaluate(() => window.__keys)));
+    await page.waitForFunction(() => !document.querySelector('dialog')?.open, null, { timeout: 5000 });
+    check(`${action} while busy: the request still finishes once`, actions.length === 1, JSON.stringify(actions));
+    await page.close();
+  }
+
+  // Cloudroom refuses the delete: the error shows and focus goes back to the Delete button.
+  for (const [w, h] of [
+    [1280, 900],
+    [390, 844],
+  ]) {
+    await family({ refuse: true });
+    const page = await browser.newPage({ viewport: { width: w, height: h } });
+    await page.goto(`http://127.0.0.1:${port}/test/e2e/live/index.html?path=threads/lead`);
+    const trigger = page.getByRole('button', { name: 'Delete thread', exact: true });
+    await trigger.click();
+    const dialog = page.getByRole('dialog', { name: 'Delete Release work?' });
+    await dialog.getByRole('button', { name: 'Delete thread family', exact: true }).click();
+    await page.getByText('Cloudroom refused deletion').waitFor();
+    await page.waitForTimeout(100);
+    check(`refused delete ${w}px: dialog closed`, await page.evaluate(() => !document.querySelector('dialog')?.open));
+    check(`refused delete ${w}px: focus returns to Delete thread`, await trigger.evaluate((el) => el === document.activeElement), await page.evaluate(() => document.activeElement?.tagName));
+    await page.close();
+  }
+
+  // #23 Choose model: the same containment as Archive and Delete (one shared hook). A waiting
+  // thread, 81 Codex models and one Hermes model on its machine. Browsing and Escape change nothing.
+  const waitingThread = async () => {
+    const actions = [];
+    const many = Array.from({ length: 80 }, (_, i) => ({ model: `gpt-mini-${i + 1}` }));
+    current = await backend({ machine: true, hermes: true, actions, threadStatus: 'idle', envModels: { codex: [{ model: 'gpt-6-astra', isDefault: true }, ...many], 'acp-hermes': [{ model: 'kimi-k2' }] } });
+    for (const id of ['a', 'b', 'c', 'd']) {
+      await current.dispatch(id, { parent: 'lead', title: `Subagent ${id}` });
+      current.clock.advance(2000);
+    }
+    return actions;
+  };
+  const listenKeys = (page) =>
+    page.evaluate(() => {
+      window.__keys = [];
+      window.addEventListener('keydown', (e) => window.__keys.push(`window:${e.key}`));
+      document.addEventListener('keydown', (e) => window.__keys.push(`document:${e.key}`));
+    });
+  for (const [w, h] of [
+    [1280, 900],
+    [390, 844],
+  ])
+    for (const theme of ['light', 'dark']) {
+      const where = `Choose model ${w}px ${theme}`;
+      const actions = await waitingThread();
+      const page = await browser.newPage({ viewport: { width: w, height: h } });
+      const errors = [];
+      page.on('pageerror', (e) => errors.push(e.message));
+      await page.goto(`http://127.0.0.1:${port}/test/e2e/live/index.html?path=threads/d&theme=${theme}`);
+      const trigger = page.getByRole('button', { name: 'Choose model…', exact: true });
+      await trigger.waitFor();
+      await trigger.focus();
+      await page.keyboard.press('Enter');
+      const dialog = page.getByRole('dialog', { name: 'Choose a model' });
+      await dialog.waitFor();
+      await page.waitForFunction(() => document.querySelector('dialog.op-choose')?.matches(':modal'));
+      await dialog.getByRole('radio').first().waitFor();
+      check(`${where}: the search box has initial focus`, await page.evaluate(() => document.activeElement?.getAttribute('type') === 'search'));
+      const box = await page.evaluate(() => {
+        const d = document.querySelector('dialog.op-choose').getBoundingClientRect();
+        const l = document.querySelector('.op-choose-list');
+        return { top: d.top, bottom: d.bottom, h: innerHeight, scrolls: l.scrollHeight > l.clientHeight };
+      });
+      check(`${where}: the dialog fits the viewport and its list scrolls inside it`, box.top >= 0 && box.bottom <= box.h && box.scrolls, JSON.stringify(box));
+      check(`${where}: at most 30 models drawn per group`, (await dialog.getByRole('radio').count()) <= 30);
+      if (renders) await page.screenshot({ path: `${renders}/live-choose-${w}-${theme}.png` });
+      const left = [];
+      for (const key of ['Tab', 'Shift+Tab'])
+        for (let i = 0; i < 8; i++) {
+          await page.keyboard.press(key);
+          const at = await page.evaluate(() => (document.querySelector('dialog.op-choose').contains(document.activeElement) ? null : document.activeElement?.tagName ?? 'none'));
+          if (at) left.push(`${key}#${i}:${at}`);
+        }
+      check(`${where}: Tab and Shift+Tab x8 stay inside the dialog`, left.length === 0, left.join(' '));
+      await page.addScriptTag({ path: axePath });
+      const violations = await page.evaluate(async () => (await window.axe.run(document.querySelector('dialog.op-choose'), { runOnly: { type: 'tag', values: ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa'] } })).violations.map((v) => v.id));
+      check(`${where}: axe WCAG A/AA on the open dialog`, violations.length === 0, violations.join(','));
+      check(`${where}: no horizontal overflow`, await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+      // Browse: pick one, search, then Escape. Nothing applies and Cloudroom never sees the key.
+      await dialog.getByRole('radio', { name: /gpt-6-astra/ }).check();
+      await dialog.getByRole('searchbox', { name: 'Search models' }).fill('mini-77');
+      await listenKeys(page);
+      await page.keyboard.press('Escape');
+      await page.waitForFunction(() => !document.querySelector('dialog.op-choose')?.open);
+      check(`${where}: Escape closes and focus returns to Choose model`, await trigger.evaluate((el) => el === document.activeElement));
+      check(`${where}: Escape does not reach Cloudroom's page`, (await page.evaluate(() => window.__keys)).length === 0, JSON.stringify(await page.evaluate(() => window.__keys)));
+      // Escape with focus blurred (on body) is caught too.
+      await trigger.click();
+      await dialog.waitFor();
+      await page.evaluate(() => document.activeElement?.blur());
+      await listenKeys(page);
+      await page.keyboard.press('Escape');
+      await page.waitForTimeout(100);
+      check(`${where}: blurred Escape closes the dialog`, await page.evaluate(() => !document.querySelector('dialog.op-choose')?.open));
+      check(`${where}: blurred Escape does not reach Cloudroom's page`, (await page.evaluate(() => window.__keys)).length === 0, JSON.stringify(await page.evaluate(() => window.__keys)));
+      check(`${where}: browsing and Escape changed nothing`, actions.length === 0, JSON.stringify(actions));
+      // Choosing is explicit and applies once.
+      await trigger.click();
+      await dialog.getByRole('radio', { name: /gpt-6-astra/ }).check();
+      await dialog.getByRole('button', { name: 'Use this model' }).click();
+      await page.waitForFunction(() => !document.querySelector('dialog.op-choose')?.open, null, { timeout: 5000 });
+      check(`${where}: Use this model moves it once, to Codex, naming no machine`, actions.length === 1 && actions[0][1].providerId === 'codex' && !('hostId' in actions[0][1]) && !('environmentId' in actions[0][1]), JSON.stringify(actions));
+      check(`${where}: no page errors`, errors.length === 0, errors.join(' | '));
+      await page.close();
+    }
+
+  // #24 Machines: grouped by harness, filters and search, one line per failed harness. Guidance only.
+  const ok = (id, models) => ({ providers: [{ id, available: true, capabilities: { modelCatalogScope: 'host' } }], models, selectedOnlyModels: [], modelLoadError: null });
+  const failed = (id, code) => ({ providers: [], models: [], selectedOnlyModels: [], modelLoadError: { providerId: id, code } });
+  for (const [w, h] of [
+    [1280, 900],
+    [390, 844],
+  ])
+    for (const theme of ['light', 'dark']) {
+      const where = `Machines ${w}px ${theme}`;
+      const actions = [];
+      current = await backend({
+        actions,
+        hosts: { a: makeHostResponse({ id: 'host-a', name: 'Machine A' }), b: makeHostResponse({ id: 'host-b', name: 'Machine B' }) },
+        hostProviders: {
+          'host-a': [{ id: 'claude-code', displayName: 'Claude Code' }, { id: 'codex', displayName: 'Codex' }, { id: 'acp-hermes', displayName: 'Hermes' }],
+          'host-b': [{ id: 'codex', displayName: 'Codex' }],
+        },
+        hostModels: {
+          'host-a': {
+            'claude-code': ok('claude-code', [{ model: 'claude-opus', displayName: 'Opus' }, { model: 'claude-sonnet', displayName: 'Sonnet' }]),
+            codex: ok('codex', Array.from({ length: 40 }, (_, i) => ({ model: `codex-model-${i + 1}`, displayName: `Codex model ${i + 1}` }))),
+            'acp-hermes': failed('acp-hermes', 'missing_executable'),
+          },
+          'host-b': { codex: failed('codex', 'auth_required') },
+        },
+      });
+      const page = await browser.newPage({ viewport: { width: w, height: h } });
+      const errors = [];
+      page.on('pageerror', (e) => errors.push(e.message));
+      await page.goto(`http://127.0.0.1:${port}/test/e2e/live/index.html?path=machines/host-a&theme=${theme}`);
+      await page.getByRole('list', { name: 'Codex on Machine A' }).waitFor();
+      check(`${where}: Hermes needs attention once`, (await page.getByRole('list', { name: 'Harnesses that need attention on Machine A' }).getByRole('listitem').count()) === 1);
+      await page.getByRole('button', { name: 'How to set up Hermes on Machine A' }).click();
+      if (renders) await page.screenshot({ path: `${renders}/live-machines-${w}-${theme}.png`, fullPage: false });
+      await page.addScriptTag({ path: axePath });
+      const violations = await page.evaluate(async () => (await window.axe.run(document.querySelector('[data-testid="optimus-machines"]'), { runOnly: { type: 'tag', values: ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa'] } })).violations.map((v) => `${v.id}:${v.nodes.length}`));
+      check(`${where}: axe WCAG A/AA on the page`, violations.length === 0, violations.join(','));
+      check(`${where}: no horizontal overflow`, await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+      // Keyboard: the harness filter is a radio group; arrow keys move within it.
+      await page.getByRole('group', { name: 'Harness' }).getByRole('radio', { name: 'All' }).focus();
+      await page.keyboard.press('ArrowRight');
+      await page.keyboard.press('ArrowRight');
+      check(`${where}: arrow keys pick Codex in the harness filter`, await page.getByRole('radio', { name: 'Codex' }).isChecked());
+      check(`${where}: only Codex is listed (Hermes's attention line is filtered out too)`, (await page.getByRole('list', { name: /on Machine A$/ }).count()) === 1);
+      await page.getByRole('searchbox', { name: 'Search models' }).fill('model 3');
+      const shown = await page.getByRole('list', { name: 'Codex on Machine A' }).getByRole('listitem').count();
+      check(`${where}: search narrows within the filter`, shown === 11, String(shown)); // 3, 30..39
+      await page.getByRole('button', { name: 'Clear filters' }).click();
+      check(`${where}: Clear filters restores every group`, (await page.getByRole('list', { name: /on Machine A$/ }).count()) === 3);
+      check(`${where}: nothing ran by itself`, actions.length === 0, JSON.stringify(actions));
+      check(`${where}: no page errors`, errors.length === 0, errors.join(' | '));
+      await page.close();
+    }
+} finally {
+  await browser.close();
+  await server.close();
+}
+
+for (const r of results) console.log(`${r.ok ? '✓' : '✗'} ${r.name}${r.ok || !r.detail ? '' : `  (${r.detail})`}`);
+const failed = results.filter((r) => !r.ok).length;
+console.log(failed ? `\n${failed} of ${results.length} live checks failed.` : `\nAll ${results.length} live checks pass in installed Chrome.`);
+process.exit(failed ? 1 : 0);

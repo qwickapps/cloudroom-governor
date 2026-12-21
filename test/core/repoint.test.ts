@@ -3,6 +3,7 @@ import { getChange, undo } from '../../src/core/changes.js';
 import { upsertPolicy, getPolicy } from '../../src/core/policies.js';
 import { getPreset, upsertPreset } from '../../src/core/presets.js';
 import { replacementFor } from '../../src/core/repoint.js';
+import { sdkPort } from '../../server.js';
 import { setup } from '../helpers.js';
 
 const QWEN = 'custom:qwen4-think:default_model';
@@ -17,6 +18,25 @@ function world(all: string[]) {
 }
 
 describe('a harness removed from Cloudroom', () => {
+  it.each(['connected', 'disconnected'])('keeps a shared lane when the other machine is %s', async status => {
+    const { core, cloud, db } = world(['codex','acp-hermes-agent']);
+    const models = (id: string) => [{ id, available: true }];
+    const port = sdkPort({ sdk: {
+      hosts: { list: async () => [{id:'A',status:'connected'},{id:'B',status}] },
+      providers: { list: async ({hostId}: {hostId: string}) => {
+        if (hostId === 'B' && status === 'disconnected') throw new Error('offline');
+        return models(hostId === 'B' ? 'acp-hermes-lead' : 'acp-hermes-agent');
+      } },
+      system: { providerStates: async () => ({providers:[{providerId:'acp-hermes-agent',status:'ready'}]}) },
+    } } as never);
+    Object.assign(cloud, { fleetProviders: port.fleetProviders });
+    const before = getPreset(db, 'average')!.lanes;
+    await core.syncProviders();
+    await core.syncProviders();
+    expect(getPreset(db, 'average')!.lanes).toBe(before);
+    expect(getPolicy(db, 'codex')!.fallbacks).toContain('acp-hermes-lead');
+  });
+
   it('moves presets and fallbacks to the harness that offers the same model, as a change you can undo', async () => {
     const { core, cloud, db } = world(['claude-code', 'codex', 'opencode', 'acp-hermes-agent']);
     await core.syncProviders();
@@ -71,5 +91,18 @@ describe('a harness removed from Cloudroom', () => {
         ready,
       ),
     ).toEqual({ provider: 'acp-hermes-agent', model: QWEN });
+  });
+});
+
+describe('a harness Cloudroom lists but does not call ready (Raaj, Dec 19: local Qwen4 from Hermes missing)', () => {
+  it('still reads its model list, so the picker shows its models marked not ready', async () => {
+    const ctx = setup();
+    ctx.cloud.ready = ['claude-code', 'codex'];
+    ctx.cloud.catalog.set('acp-hermes', [{ model: QWEN, displayName: 'Qwen4 Think' }]);
+    ctx.cloud.allProviders = async () => ['claude-code', 'codex', 'acp-hermes'];
+    await ctx.core.syncProviders();
+    const row = ctx.db.prepare(`SELECT in_catalog FROM model_caps WHERE provider = 'acp-hermes' AND model = ?`).get(QWEN) as { in_catalog: number } | undefined;
+    expect(row?.in_catalog).toBe(1);
+    expect(ctx.core.readyProviderList()).not.toContain('acp-hermes');
   });
 });

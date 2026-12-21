@@ -1,9 +1,9 @@
 import { admit, allows, holdKindFor, type HoldKind } from './admission.js';
 import { type GovernorCore, type PoolKind } from './governor.js';
-import { getPreset } from './presets.js';
+import { getPreset, type CatalogModel } from './presets.js';
 import { isRoute } from './upstreams.js';
 import { deletePolicy, getPolicy, listPolicies, matchPolicies, parseLanes, upsertPolicy, PolicyError, type Lane } from './policies.js';
-import { quotaView } from './quota.js';
+import { quotaView, windowWords } from './quota.js';
 import { SettingsError, updateSettings, type GovernorSettings } from './settings.js';
 import type { PolicyInput, Priority, ThreadClassRow } from './types.js';
 
@@ -22,7 +22,7 @@ export interface PoolInfo {
   hosts: string[];
   /** The policies (lanes) that draw on it. */
   lanes: { id: string; name: string; provider: string; model: string }[];
-  reading: { state: 'ok' | 'stale' | 'unavailable'; observedAt: number | null; utilization: number | null } | null;
+  reading: { state: 'ok' | 'stale' | 'unavailable'; observedAt: number | null; /** Null when the use isn't known: no good reading, or none recorded. */ utilization: number | null; words: string } | null;
   /** Threads running on it now, through any lane. */
   running: number;
   /** In plain words, what the pool is and how it is treated. */
@@ -72,7 +72,7 @@ export function pools(core: GovernorCore, now = core.clock.now()): PoolInfo[] {
           email,
           hosts: [],
           lanes: [],
-          reading: q ? { state: q.state, observedAt: q.observedAt, utilization: q.utilization } : null,
+          reading: q ? { state: q.state, observedAt: q.observedAt, utilization: q.measured ? q.utilization : null, words: q.windows.length ? q.windows.map((w) => windowWords(q, w, now)).join(', ') : 'usage not read' } : null,
           running: 0,
           note: KIND_NOTE[kind],
         };
@@ -149,8 +149,94 @@ export function checkLane(core: GovernorCore, lane: Lane, priority: Priority, ho
   });
 }
 
+/**
+ * Whether a lane could take this thread's work now, for what the page and Ask say. laneCapacity
+ * judges budget alone (routing needs that); this also asks each policy's admission, so a free slot
+ * kept for Urgent is not shown as room for Normal work. A launch-interval hold clears in seconds
+ * and counts as room.
+ */
+export function laneOpen(core: GovernorCore, lane: Lane, threadId: string, priority: Priority, host: string | null, now = core.clock.now(), s = core.settings(), scoped = false): { ok: boolean; why: string } {
+  const cap = core.laneCapacity(lane, threadId, priority, now, s, host, scoped);
+  if (!cap.ok) return { ok: false, why: 'has no room for this tier now' };
+  const held = checkLane(core, lane, priority, host, now, s).find((p) => !p.admits && p.hold !== 'interval');
+  if (!held) return { ok: true, why: cap.measured ? 'has room now' : 'may have room: its account records no use, so its room isn’t measured' };
+  if (held.hold === 'slots') return { ok: false, why: /kept for P0/.test(held.reason ?? '') ? 'no shared slot is open now; the free slot is kept for Urgent' : 'all its slots are busy' };
+  return { ok: false, why: 'has no room for this tier now' };
+}
+
+export interface ModelChoice {
+  provider: string;
+  model: string;
+  /** It could start there now. */
+  ok: boolean;
+  why: string;
+}
+
+/**
+ * Every model the thread's own machine lists (Cloudroom's catalog for its environment, or its
+ * host), each checked for this thread: a harness that lacks its permission mode (when the mode
+ * isn't known, a reload since its last message, Cloudroom decides), an account Optimus can't see, no room for its tier now. The
+ * ones it could start on now come first. Only its own machine is asked, so no choice changes
+ * machine. Reads only.
+ */
+export async function modelChoices(core: GovernorCore, threadId: string): Promise<{ error: string | null; current: Lane | null; choices: ModelChoice[]; unread: { provider: string; why: string }[] }> {
+  const c = core.db.prepare(`SELECT priority, provider, model, host_id FROM thread_class WHERE thread_id = ?`).get(threadId) as
+    | { priority: Priority; provider: string | null; model: string | null; host_id: string | null }
+    | undefined;
+  const out = { error: null as string | null, current: null as Lane | null, choices: [] as ModelChoice[], unread: [] as { provider: string; why: string }[] };
+  if (!c?.provider) return { ...out, error: 'Optimus has not seen this thread start yet' };
+  out.current = { provider: c.provider, model: c.model };
+  if (!core.port.threadCatalog) return { ...out, error: 'Cloudroom cannot list the models on this thread’s machine' };
+  let providers: string[] = [];
+  try {
+    providers = await core.port.providers();
+  } catch {
+    return { ...out, error: 'Could not read which harnesses are ready' };
+  }
+  let catalog = new Map<string, CatalogModel[]>();
+  try {
+    catalog = await core.port.threadCatalog(threadId, providers, c.host_id);
+  } catch {
+    // Nothing read: every provider is reported as unread below.
+  }
+  if (!catalog.size) return { ...out, error: 'Could not read the models on this thread’s machine' };
+  const host = c.host_id;
+  const mode = core.threadPermissionMode(threadId);
+  const now = core.clock.now();
+  const s = core.settings();
+  for (const provider of providers) {
+    const models = catalog.get(provider);
+    if (!models) {
+      out.unread.push({ provider, why: 'its model list could not be read on this thread’s machine' });
+      continue;
+    }
+    for (const m of models) {
+      if (m.selectedOnly || (provider === c.provider && m.model === c.model)) continue;
+      const lane: Lane = { provider, model: m.model };
+      const modes = m.permissionModes ?? null;
+      let why: string | null = null;
+      if (modes?.length && mode && !modes.includes(mode)) why = `its harness does not support ${mode} permission`;
+      else if (core.laneKind(lane, host) === 'unverified') why = 'its account is unknown, so Optimus can’t tell what it would spend';
+      if (why) {
+        out.choices.push({ provider, model: m.model, ok: false, why });
+        continue;
+      }
+      const open = laneOpen(core, lane, threadId, c.priority, host, now, s, true);
+      out.choices.push({ provider, model: m.model, ok: open.ok, why: open.why });
+    }
+  }
+  out.choices.sort((a, b) => (a.ok !== b.ok ? (a.ok ? -1 : 1) : a.provider.localeCompare(b.provider) || a.model.localeCompare(b.model, undefined, { numeric: true })));
+  return out;
+}
+
 /** Why a thread is running, waiting or idle, from what the governor stores. Writes nothing. */
-export function explain(core: GovernorCore, threadId: string, now = core.clock.now()): Explanation {
+export async function explainThread(core: GovernorCore, threadId: string) {
+  const id = core.threadPreset(threadId);
+  const preset = id && getPreset(core.db, id);
+  return explain(core, threadId, core.clock.now(), preset ? await core.catalogForPreset(threadId, preset) : undefined);
+}
+
+export function explain(core: GovernorCore, threadId: string, now = core.clock.now(), catalog?: Awaited<ReturnType<GovernorCore['catalogForPreset']>>): Explanation {
   const db = core.db;
   const s = core.settings();
   const c = db.prepare(`SELECT * FROM thread_class WHERE thread_id = ?`).get(threadId) as ThreadClassRow | undefined;
@@ -166,18 +252,18 @@ export function explain(core: GovernorCore, threadId: string, now = core.clock.n
 
   const presetRow = c?.preset ? getPreset(db, c.preset) : undefined;
   const presetView: Explanation['preset'] = presetRow
-    ? { id: presetRow.id, name: presetRow.name, lanes: core.presetCandidates(presetRow, host).map((x) => ({ lane: x.lane, stepDown: x.stepDown, usable: x.usable, why: x.why })) }
+    ? { id: presetRow.id, name: presetRow.name, lanes: core.presetCandidates(presetRow, host, catalog, lane, core.threadPermissionMode(threadId)).map((x) => ({ lane: x.lane, stepDown: x.stepDown, usable: x.usable, why: x.why })) }
     : null;
   const alternatives: Explanation['alternatives'] = [];
   if (lane && priority !== null && !pinned && presetRow) {
-    for (const x of core.presetCandidates(presetRow, host)) {
+    for (const x of core.presetCandidates(presetRow, host, catalog, lane, core.threadPermissionMode(threadId))) {
       if (x.lane.provider === lane.provider && (x.lane.model ?? null) === (lane.model ?? null)) continue;
       if (!x.usable) {
         alternatives.push({ lane: x.lane, kind: core.laneKind(x.lane, host), ok: false, why: x.why ?? 'not usable' });
         continue;
       }
-      const cap = core.laneCapacity(x.lane, threadId, priority, now, s, host);
-      alternatives.push({ lane: x.lane, kind: core.laneKind(x.lane, host), ok: cap.ok, why: `${x.stepDown ? `step-down to ${x.preset}; ` : ''}${cap.ok ? 'has room now' : 'has no room for this tier now'}` });
+      const open = laneOpen(core, x.lane, threadId, priority, host, now, s, !!catalog);
+      alternatives.push({ lane: x.lane, kind: core.laneKind(x.lane, host), ok: open.ok, why: `${x.stepDown ? `step-down to ${x.preset}; ` : ''}${open.why}` });
     }
   } else if (lane && priority !== null && !pinned) {
     const homeLane = home ?? lane;
@@ -189,8 +275,8 @@ export function explain(core: GovernorCore, threadId: string, now = core.clock.n
         alternatives.push({ lane: l, kind, ok: false, why: 'its account is unknown, so the governor never moves work there' });
         continue;
       }
-      const cap = core.laneCapacity(l, threadId, priority, now, s, host);
-      alternatives.push({ lane: l, kind, ok: cap.ok, why: cap.ok ? 'has room now' : 'has no room for this tier now' });
+      const open = laneOpen(core, l, threadId, priority, host, now, s);
+      alternatives.push({ lane: l, kind, ok: open.ok, why: open.why });
     }
   }
 

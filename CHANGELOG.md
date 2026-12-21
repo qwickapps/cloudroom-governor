@@ -1,5 +1,79 @@
 # Changelog
 
+## 0.6.11 (test build, unreleased)
+
+- **Machines:** a new page, between Threads and Presets, shows what each of your Cloudroom
+  machines can run, read from Cloudroom's own lists (a registered gateway is a provider like
+  any other). A model reads Available, Only on <machine>, Only for threads already using it, or
+  Couldn't check with the plain reason. An offline machine is never woken, and a list that
+  couldn't be read is never called absent. Looking changes nothing.
+- **Waiting versus room:** a free slot kept for Urgent no longer reads as room. The Overview says
+  "3 of 3 shared slots busy · 1 free slot kept for Urgent" and "Urgent only", and a thread's
+  options and the Presets page no longer offer such a lane as having room. Routing is unchanged.
+- **Thread workspace:** Threads opens on the selected thread (why it waits, its next step, Ask
+  and Open) beside its machine's models, then the queue, then the details. Families fold; a
+  folded family still shows every waiting subagent, and search keeps each family's fold state.
+- **Archive and Delete** confirm in a dialog that names the thread and every descendant, with
+  Cancel focused first; Delete is marked as dangerous. Cloudroom's family check is unchanged.
+- **Presets per machine:** check a preset's models on one machine and pick that machine's own
+  models; a thread's preset menu says how many of each preset's models its machine has.
+  Choosing one changes only the preset; nothing moves a thread to another machine.
+- **Ask** is one button in every page's header. Asking about a thread or a machine puts the
+  question in the box, and Ask answers about a machine from its catalog.
+- The pages use the approved cooler palette in light and dark (all pairs WCAG AA).
+
+## 0.6.6 (unreleased)
+
+- **Every thread on the Threads page:** the list shows every thread that isn't archived, idle ones
+  too, busy ones first, with a box to find one by name. You can give any of them a preset and a
+  priority, including threads Optimus has never seen start.
+- **A running feed of a thread's activity:** a thread's page shows its newest items as they
+  happen (what it ran, edited, read, and said), not one line, read every few seconds.
+- **"This thread's log" opens that thread's log:** Cloudroom hands a plugin page its path still
+  encoded, so the link fell back to the overview. Optimus now reads the encoded path.
+- **Models for a harness that lists none:** an ACP agent such as Hermes may report no model list,
+  so its local models couldn't be picked in a preset. Optimus now counts the models its threads
+  run on as that harness's list, until the harness reports a real one.
+
+- **Moving a thread to another harness works:** Optimus used Cloudroom's idle-session shortcut for
+  every move, and that shortcut only changes the model within a harness, so a move such as Claude
+  Code → Codex failed with HTTP 409 "The thread changed". A move to another harness now goes the
+  way Cloudroom's own picker and its Director plugin do it: the thread moves in place, and the new
+  harness starts a session that reads the earlier conversation. Same-harness moves keep the
+  shortcut, which changes the model on the live session.
+- **Live Threads view:** each thread shows what it is doing right now in plain words ("Running
+  tests · 2 min", "Editing server.ts"), the step of its plan it is on, and an Open button that
+  goes to the thread in Cloudroom. A thread's page adds its latest reply and an Open thread button.
+
+- **One way into Ask:** the overview's own "Ask Optimus anything" box is gone; the Ask Optimus
+  button at the bottom right (and Cmd/Ctrl+K) opens the panel on every page, with its suggested
+  questions. "Ask about this thread" and "Change this proposal" still open it with the question.
+- **Threads, plainer:** each thread shows a short title (its first sentence, without markdown,
+  links or a greeting) and one plain line on what it is doing now, such as "Working on Claude
+  Opus for 12 min" or "Waiting 4 min for room on Claude Code". A thread's page leads with that
+  short title and why it runs or waits; the full first message sits under "What it was asked",
+  and the step-by-step reasons fold away under "How Optimus decided" (open while it waits). The
+  same short titles are used in the overview, logs, Ask and change cards.
+- **Model picker:** each provider's tab is its Cloudroom logo (initials where it has none) and
+  shows its name only when picked, so more tabs fit. Providers Cloudroom names alike (two
+  OpenCodes, say) get a chip that tells them apart, such as "Built-in" and "ACP". The typed
+  "provider:model" Add row is gone: models come from each provider in Cloudroom.
+- **Harnesses that aren't ready still show their models:** Optimus used to read model lists only
+  from providers Cloudroom called ready, so a harness whose readiness Cloudroom couldn't confirm
+  (a local Hermes, say) showed no models. It now reads every provider Cloudroom lists; a
+  not-ready one is marked in the picker with a note, and its models wait until it is ready.
+- **Readable provider logos:** Cloudroom draws each provider's mark, as in its own model picker: the
+  logo as a mask in the text colour, so dark logos read on a dark page. A harness that isn't ready
+  has a dashed outline instead of fading.
+- **No more Done button in the model picker:** "Manage agents in Settings" and a "+" (Connect agent)
+  open Cloudroom's Settings → Agents, where models come from.
+- **Contrast fix:** a style reset outranked the button styles, so primary buttons and the Ask button
+  drew body text on the accent colour (2.2:1 in dark mode). Inputs and switches now have borders
+  at 3:1.
+- **Accessibility checks:** theme contrast against WCAG AA in the unit tests, axe on every page in
+  light and dark, and axe in Chromium (contrast included) as its own CI job. See
+  docs/ACCESSIBILITY.md.
+
 ## 0.6.3 (unreleased)
 
 - **No defaults from one person's setup:** a new install starts with policies for the two accounts

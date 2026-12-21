@@ -59,6 +59,7 @@ export const SETTING_LABELS: Record<keyof GovernorSettings, [string, string?]> =
   resume_message: ['Message sent to a stopped thread'],
   p0_origin_plugins: ['Plugins whose threads are P0', 'comma separated plugin ids'],
   p3_origin_plugins: ['Plugins whose threads are P3', 'comma separated plugin ids'],
+  tier_metadata_plugins: ['Plugins whose metadata sets the tier and preset of threads they start', 'comma separated plugin ids; priority 1 or 2 only'],
   subagent_priority: ['Tier for subagents (threads with a parent)'],
   default_priority: ['Tier for other threads'],
   composer_priority: ['A message you send from the app is at least tier'],
@@ -85,6 +86,7 @@ export const SETTING_LABELS: Record<keyof GovernorSettings, [string, string?]> =
   account_day_cap_pct: ['Most P2/P3 work may use of an account per day (points)'],
   thread_day_cap_pct: ['Most one P2/P3 thread may use of an account per day (points)'],
   reroute_enabled: ["Move held work to a policy's fallback models", 'only messages from agents, never a model you picked'],
+  spread_lanes: ['Also move held agent work to these models', 'provider:model, comma separated; a local model goes first; each is checked on the thread’s machine'],
   return_ticks: ['Move back home after this many checks with home eligible'],
   return_tick_gap_ms: ['…counting at most one check per (ms)'],
   min_dwell_ms: ['…and not before this long on the fallback (ms)'],
@@ -136,7 +138,7 @@ export function providerLabel(provider: string): string {
   if (PROVIDER_NAMES[provider]) return PROVIDER_NAMES[provider];
   const base = provider.replace(/^acp-/, '').replace(/[-_]+/g, ' ').trim();
   if (!base) return provider;
-  // Brand names keep their own spelling: acp-opencode-rupa is "OpenCode rupa".
+  // Brand names keep their own spelling: acp-opencode-review is "OpenCode review".
   const [first = '', ...rest] = base.split(' ');
   const brand = BRANDS[first.toLowerCase()] ?? first.charAt(0).toUpperCase() + first.slice(1);
   return [brand, ...rest].join(' ');
@@ -159,4 +161,41 @@ export function modelLabel(model: string): string {
 export function laneLabel(l: { provider: string; model: string | null }): string {
   if (!l.model || l.model === '*') return providerLabel(l.provider);
   return `${modelLabel(l.model)} (${providerLabel(l.provider)})`;
+}
+
+/**
+ * A thread's title kept short for lists and headings. Cloudroom titles a thread with its first
+ * message, which can be a paragraph: this keeps its first sentence (or line) in plain words,
+ * without markdown, links or a greeting, and cuts it at a word near `max` characters.
+ */
+export function shortTitle(title: string | null | undefined, max = 64): string | null {
+  if (!title) return null;
+  const plain = title
+    .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/`([^`]*)`/g, '$1')
+    .replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1')
+    .replace(/https?:\/\/\S+/g, ' ')
+    // Emphasis markers only, so thread_class and src/**/*.ts keep their underscores and stars.
+    .replace(/(\*\*|__|~~)(?=\S)([^\n]*?\S)\1/g, '$2')
+    .replace(/(^|[\s(])([*_])(?=\S)([^\n*_]*?\S)\2(?=[\s).,!?:;]|$)/gm, '$1$3')
+    .replace(/^[\s#>*-]+/gm, '');
+  let line = plain.split(/\n+/).map((l) => l.trim()).find(Boolean) ?? '';
+  line = line.replace(/^(hey|hi|hello)\b[^,.!]{0,20}[,.!]\s*/i, '');
+  // The first sentence end that isn't an abbreviation such as "e.g." or "etc.".
+  let sentence: string | null = null;
+  for (const m of line.matchAll(/[.!?](?=\s|$)/g)) {
+    const upto = line.slice(0, m.index + 1);
+    if (/\b(e\.g|i\.e|etc|vs|cf|approx|incl)\.$/i.test(upto)) continue;
+    sentence = upto;
+    break;
+  }
+  let s = (sentence && sentence.length >= 12 ? sentence : line).replace(/\s+/g, ' ').trim();
+  s = s.replace(/[.:;,]+$/, '');
+  if (s.length > max) {
+    const cut = s.slice(0, max + 1);
+    const space = cut.lastIndexOf(' ');
+    s = (space > max * 0.6 ? cut.slice(0, space) : s.slice(0, max)).replace(/[\s,;:.-]+$/, '') + '…';
+  }
+  if (s) s = s[0]!.toUpperCase() + s.slice(1);
+  return s || null;
 }

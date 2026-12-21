@@ -1,9 +1,10 @@
-import { admit } from './admission.js';
+import { admit, allows, slotRoom } from './admission.js';
 import type { GovernorCore } from './governor.js';
 import { governsProvider, listPolicies } from './policies.js';
 import { accountDayBurn, type QuotaView } from './quota.js';
 import { getSettings } from './settings.js';
-import type { GovernorEvent, ModelPolicy } from './types.js';
+import type { GovernorEvent, ModelPolicy, Priority } from './types.js';
+import type { HoldKind } from './admission.js';
 
 export interface PolicyStats {
   policy: ModelPolicy;
@@ -42,6 +43,16 @@ export interface PolicyStats {
   auto: boolean;
   /** What the policy's work is spent from: an account, a local machine, its own token budget, or an unknown upstream. */
   poolKind: 'account' | 'local' | 'tokens' | 'unverified';
+  /** How many slots are busy with non-P0 work (the shared pool minus P0 holds). */
+  sharedBusy: number;
+  /** How many slots are open to all tiers (held only for Urgent when urgentOnly is positive). */
+  openSlots: number;
+  /** How many open slots are kept for Urgent only. */
+  urgentOnlySlots: number;
+  /** The kind of hold on this lane, or null when its tiers may start. */
+  holdKind: HoldKind | null;
+  /** Whether each priority (0..3) may start under this lane's admission. */
+  admits: [boolean, boolean, boolean, boolean];
 }
 
 export interface LaneRow {
@@ -66,6 +77,9 @@ export interface ThreadRow {
   tokens: number;
   /** The thread's preset, when it has one. */
   preset: string | null;
+  /** The harness and model it runs on now (where Optimus moved it, if it did). */
+  provider: string | null;
+  model: string | null;
 }
 
 export interface StatusSnapshot {
@@ -114,6 +128,7 @@ export function snapshot(gov: GovernorCore, opts: { eventsLimit?: number; hostPr
     const burnRatePerHour = recent * 4;
     const remaining = policy.window_token_budget * policy.hard_stop_pct - windowTokens;
     const adm = admit(policy, load, now);
+    const room = slotRoom(policy, load);
     const qp = gov.quotaProviderFor(policy);
     const day = qp && budget.source === 'account' ? accountDayBurn(db, qp, now) : null;
     const count = (kind: string) =>
@@ -175,22 +190,29 @@ export function snapshot(gov: GovernorCore, opts: { eventsLimit?: number; hostPr
       today: day ? { pct: day.pct, cap: settings.account_day_cap_pct, endsAt: day.day.endsAt } : null,
       auto: !!db.prepare(`SELECT 1 FROM auto_policy_seen WHERE policy_id = ?`).get(policy.id),
       poolKind: gov.poolKind(policy),
+      sharedBusy: room.sharedBusy,
+      openSlots: room.open,
+      urgentOnlySlots: room.urgentOnly,
+      holdKind: policy.enabled ? adm.kind : null,
+      admits: policy.enabled ? ([0, 1, 2, 3].map((p) => allows(adm, p as Priority)) as [boolean, boolean, boolean, boolean]) : [false, false, false, false],
     });
   }
 
   const running = db
     .prepare(
       `SELECT l.thread_id, l.policy_id, l.priority, l.role, c.title, c.project_id, l.acquired_at AS since, l.status, NULL AS reason, c.preset,
+              COALESCE(tl.current_provider, c.provider) AS provider, CASE WHEN tl.thread_id IS NOT NULL THEN tl.current_model ELSE c.model END AS model,
               (SELECT COALESCE(SUM(u.tokens_used), 0) FROM usage_ledger u WHERE u.thread_id = l.thread_id AND u.policy_id = l.policy_id) AS tokens
-       FROM leases l LEFT JOIN thread_class c ON c.thread_id = l.thread_id
+       FROM leases l LEFT JOIN thread_class c ON c.thread_id = l.thread_id LEFT JOIN thread_lanes tl ON tl.thread_id = l.thread_id
        ORDER BY l.priority, l.acquired_at`,
     )
     .all() as ThreadRow[];
   const waiting = db
     .prepare(
       `SELECT w.thread_id, w.policy_id, w.priority, w.role, c.title, c.project_id, w.first_seen_at AS since, 'waiting' AS status, w.reason, c.preset,
+              COALESCE(tl.current_provider, c.provider) AS provider, CASE WHEN tl.thread_id IS NOT NULL THEN tl.current_model ELSE c.model END AS model,
               (SELECT COALESCE(SUM(u.tokens_used), 0) FROM usage_ledger u WHERE u.thread_id = w.thread_id AND u.policy_id = w.policy_id) AS tokens
-       FROM waiters w LEFT JOIN thread_class c ON c.thread_id = w.thread_id
+       FROM waiters w LEFT JOIN thread_class c ON c.thread_id = w.thread_id LEFT JOIN thread_lanes tl ON tl.thread_id = w.thread_id
        WHERE w.last_asked_at >= ?
        ORDER BY w.priority, w.first_seen_at LIMIT 500`,
     )

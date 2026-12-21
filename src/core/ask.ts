@@ -4,6 +4,7 @@
 
 import { propose, ChangeError, type ChangeRecord } from './changes.js';
 import type { GovernorCore } from './governor.js';
+import { usePct, windowWords } from './quota.js';
 import { explain, pools } from './insight.js';
 import { laneLabel, PRIORITY_NAMES, SETTING_LABELS } from './labels.js';
 import { listPolicies } from './policies.js';
@@ -72,7 +73,7 @@ const OPS_HELP = `Operations (json is the object without "kind"):
 - presetDelete: {"id": "<preset id>"}
 - threadPriority: {"threadId": "<id>", "priority": 0|1|2|3, "reason": "<why>"}  (0 Urgent, 1 Normal, 2 Background, 3 Low)
 - threadPreset: {"threadId": "<id>", "preset": "<preset id>"|null}
-- threadMove: {"threadId": "<id>", "provider": "<provider>", "model": "<model>"}  (moves its next start to that model; it goes back home later)
+- threadMove: {"threadId": "<id>", "provider": "<provider>", "model": "<model>"}  (moves its next start to that model and keeps it there until it is given a preset or another model)
 - source: {"id": "<source id>", "sourceKind": "account"|"local"|"free"|"api"|"unknown", "quota_provider": "claude-code"|"codex"|null}  (where a source's models are spent, for every harness that uses it)
 "How hard to use each account" is the setting pace_reserve_pct: 25 Careful (ends near 75%), 10 Balanced (ends near 90%), 2 Use it all (ends near 98%).`;
 
@@ -87,9 +88,10 @@ export function context(core: GovernorCore): string {
   lines.push('', 'Accounts and lanes:');
   for (const p of snap.policies) {
     const q = p.quota;
-    const wins = q?.windows.map((w) => `${w.label} ${pctText(w.used)} used${w.resetsAt ? `, resets ${new Date(w.resetsAt).toISOString()}` : ''}`).join('; ');
+    const now = core.clock.now();
+    const wins = q?.windows.map((w) => `${windowWords(q, w, now)}${w.resetsAt && !w.noUseRecorded ? `, resets ${new Date(w.resetsAt).toISOString()}` : ''}`).join('; ');
     lines.push(
-      `- lane ${p.policy.id} "${p.policy.display_name}" (${laneLabel({ provider: p.policy.provider, model: p.policy.model_pattern })}): ${p.poolKind}, ${p.active} running of ${p.policy.max_concurrent}, ${p.waitingByPriority.reduce((a, b) => a + b, 0)} waiting, use ${pctText(p.utilization)}${wins ? ` (${wins})` : ''}${p.pace ? `, ${p.pace.slack >= 0 ? `${p.pace.slack.toFixed(1)} points under` : `${(-p.pace.slack).toFixed(1)} points over`} the ${p.pace.label} pace line` : ''}${p.holdReason ? `, holding: ${p.holdReason}` : ''}, kept for urgent ${pctText(p.policy.reserved_budget_pct)}, fallbacks "${p.policy.fallbacks}"`,
+      `- lane ${p.policy.id} "${p.policy.display_name}" (${laneLabel({ provider: p.policy.provider, model: p.policy.model_pattern })}): ${p.poolKind}, ${p.active} running of ${p.policy.max_concurrent} (shared slots ${p.sharedBusy} of ${p.policy.max_concurrent - p.policy.reserved_slots} busy, ${p.openSlots} open to non-urgent work, ${p.urgentOnlySlots} free only for Urgent), ${p.waitingByPriority.reduce((a, b) => a + b, 0)} waiting, use ${q?.state === 'ok' ? (q.measured ? usePct(p.utilization) : 'not measured') : `${usePct(p.utilization)} of its token budget`}${wins ? ` (${wins})` : ''}${p.pace && q?.measured ? `, ${p.pace.slack >= 0 ? `${p.pace.slack.toFixed(1)} points under` : `${(-p.pace.slack).toFixed(1)} points over`} the ${p.pace.label} pace line` : ''}${p.holdReason ? `, holding: ${p.holdReason}` : ''}, kept for urgent ${pctText(p.policy.reserved_budget_pct)}, fallbacks "${p.policy.fallbacks}"`,
     );
   }
   lines.push('', 'Pools (what each lane spends):');
@@ -121,7 +123,7 @@ export function context(core: GovernorCore): string {
   return lines.join('\n');
 }
 
-function prompt(core: GovernorCore, text: string, history: AskTurn[], looking: string | null): string {
+function prompt(core: GovernorCore, text: string, history: AskTurn[], looking: string | null, machine: string | null): string {
   return `You are Optimus, the usage governor for a person's fleet of AI coding agents in Cloudroom. You decide when each agent thread may start, on which model, so their Claude, Codex and local model accounts last the week. Answer the person's message from the state below.
 
 Rules:
@@ -136,7 +138,7 @@ ${OPS_HELP}
 State now:
 ${context(core)}
 
-${looking ? `The person is looking at: ${looking}. "This", "it" or "this thread" likely means that.\n\n` : ''}Conversation so far:
+${looking ? `The person is looking at: ${looking}. "This", "it" or "this thread" likely means that.\n\n` : ''}${machine ? `The machine they ask about, from Cloudroom's own catalog: ${machine}\n\n` : ''}Conversation so far:
 ${history
   .slice(-6)
   .map((h) => `${h.role === 'you' ? 'Person' : 'Optimus'}: ${h.text}`)
@@ -146,7 +148,9 @@ Person: ${text}`;
 }
 
 /** A plain answer from the state alone, when the model can't be reached. */
-function fallbackAnswer(core: GovernorCore, text: string): { reply: string; threadId: string | null } {
+function fallbackAnswer(core: GovernorCore, text: string, machine: string | null = null): { reply: string; threadId: string | null } {
+  // A question about a machine answers from that machine's catalog.
+  if (machine && /\b(models?|machines?|available|availability)\b/i.test(text)) return { reply: machine, threadId: null };
   const snap = snapshot(core);
   const words = text.toLowerCase();
   const hit = [...snap.waiting, ...snap.running].find((t) => t.title && words.includes(t.title.toLowerCase().slice(0, 24)));
@@ -164,17 +168,17 @@ function fallbackAnswer(core: GovernorCore, text: string): { reply: string; thre
   return { reply: `${snap.totals.running} threads are running and ${snap.totals.waiting} waiting.`, threadId: null };
 }
 
-export async function ask(core: GovernorCore, complete: Complete | null, text: string, history: AskTurn[] = [], who: { by: 'you' | 'agent'; threadId?: string | null } = { by: 'you' }, looking: string | null = null): Promise<AskAnswer> {
+export async function ask(core: GovernorCore, complete: Complete | null, text: string, history: AskTurn[] = [], who: { by: 'you' | 'agent'; threadId?: string | null } = { by: 'you' }, looking: string | null = null, machine: string | null = null): Promise<AskAnswer> {
   const s = core.settings();
   if (!complete) {
-    const f = fallbackAnswer(core, text);
+    const f = fallbackAnswer(core, text, machine);
     return { ...f, change: null, fallback: 'Ask needs Cloudroom 0.6.50 or later to reach a model.' };
   }
   let out: { [k: string]: Json };
   try {
-    out = await complete({ prompt: prompt(core, text, history, looking), outputSchema: ASK_SCHEMA, model: s.ask_model || undefined, reasoningEffort: 'low', timeoutMs: 60_000 });
+    out = await complete({ prompt: prompt(core, text, history, looking, machine), outputSchema: ASK_SCHEMA, model: s.ask_model || undefined, reasoningEffort: 'low', timeoutMs: 60_000 });
   } catch (err) {
-    const f = fallbackAnswer(core, text);
+    const f = fallbackAnswer(core, text, machine);
     return { ...f, change: null, fallback: `The model for Ask couldn't answer (${err instanceof Error ? err.message : String(err)}), so this answer comes from the governor alone.` };
   }
   const reply = typeof out.reply === 'string' && out.reply.trim() ? out.reply.trim() : 'I have no answer for that.';

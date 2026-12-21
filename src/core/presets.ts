@@ -108,6 +108,7 @@ export function deletePreset(db: DB, id: string): void {
 
 /** One model as a provider's catalog lists it (`bb.sdk.providers.models`). */
 export interface CatalogModel {
+  selectedOnly?: boolean;
   model: string;
   vision?: boolean | null;
   contextWindow?: number | null;
@@ -117,6 +118,8 @@ export interface CatalogModel {
   displayName?: string | null;
   /** The provider's default model. */
   isDefault?: boolean | null;
+  /** Permission modes its harness supports on this machine, when known. */
+  permissionModes?: string[] | null;
 }
 
 export interface ModelCaps {
@@ -134,18 +137,18 @@ export interface ModelCaps {
 }
 
 /** Store a provider's catalog. Models it no longer lists stay, marked not in the catalog; tags you set stay. */
-export function recordCatalog(db: DB, provider: string, models: CatalogModel[], now: number): void {
+export function recordCatalog(db: DB, provider: string, models: CatalogModel[], now: number, from: 'threads' | null = null): void {
   db.transaction(() => {
     db.prepare(`UPDATE model_caps SET in_catalog = 0 WHERE provider = ?`).run(provider);
     const put = db.prepare(
-      `INSERT INTO model_caps (provider, model, in_catalog, vision, context_window, local_only, efforts, observed_at, display_name, is_default)
-       VALUES (?, ?, 1, ?, ?, ?, ?, ?, ?, ?)
+      `INSERT INTO model_caps (provider, model, in_catalog, vision, context_window, local_only, efforts, observed_at, display_name, is_default, observed_from)
+       VALUES (?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(provider, model) DO UPDATE SET in_catalog = 1, vision = excluded.vision, context_window = excluded.context_window,
          local_only = excluded.local_only, efforts = excluded.efforts, observed_at = excluded.observed_at,
-         display_name = excluded.display_name, is_default = excluded.is_default`,
+         display_name = excluded.display_name, is_default = excluded.is_default, observed_from = excluded.observed_from`,
     );
     const b = (v: boolean | null | undefined) => (v === true ? 1 : v === false ? 0 : null);
-    for (const m of models) put.run(provider, m.model, b(m.vision), m.contextWindow ?? null, b(m.localOnly), m.efforts?.length ? m.efforts.join(',') : null, now, m.displayName?.trim() || null, b(m.isDefault));
+    for (const m of models) put.run(provider, m.model, b(m.vision), m.contextWindow ?? null, b(m.localOnly), m.efforts?.length ? m.efforts.join(',') : null, now, m.displayName?.trim() || null, b(m.isDefault), from);
   })();
 }
 
@@ -161,9 +164,12 @@ export function modelCaps(db: DB, provider: string, model: string): ModelCaps | 
   return db.prepare(`SELECT * FROM model_caps WHERE provider = ? AND model = ?`).get(provider, model) as ModelCaps | undefined;
 }
 
-/** Whether a provider's catalog has been read at all. */
+/**
+ * Whether the provider reported a model list of its own. A list made from the models its threads
+ * run on (observed_from 'threads') only adds models to pick; it never rules a model out.
+ */
 export function catalogKnown(db: DB, provider: string): boolean {
-  return !!db.prepare(`SELECT 1 FROM model_caps WHERE provider = ? AND in_catalog = 1`).get(provider);
+  return !!db.prepare(`SELECT 1 FROM model_caps WHERE provider = ? AND in_catalog = 1 AND observed_from IS NULL`).get(provider);
 }
 
 /**
@@ -171,17 +177,17 @@ export function catalogKnown(db: DB, provider: string): boolean {
  * provider's catalog when that has been read, and have every need (from the catalog or your
  * tags). A need that nothing says the model has counts as missing.
  */
-export function laneFits(db: DB, lane: Lane, needs: string[]): { ok: boolean; why: string | null } {
+export function laneFits(db: DB, lane: Lane, needs: string[], scoped?: CatalogModel): { ok: boolean; why: string | null } {
   if (lane.model === null) {
     return needs.length ? { ok: false, why: `names no model, so ${needs.join(' and ')} can't be checked` } : { ok: true, why: null };
   }
   const caps = modelCaps(db, lane.provider, lane.model);
-  if (catalogKnown(db, lane.provider) && !caps?.in_catalog) return { ok: false, why: `${lane.model} is not in ${lane.provider}'s model list` };
+  if (!scoped && catalogKnown(db, lane.provider) && !caps?.in_catalog) return { ok: false, why: `${lane.model} is not in ${lane.provider}'s model list` };
   const tags = (caps?.tags ?? '').split(',').map((t) => t.trim());
   const missing = needs.filter((n) => {
     if (tags.includes(n)) return false;
-    if (n === 'vision') return caps?.vision !== 1;
-    if (n === 'long_context') return (caps?.context_window ?? knownContext(lane.model!) ?? 0) < LONG_CONTEXT;
+    if (n === 'vision') return scoped ? !scoped.vision : caps?.vision !== 1;
+    if (n === 'long_context') return ((scoped ? scoped.contextWindow : caps?.context_window) ?? knownContext(lane.model!) ?? 0) < LONG_CONTEXT;
     return true;
   });
   return missing.length ? { ok: false, why: `${lane.model} is not known to have ${missing.join(' and ')}` } : { ok: true, why: null };

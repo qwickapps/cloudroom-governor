@@ -120,6 +120,7 @@ export type EventKind =
   | 'rerouted'
   | 'returned'
   | 'reroute_failed'
+  | 'no_lane'
   | 'auto_policy'
   | 'lane_manual'
   | 'preset_set'
