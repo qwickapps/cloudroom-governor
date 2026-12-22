@@ -47,7 +47,7 @@ const server = await createViteServer({
 });
 await server.listen();
 const port = server.httpServer.address().port;
-const { backend } = await server.ssrLoadModule('/test/app/fake-backend.ts');
+const { backend, readQuota } = await server.ssrLoadModule('/test/app/fake-backend.ts');
 const { makeThreadResponse, makeHostResponse } = await import('@cloudroom-dev/plugin-sdk/testing');
 
 /** A lead with four subagents, and one other thread. Anonymized. */
@@ -88,7 +88,7 @@ try {
         await page.keyboard.press('Enter');
         const dialog = page.getByRole('dialog', { name: `${action} Release work?` });
         await dialog.waitFor();
-        await page.waitForFunction(() => document.querySelector('dialog')?.matches(':modal'));
+        await page.waitForFunction(() => document.querySelector('dialog[open]')?.matches(':modal'));
         await page.waitForTimeout(50);
         const focused = await page.evaluate(() => ({ tag: document.activeElement?.tagName, text: document.activeElement?.textContent, cls: document.activeElement?.className }));
         check(`${where}: Cancel has initial focus in a family dialog`, focused.tag === 'BUTTON' && focused.text === 'Cancel', JSON.stringify(focused));
@@ -96,9 +96,9 @@ try {
         const list = await page.evaluate(() => { const st = getComputedStyle(document.querySelector('.op-confirm-list')); return { pad: st.paddingLeft, bullets: st.listStyleType }; });
         check(`${where}: the subagent list keeps its padding and bullets`, list.pad !== '0px' && list.bullets !== 'none', JSON.stringify(list));
         for (let i = 0; i < 5; i++) await page.keyboard.press('Tab');
-        check(`${where}: Tab stays inside the dialog`, await page.evaluate(() => document.querySelector('dialog').contains(document.activeElement)));
+        check(`${where}: Tab stays inside the dialog`, await page.evaluate(() => document.querySelector('dialog[open]').contains(document.activeElement)));
         await page.addScriptTag({ path: axePath });
-        const violations = await page.evaluate(async () => (await window.axe.run(document.querySelector('dialog'), { runOnly: { type: 'tag', values: ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa'] } })).violations.map((v) => v.id));
+        const violations = await page.evaluate(async () => (await window.axe.run(document.querySelector('dialog[open]'), { runOnly: { type: 'tag', values: ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa'] } })).violations.map((v) => v.id));
         check(`${where}: axe WCAG A/AA on the open dialog`, violations.length === 0, violations.join(','));
         check(`${where}: no horizontal overflow`, await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
         if (renders) await page.screenshot({ path: `${renders}/live-${action.toLowerCase()}-${w}-${theme}.png` });
@@ -109,7 +109,7 @@ try {
           document.addEventListener('keydown', (e) => window.__keys.push(`document:${e.key}`));
         });
         await page.keyboard.press('Escape');
-        await page.waitForFunction(() => !document.querySelector('dialog')?.open);
+        await page.waitForFunction(() => !document.querySelector('dialog[open]')?.open);
         await page.waitForTimeout(50);
         check(`${where}: Escape closes and focus returns to ${action} thread`, await trigger.evaluate((el) => el === document.activeElement));
         check(`${where}: Escape does not reach Cloudroom's page`, (await page.evaluate(() => window.__keys)).length === 0, JSON.stringify(await page.evaluate(() => window.__keys)));
@@ -160,7 +160,7 @@ try {
       for (const key of ['Tab', 'Shift+Tab'])
         for (let i = 0; i < 6; i++) {
           await page.keyboard.press(key);
-          const at = await page.evaluate(() => (document.querySelector('dialog').contains(document.activeElement) ? null : document.activeElement?.tagName ?? 'none'));
+          const at = await page.evaluate(() => (document.querySelector('dialog[open]').contains(document.activeElement) ? null : document.activeElement?.tagName ?? 'none'));
           if (at) left.push(`${key}#${i + 1}:${at}`);
         }
       check(`${where}: Tab and Shift+Tab x6 stay inside the dialog`, left.length === 0, left.join(' '));
@@ -173,7 +173,7 @@ try {
       await page.keyboard.press('Escape');
       await page.waitForTimeout(100);
       check(`${where}: Escape with focus blurred does not reach Cloudroom's page`, (await page.evaluate(() => window.__keys)).length === 0, JSON.stringify(await page.evaluate(() => window.__keys)));
-      check(`${where}: Escape with focus blurred closes the dialog`, await page.evaluate(() => !document.querySelector('dialog')?.open));
+      check(`${where}: Escape with focus blurred closes the dialog`, await page.evaluate(() => !document.querySelector('dialog[open]')?.open));
       // Again while the request runs: blurred Escape neither closes nor leaks.
       await trigger.click();
       const dialog = page.getByRole('dialog', { name: `${action} Release work?` });
@@ -182,9 +182,9 @@ try {
       await page.evaluate(() => { window.__keys = []; document.activeElement?.blur(); });
       await page.keyboard.press('Escape');
       await page.waitForTimeout(100);
-      check(`${where}, busy: blurred Escape leaves the dialog open`, await page.evaluate(() => !!document.querySelector('dialog')?.open));
+      check(`${where}, busy: blurred Escape leaves the dialog open`, await page.evaluate(() => !!document.querySelector('dialog[open]')?.open));
       check(`${where}, busy: blurred Escape does not reach Cloudroom's page`, (await page.evaluate(() => window.__keys)).length === 0, JSON.stringify(await page.evaluate(() => window.__keys)));
-      await page.waitForFunction(() => !document.querySelector('dialog')?.open, null, { timeout: 5000 });
+      await page.waitForFunction(() => !document.querySelector('dialog[open]')?.open, null, { timeout: 5000 });
       check(`${where}: the request finishes once`, actions.length === 1, JSON.stringify(actions));
       await page.close();
     }
@@ -240,9 +240,9 @@ try {
     await dialog.getByRole('button', { name: `${action} thread family`, exact: true }).click();
     await page.keyboard.press('Escape');
     await page.waitForTimeout(100);
-    check(`${action} while busy: Escape leaves the dialog open`, await page.evaluate(() => !!document.querySelector('dialog')?.open));
+    check(`${action} while busy: Escape leaves the dialog open`, await page.evaluate(() => !!document.querySelector('dialog[open]')?.open));
     check(`${action} while busy: Escape does not reach Cloudroom's page`, (await page.evaluate(() => window.__keys)).length === 0, JSON.stringify(await page.evaluate(() => window.__keys)));
-    await page.waitForFunction(() => !document.querySelector('dialog')?.open, null, { timeout: 5000 });
+    await page.waitForFunction(() => !document.querySelector('dialog[open]')?.open, null, { timeout: 5000 });
     check(`${action} while busy: the request still finishes once`, actions.length === 1, JSON.stringify(actions));
     await page.close();
   }
@@ -261,7 +261,7 @@ try {
     await dialog.getByRole('button', { name: 'Delete thread family', exact: true }).click();
     await page.getByText('Cloudroom refused deletion').waitFor();
     await page.waitForTimeout(100);
-    check(`refused delete ${w}px: dialog closed`, await page.evaluate(() => !document.querySelector('dialog')?.open));
+    check(`refused delete ${w}px: dialog closed`, await page.evaluate(() => !document.querySelector('dialog[open]')?.open));
     check(`refused delete ${w}px: focus returns to Delete thread`, await trigger.evaluate((el) => el === document.activeElement), await page.evaluate(() => document.activeElement?.tagName));
     await page.close();
   }
@@ -402,6 +402,352 @@ try {
       await page.getByRole('button', { name: 'Clear filters' }).click();
       check(`${where}: Clear filters restores every group`, (await page.getByRole('list', { name: /on Machine A$/ }).count()) === 3);
       check(`${where}: nothing ran by itself`, actions.length === 0, JSON.stringify(actions));
+      check(`${where}: no page errors`, errors.length === 0, errors.join(' | '));
+      await page.close();
+    }
+
+  // #36: machines by name, one row per account with Details, honest live activity. Sanitized:
+  // made-up host ids, names and email.
+  const t0 = Date.now();
+  const item = (type, seq, data) => ({ type, seq, createdAt: t0 - 60_000 + seq * 1000, data: { item: data } });
+  const named = async () => {
+    const b = await backend({
+      accountEmail: 'dev@example.test',
+      hosts: { s: makeHostResponse({ id: 'host_9f2c41', name: 'Studio Mac' }), b: makeHostResponse({ id: 'host_77ab02', name: 'Build Box', status: 'disconnected' }) },
+      events: {
+        work: [
+          item('item/started', 1, { type: 'fileRead', id: 'r1', path: 'src/a.ts' }),
+          item('item/completed', 2, { type: 'fileRead', id: 'r1', path: 'src/a.ts', status: 'completed' }),
+          item('item/completed', 3, { type: 'fileRead', id: 'r2', path: 'src/b.ts', status: 'completed' }),
+          item('item/completed', 4, { type: 'fileRead', id: 'r3', path: 'src/c.ts', status: 'completed' }),
+          item('item/started', 5, { type: 'fileChange', id: 'f1', status: 'pending', changes: [{ path: 'README.md', kind: 'update' }] }),
+          item('item/completed', 6, { type: 'fileChange', id: 'f1', status: 'completed', changes: [{ path: 'README.md', kind: 'update', diffStats: { added: 30, removed: 2 } }] }),
+          item('item/started', 7, { type: 'commandExecution', id: 'c1', status: 'pending', command: 'npx vitest run' }),
+          item('item/completed', 8, { type: 'commandExecution', id: 'c1', status: 'completed', command: 'npx vitest run' }),
+        ],
+      },
+    });
+    await b.dispatch('work', { title: 'Tidy the README', host: 'host_9f2c41' });
+    await b.dispatch('off', { title: 'Build the docs', host: 'host_77ab02' });
+    await b.dispatch('gone', { title: 'Old experiment', host: 'host_dead00' });
+    await readQuota(b.host);
+    return b;
+  };
+  const noIds = async (page) => !/host_/.test(await page.evaluate(() => document.body.innerText + document.body.textContent));
+  // #34: Ask names threads. A name that fits two asks which one (by keyboard), the pick asks again,
+  // the change shows the thread it is for, and Apply reads back what was saved. Sanitized fixture.
+  // #35: Threads (counts, attention, search, selection in place, activity tabs, standing settings,
+  // where it runs, model, clean up) and Machines (find capacity, status table). Sanitized fixture.
+  const okp = (id, models, modes = ['accept-edits', 'auto', 'full']) => ({ providers: [{ id, available: true, capabilities: { modelCatalogScope: 'host', permissionModes: modes } }], models, selectedOnlyModels: [], modelLoadError: null });
+  const failp = (id, code) => ({ providers: [], models: [], selectedOnlyModels: [], modelLoadError: { providerId: id, code } });
+  const gaps = async (actions) => {
+    const listed = [
+      { ...makeThreadResponse({ id: 'ask', title: 'Migrate the auth tokens', status: 'idle' }), hasPendingInteraction: true, environmentHostId: 'host-a', lastActivityAt: Date.now() - 18 * 60_000 },
+      { ...makeThreadResponse({ id: 'notes', title: 'Draft the release notes for the billing sync and the docs site', status: 'idle' }), providerId: 'codex', model: 'gpt-6-astra', environmentHostId: 'host-b', lastActivityAt: Date.now() - 40 * 60_000 },
+      { ...makeThreadResponse({ id: 'lead', title: 'Release work', status: 'idle' }), environmentHostId: 'host-a', lastActivityAt: Date.now() - 3 * 3_600_000 },
+      { ...makeThreadResponse({ id: 'broken', title: 'Profile the checkout service', status: 'error' }), environmentHostId: 'host-a', lastActivityAt: Date.now() - 5 * 60_000 },
+    ];
+    const b = await backend({
+      listed,
+      actions,
+      hosts: { a: makeHostResponse({ id: 'host-a', name: 'Machine A' }), b: makeHostResponse({ id: 'host-b', name: 'Machine B' }), c: makeHostResponse({ id: 'host-c', name: 'Machine C', status: 'disconnected' }) },
+      hostProviders: { 'host-a': [{ id: 'opencode', displayName: 'OpenCode' }, { id: 'codex', displayName: 'Codex' }], 'host-b': [{ id: 'opencode', displayName: 'OpenCode' }, { id: 'codex', displayName: 'Codex' }] },
+      hostModels: {
+        'host-a': { opencode: okp('opencode', [{ model: 'qwen3-coder-30b', displayName: 'Qwen3 Coder' }]), codex: okp('codex', [{ model: 'gpt-6-astra', displayName: 'Astra' }]) },
+        'host-b': { opencode: failp('opencode', 'missing_executable'), codex: okp('codex', [{ model: 'gpt-6-astra', displayName: 'Astra' }], ['accept-edits', 'full']) },
+      },
+    });
+    for (const id of ['a', 'b', 'c', 'd']) {
+      await b.dispatch(id, { parent: 'lead', title: `Subagent ${id}` });
+      b.clock.advance(2000);
+    }
+    return b;
+  };
+  const axeOn = async (page, sel) => {
+    await page.addScriptTag({ path: axePath });
+    return page.evaluate(async (s) => (await window.axe.run(document.querySelector(s), { runOnly: { type: 'tag', values: ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa'] } })).violations.map((v) => `${v.id}:${v.nodes.map((n) => n.target.join(" ") + " " + (n.any[0]?.message ?? "")).join("|")}`), sel);
+  };
+  for (const [w, h] of [
+    [1280, 900],
+    [390, 844],
+  ])
+    for (const theme of ['light', 'dark']) {
+      current = await named();
+      for (const [label, path, testId] of [
+        ['Overview', '', 'optimus-overview'],
+        ['Settings', 'settings', 'optimus-settings'],
+      ]) {
+        const where = `#36 ${label} accounts ${w}px ${theme}`;
+        const page = await browser.newPage({ viewport: { width: w, height: h } });
+        const errors = [];
+        page.on('pageerror', (e) => errors.push(e.message));
+        await page.goto(`http://127.0.0.1:${port}/test/e2e/live/index.html?path=${path}&theme=${theme}`);
+        const list = page.getByRole('list', { name: 'Accounts' });
+        await list.waitFor();
+        const row = list.getByRole('listitem').filter({ hasText: 'Codex' }).first();
+        await row.waitFor();
+        const btn = row.getByRole('button', { name: /^Details about Codex/ });
+        check(`${where}: Details starts closed`, (await btn.getAttribute('aria-expanded')) === 'false');
+        const panelId = await btn.getAttribute('aria-controls');
+        check(`${where}: the panel it controls exists and is hidden`, await page.evaluate((id) => { const p = document.getElementById(id); return !!p && p.hidden && p.offsetHeight === 0; }, panelId));
+        check(`${where}: the row says its use once`, ((await row.innerText()).match(/\d+% used/g) ?? []).length === (label === 'Overview' ? 2 : 1), await row.innerText());
+        await btn.focus();
+        await page.keyboard.press('Enter');
+        check(`${where}: Enter opens it`, (await btn.getAttribute('aria-expanded')) === 'true' && (await page.evaluate((id) => !document.getElementById(id).hidden, panelId)));
+        const panelText = await page.evaluate((id) => document.getElementById(id).innerText, panelId);
+        check(`${where}: machines by name, offline marked, unknown said in words`, /Studio Mac/.test(panelText) && /Build Box \(offline\)/.test(panelText) && /an unknown machine/.test(panelText), panelText);
+        check(`${where}: focus ring shows on the Details button`, await btn.evaluate((el) => getComputedStyle(el).outlineStyle !== 'none'));
+        // The chevron turns over in 0.15 s: judged and photographed once it has settled (the first photos caught it mid-turn).
+        const turned = (el) => { const m = new window.DOMMatrix(getComputedStyle(el).transform); return Math.abs(m.a) < 0.01 && Math.abs(m.b - 1) < 0.01; };
+        await btn.locator('.op-details-chev').evaluate((el, src) => new Promise((ok) => { const t0 = Date.now(); const f = new Function('el', `return (${src})(el)`); const tick = () => (f(el) || Date.now() - t0 > 3000 ? ok(null) : window.requestAnimationFrame(tick)); tick(); }), turned.toString());
+        const chev = await btn.locator('.op-details-chev').evaluate((el) => { const r = el.getBoundingClientRect(); return { t: getComputedStyle(el).transform, w: Math.round(r.width), h: Math.round(r.height) }; });
+        check(`${where}: the open chevron has turned a full quarter and keeps its size`, await btn.locator('.op-details-chev').evaluate(turned) && chev.w >= 11 && chev.h >= 11, JSON.stringify(chev));
+        if (renders) await page.screenshot({ path: `${renders}/36-${label.toLowerCase()}-${w}-${theme}.png`, fullPage: true });
+        await page.keyboard.press('Space');
+        check(`${where}: Space closes it`, (await btn.getAttribute('aria-expanded')) === 'false');
+        check(`${where}: no Cloudroom host id on the page`, await noIds(page));
+        await page.addScriptTag({ path: axePath });
+        const violations = await page.evaluate(async (tid) => (await window.axe.run(document.querySelector(`[data-testid="${tid}"]`), { runOnly: { type: 'tag', values: ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa'] } })).violations.map((v) => `${v.id}:${v.nodes.length}`), testId);
+        check(`${where}: axe WCAG A/AA on the page`, violations.length === 0, violations.join(','));
+        check(`${where}: no horizontal overflow`, await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+        check(`${where}: no page errors`, errors.length === 0, errors.join(' | '));
+        await page.close();
+      }
+      const where = `#36 live activity ${w}px ${theme}`;
+      const page = await browser.newPage({ viewport: { width: w, height: h } });
+      const errors = [];
+      page.on('pageerror', (e) => errors.push(e.message));
+      await page.goto(`http://127.0.0.1:${port}/test/e2e/live/index.html?path=threads/work&theme=${theme}`);
+      const feed = page.getByRole('list', { name: 'Its newest activity' });
+      await feed.waitFor();
+      await feed.getByText('Ran unit tests').waitFor();
+      // Each line starts with its screen-reader label ("Done: "); the words are what follows.
+      const lines = (await feed.getByRole('listitem').allInnerTexts()).map((l) => l.replace(/^(Running|Done|Failed|Stopped):\s*/, ''));
+      check(`${where}: finished work in the past, with the edit summed`, lines.some((l) => l.startsWith('Ran unit tests')) && lines.some((l) => l.startsWith('Edited README.md +30 -2')) && lines.some((l) => l.startsWith('Read 3 files')), lines.join(' | '));
+      const marks = await feed.getByRole('listitem').evaluateAll((els) => els.map((el) => el.querySelector('.op-feed-mark')?.className ?? ''));
+      check(`${where}: every finished line carries a done mark, not a running dot`, marks.length > 0 && marks.every((m) => /op-feed-done/.test(m)), marks.join(' | '));
+      check(`${where}: a screen reader hears Done on each finished line`, (await feed.innerText()).split('Done: ').length - 1 === marks.length || (await feed.getByRole('listitem').allTextContents()).every((t) => /^Done: /.test(t.trim())));
+      check(`${where}: nothing finished reads as running`, !lines.some((l) => /^Running/.test(l)), lines.join(' | '));
+      check(`${where}: the thread's machine by name`, /On Studio Mac/.test(await page.locator('.op-focus').innerText()));
+      if (renders) await page.screenshot({ path: `${renders}/36-activity-${w}-${theme}.png`, fullPage: true });
+      check(`${where}: no Cloudroom host id on the page`, await noIds(page));
+      await page.addScriptTag({ path: axePath });
+      const violations = await page.evaluate(async () => (await window.axe.run(document.querySelector('[data-testid="optimus-threads"]'), { runOnly: { type: 'tag', values: ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa'] } })).violations.map((v) => `${v.id}:${v.nodes.length}`));
+      check(`${where}: axe WCAG A/AA on the page`, violations.length === 0, violations.join(','));
+      check(`${where}: no horizontal overflow`, await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+      check(`${where}: no page errors`, errors.length === 0, errors.join(' | '));
+      await page.close();
+    }
+  for (const [w, h] of [
+    [1280, 900],
+    [390, 844],
+  ])
+    for (const theme of ['light', 'dark']) {
+      const where = `#34 Ask ${w}px ${theme}`;
+      const prompts = [];
+      const complete = async (a) => {
+        prompts.push(a.prompt);
+        const id = /Threads the person named \(found[^\n]*\n- (\S+)/.exec(a.prompt)?.[1] ?? null;
+        return {
+          reply: 'Smart and Normal, in one change.',
+          threadId: id,
+          change: id ? { title: 'Smart, Normal', tradeoff: 'It leaves its model.', ops: [{ kind: 'threadPriority', json: JSON.stringify({ threadId: id, priority: 1, reason: 'Ask' }) }, { kind: 'threadPreset', json: JSON.stringify({ threadId: id, preset: 'smart' }) }] } : null,
+        };
+      };
+      current = await backend({
+        complete,
+        listed: [
+          { ...makeThreadResponse({ id: 'lead', title: 'Wall E Lead', status: 'idle' }), providerId: 'opencode', model: 'qwen3-coder-30b' },
+          { ...makeThreadResponse({ id: 'sweep', title: 'Wall-E review sweep', status: 'idle' }), providerId: 'codex', model: 'gpt-6-astra' },
+        ],
+      });
+      const page = await browser.newPage({ viewport: { width: w, height: h } });
+      const errors = [];
+      page.on('pageerror', (e) => errors.push(e.message));
+      await page.goto(`http://127.0.0.1:${port}/test/e2e/live/index.html?path=presets&theme=${theme}`);
+      await page.getByRole('button', { name: 'Ask Optimus' }).click();
+      // A side panel when there is room, a modal sheet on a phone.
+      const dock = page.locator('aside.ask-dock');
+      await dock.getByLabel('Message Optimus').fill('Set Wall E to Smart and Normal');
+      await dock.getByRole('button', { name: 'Send' }).click();
+      await dock.getByText(/Which one\?/).waitFor();
+      check(`${where}: a name that fits two asks which one, without a model call`, prompts.length === 0);
+      const choice = dock.getByRole('button', { name: /^Wall E Lead/ });
+      await choice.focus();
+      await page.keyboard.press('Enter');
+      await dock.getByText('This change is for Wall E Lead').waitFor();
+      check(`${where}: the pick asks again with that thread`, /- lead "Wall E Lead"/.test(prompts[0] ?? ''));
+      const table = await dock.getByRole('table').innerText();
+      check(`${where}: the comparison says runs on, priority and preset now and asked`, /opencode:qwen3-coder-30b/.test(table) && /Normal/.test(table) && /Smart/.test(table), table);
+      if (renders) await page.screenshot({ path: `${renders}/34-ask-${w}-${theme}.png` });
+      await page.addScriptTag({ path: axePath });
+      const violations = await page.evaluate(async () => (await window.axe.run(document.querySelector('aside.ask-dock'), { runOnly: { type: 'tag', values: ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa'] } })).violations.map((v) => `${v.id}:${v.nodes.map((n) => n.target.join(' ')).join('|')}`));
+      check(`${where}: axe WCAG A/AA on Ask`, violations.length === 0, violations.join(','));
+      await dock.getByRole('button', { name: 'Apply change' }).click();
+      await dock.getByTestId('change-readback').waitFor();
+      const saved = await dock.getByTestId('change-readback').innerText();
+      check(`${where}: Apply reads back what was saved`, /Saved: Wall E Lead is Normal priority, preset Smart\./.test(saved), saved);
+      if (renders) await page.screenshot({ path: `${renders}/34-ask-applied-${w}-${theme}.png` });
+      check(`${where}: no horizontal overflow`, await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+      check(`${where}: no page errors`, errors.length === 0, errors.join(' | '));
+      await page.close();
+    }
+  // #33: the footer's QwickApps icon and the Terms page with the PolyForm Shield licence.
+  for (const [w, h] of [
+    [1280, 900],
+    [390, 844],
+  ])
+    for (const theme of ['light', 'dark']) {
+      const where = `#33 Terms ${w}px ${theme}`;
+      current = await backend();
+      const page = await browser.newPage({ viewport: { width: w, height: h } });
+      const errors = [];
+      page.on('pageerror', (e) => errors.push(e.message));
+      await page.goto(`http://127.0.0.1:${port}/test/e2e/live/index.html?path=terms&theme=${theme}`);
+      await page.getByRole('heading', { name: 'Terms of Use' }).first().waitFor();
+      const text = await page.locator('.op').first().innerText();
+      check(`${where}: the Terms grant PolyForm Shield 1.0.0`, /PolyForm Shield License 1\.0\.0/.test(text) && /PolyForm-Shield-1\.0\.0/.test(text), text.slice(0, 200));
+      check(`${where}: no proprietary or closed-source wording`, !/proprietary|closed source|all rights reserved/i.test(text));
+      const footer = page.getByRole('contentinfo', { name: 'About Optimus' });
+      const icon = footer.getByRole('img', { name: 'QwickApps' });
+      check(`${where}: the footer marks the company with the QwickApps icon`, (await icon.count()) === 1);
+      const tile = await icon.evaluate((el) => getComputedStyle(el.querySelector('.qa-qwick-tile')).fill);
+      check(`${where}: the icon's tile follows the theme`, theme === 'dark' ? tile === 'rgb(24, 35, 53)' : tile === 'rgb(15, 23, 42)', tile);
+      if (renders) {
+        await page.screenshot({ path: `${renders}/33-terms-${w}-${theme}.png` });
+        await footer.screenshot({ path: `${renders}/33-footer-${w}-${theme}.png` });
+      }
+      await page.addScriptTag({ path: axePath });
+      const violations = await page.evaluate(async () => (await window.axe.run(document.querySelector('.op'), { runOnly: { type: 'tag', values: ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa'] } })).violations.map((v) => `${v.id}:${v.nodes.map((n) => n.target.join(' ')).join('|')}`));
+      check(`${where}: axe WCAG A/AA on the page`, violations.length === 0, violations.join(','));
+      check(`${where}: no horizontal overflow`, await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+      check(`${where}: no page errors`, errors.length === 0, errors.join(' | '));
+      await page.close();
+    }
+  for (const [w, h] of [
+    [1280, 900],
+    [390, 844],
+  ])
+    for (const theme of ['light', 'dark']) {
+      const actions = [];
+      current = await gaps(actions);
+      let where = `#35 Threads ${w}px ${theme}`;
+      let page = await browser.newPage({ viewport: { width: w, height: h } });
+      let errors = [];
+      page.on('pageerror', (e) => errors.push(e.message));
+      await page.goto(`http://127.0.0.1:${port}/test/e2e/live/index.html?path=threads/notes&theme=${theme}`);
+      const counts = page.getByRole('group', { name: 'Show threads' });
+      await counts.waitFor();
+      await page.getByRole('region', { name: 'Needs attention' }).waitFor();
+      check(`${where}: Needs attention lists what needs you first`, /Migrate the auth tokens/.test(await page.getByRole('region', { name: 'Needs attention' }).getByRole('listitem').first().innerText()));
+      await page.getByRole('list', { name: 'Machines for this thread' }).getByRole('listitem').first().waitFor();
+      const fam = await page.locator('#op-family-lead > li').evaluateAll((els) => els.map((e) => ({ t: e.querySelector('.op-h3')?.textContent, h: Math.round(e.getBoundingClientRect().height), vis: getComputedStyle(e).display !== 'none' && getComputedStyle(e).visibility !== 'hidden' })));
+      check(`${where}: the family shows the parent and all four subagents`, fam.length === 5 && fam.every((r) => r.h > 20 && r.vis), JSON.stringify(fam));
+      // The list scrolls, and says so: a named region the keyboard reaches, a "more below" button while rows are hidden,
+      // and the last row fully reachable at the bottom.
+      const region = page.getByRole('region', { name: 'Thread list, scrolls' });
+      const over = await region.evaluate((el) => el.scrollHeight > el.clientHeight + 4);
+      check(`${where}: the thread list is a named, focusable scrolling region`, (await region.count()) === 1 && (await region.getAttribute('tabindex')) === '0');
+      const more = page.getByRole('button', { name: /More threads below/ });
+      check(`${where}: while rows are out of sight a "More threads below" button says so`, over ? await more.isVisible() : (await more.count()) === 0, String(over));
+      if (renders) await page.screenshot({ path: `${renders}/35-threads-${w}-${theme}.png`, fullPage: true });
+      if (over) {
+        await more.click();
+        await page.waitForFunction(() => { const el = document.querySelector('[data-testid="thread-list-scroll"]'); return el.scrollHeight - el.scrollTop - el.clientHeight <= 4; }, null, { timeout: 5000 });
+        const last = await region.evaluate((el) => { const lis = [...el.querySelectorAll('li')]; const r = lis[lis.length - 1].getBoundingClientRect(); const b = el.getBoundingClientRect(); return { rowBottom: Math.round(r.bottom), boxBottom: Math.round(b.bottom) }; });
+        check(`${where}: scrolled to the end, the last row shows in full`, last.rowBottom <= last.boxBottom, JSON.stringify(last));
+        check(`${where}: the button goes once the end is reached`, (await more.count()) === 0);
+        if (renders) await page.screenshot({ path: `${renders}/35-threads-end-${w}-${theme}.png`, fullPage: true });
+        await region.evaluate((el) => { el.scrollTop = 0; });
+      }
+      // Keyboard: the Waiting count filters; All restores.
+      const waitingBtn = counts.getByRole('button', { name: /^Waiting \d+$/ });
+      await waitingBtn.focus();
+      await page.keyboard.press('Enter');
+      check(`${where}: Enter on Waiting filters the list`, (await waitingBtn.getAttribute('aria-pressed')) === 'true' && (await page.getByRole('list', { name: 'Threads, live' }).getByRole('button', { name: /^Open / }).count()) === 1);
+      await counts.getByRole('button', { name: /^All \d+$/ }).click();
+      // Activity tabs: arrow keys move between Live and Recorded.
+      const live = page.getByRole('tab', { name: 'Live' });
+      await live.focus();
+      await page.keyboard.press('ArrowRight');
+      check(`${where}: ArrowRight selects Recorded and focuses it`, (await page.getByRole('tab', { name: 'Recorded' }).getAttribute('aria-selected')) === 'true' && (await page.evaluate(() => document.activeElement?.textContent)) === 'Recorded');
+      const fits = await page.getByRole('list', { name: 'Machines for this thread' }).innerText();
+      check(`${where}: Where it runs names its machine, where it can start and why not`, /Machine B[\s\S]*Its machine/.test(fits) && /Machine A[\s\S]*Can start here/.test(fits) && /Machine C[\s\S]*Can't check/.test(fits), fits);
+      check(`${where}: Where it runs moves nothing (no buttons)`, (await page.getByRole('list', { name: 'Machines for this thread' }).getByRole('button').count()) === 0);
+      check(`${where}: Model offers Choose model while idle`, (await page.getByRole('region', { name: 'Model' }).getByRole('button', { name: 'Choose model…' }).count()) === 1);
+      // Selecting another thread keeps the list where it is (wide) or moves to the thread (narrow).
+      const scroller = page.getByTestId('thread-list-scroll');
+      const rowsBefore = await page.getByRole('list', { name: 'Threads, live' }).getByRole('button', { name: /^Open / }).evaluateAll((els) => els.map((e) => e.getAttribute('aria-label')));
+      const top = await scroller.evaluate((el) => el.scrollTop);
+      const row = page.locator('[data-thread-row="lead"]');
+      await row.focus();
+      await page.keyboard.press('Enter');
+      await page.getByRole('heading', { level: 2, name: 'Release work' }).waitFor();
+      const rowsAfter = await page.getByRole('list', { name: 'Threads, live' }).getByRole('button', { name: /^Open / }).evaluateAll((els) => els.map((e) => e.getAttribute('aria-label')));
+      check(`${where}: selecting keeps the list order and scroll`, JSON.stringify(rowsBefore) === JSON.stringify(rowsAfter) && (await scroller.evaluate((el) => el.scrollTop)) === top);
+      const focusOn = await page.evaluate(() => document.activeElement?.id || document.activeElement?.getAttribute('data-thread-row'));
+      check(`${where}: focus ${w > 860 ? 'stays on the row' : 'moves to the thread, with Back to the list'}`, w > 860 ? focusOn === 'lead' : focusOn === 'op-focus-h', String(focusOn));
+      if (w <= 860) {
+        await page.getByRole('button', { name: '← Back to the list' }).click();
+        check(`${where}: Back to the list returns focus to the row`, (await page.evaluate(() => document.activeElement?.getAttribute('data-thread-row'))) === 'lead');
+      }
+      check(`${where}: Clean up names its scope`, /this thread and its 4 subagents/.test(await page.getByRole('region', { name: 'Clean up' }).innerText()));
+      // Counts add up to All, and a failed thread is counted as Failed.
+      const nums = await counts.getByRole('button').evaluateAll((els) => els.map((e) => [e.textContent.replace(/\s*\d+$/, '').trim(), Number(/(\d+)$/.exec(e.textContent)?.[1])]));
+      const total = nums.find(([k]) => k === 'All')?.[1];
+      check(`${where}: the counts add up to All, Failed counted apart`, nums.filter(([k]) => k !== 'All').reduce((n, [, v]) => n + v, 0) === total && nums.some(([k, v]) => k === 'Failed' && v === 1), JSON.stringify(nums));
+      // Filter chips by keyboard: Space toggles Subagents; Group by parent off lists every thread flat.
+      const chips = page.getByRole('group', { name: 'Filter threads' });
+      await chips.getByRole('button', { name: 'Subagents' }).focus();
+      await page.keyboard.press('Space');
+      check(`${where}: Space on Subagents filters to subagents`, (await chips.getByRole('button', { name: 'Subagents' }).getAttribute('aria-pressed')) === 'true' && (await page.getByRole('list', { name: 'Threads, live' }).getByRole('button', { name: /^Open / }).count()) === 4);
+      await page.keyboard.press('Space');
+      await chips.getByRole('button', { name: 'Group by parent' }).click();
+      check(`${where}: Group by parent off shows no families`, (await page.getByRole('button', { name: /^Family: / }).count()) === 0);
+      await chips.getByRole('button', { name: 'Group by parent' }).click();
+      // Priority radios by keyboard.
+      const prio = page.getByRole('radiogroup', { name: 'Priority' });
+      check(`${where}: priority is a radio group of four`, (await prio.getByRole('radio').count()) === 4);
+      // Titles are not cut to one line.
+      const clipped = await page.locator('.op-thread-btn .op-clamp3').evaluateAll((els) => els.filter((e) => e.scrollHeight > e.clientHeight + 1).map((e) => e.textContent));
+      check(`${where}: thread titles are readable (none clipped)`, clipped.length === 0, clipped.join(' | '));
+      if (w > 1100) {
+        const boxes = await page.getByTestId('thread-detail-columns').evaluate((el) => [...el.children].map((c) => { const r = c.getBoundingClientRect(); return { x: Math.round(r.x), y: Math.round(r.y) }; }));
+        check(`${where}: Activity and Actions sit side by side`, boxes.length === 2 && boxes[1].x > boxes[0].x && Math.abs(boxes[1].y - boxes[0].y) < 4, JSON.stringify(boxes));
+      }
+      let violations = await axeOn(page, '[data-testid="optimus-threads"]');
+      check(`${where}: axe WCAG A/AA on the page`, violations.length === 0, violations.join(','));
+      check(`${where}: no horizontal overflow`, await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+      check(`${where}: browsing changed nothing`, actions.length === 0, JSON.stringify(actions));
+      check(`${where}: no page errors`, errors.length === 0, errors.join(' | '));
+      await page.close();
+
+      where = `#35 Machines ${w}px ${theme}`;
+      page = await browser.newPage({ viewport: { width: w, height: h } });
+      errors = [];
+      page.on('pageerror', (e) => errors.push(e.message));
+      await page.goto(`http://127.0.0.1:${port}/test/e2e/live/index.html?path=machines&theme=${theme}`);
+      const form = page.getByRole('region', { name: 'Find capacity for a task' });
+      await form.waitFor();
+      await form.getByLabel('Machine', { exact: true }).selectOption('host-b');
+      await form.getByLabel('Permission mode').selectOption('auto');
+      const res = form.getByRole('list', { name: 'Machine B: who can take it' });
+      await res.waitFor();
+      await page.waitForFunction(() => /doesn't offer auto/.test(document.querySelector('[aria-label="Machine B: who can take it"]')?.textContent ?? ''));
+      const txt = await res.innerText();
+      check(`${where}: auto on Machine B: Codex can't (no auto), OpenCode isn't installed`, /Can't take it[\s\S]*Codex[\s\S]*auto/.test(txt) && /isn't installed/.test(txt), txt);
+      const table = page.getByRole('table', { name: 'Harnesses and machines' });
+      check(`${where}: the status table has a row per machine`, (await table.getByRole('row').count()) === 4);
+      if (renders) await page.screenshot({ path: `${renders}/35-machines-${w}-${theme}.png`, fullPage: true });
+      const cell = table.getByRole('button', { name: /^Machine B, OpenCode: / });
+      await cell.focus();
+      await page.keyboard.press('Enter');
+      await page.getByRole('list', { name: 'Harnesses that need attention on Machine B' }).waitFor({ timeout: 5000 }).catch(() => null);
+      check(`${where}: a cell opens that machine's diagnosis`, (await page.getByRole('list', { name: 'Harnesses that need attention on Machine B' }).count()) === 1);
+      violations = await axeOn(page, '[data-testid="optimus-machines"]');
+      check(`${where}: axe WCAG A/AA on the page`, violations.length === 0, violations.join(','));
+      check(`${where}: no horizontal overflow`, await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+      check(`${where}: looking changed nothing`, actions.length === 0, JSON.stringify(actions));
       check(`${where}: no page errors`, errors.length === 0, errors.join(' | '));
       await page.close();
     }

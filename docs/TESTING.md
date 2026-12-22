@@ -215,5 +215,9 @@ check passed.
   re-seeded, and, migrating as Cloudroom does (each statement's hash recorded by index), every
   installed build in `test/fixtures/shipped-migrations.json` upgrades with its data kept, while an
   edited shipped statement is refused. Append to that fixture when a build ships; never edit it.
-- `test/plugin/branding.test.tsx`: store listing rules, the private licence and package contents,
-  the footer's links (no source link) and version.
+- `test/plugin/branding.test.tsx`: store listing rules, package contents, the footer's links and
+  version.
+- `test/plugin/brand-licence.test.tsx`: the PolyForm Shield 1.0.0 licence agrees across
+  `package.json`, `LICENSE`, `LICENSE-POLYFORM-SHIELD.txt` (the canonical text of qwickapps/cms),
+  the in-app Terms and the docs; the QwickApps icon is the genuine one, with 3:1 contrast on its
+  tile in both themes.

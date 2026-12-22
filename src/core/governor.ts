@@ -30,6 +30,7 @@ import {
 import type { DB } from './schema.js';
 import { catalogKnown, defaultModel, getPreset, laneFits, presetLanes, presetNeeds, recordCatalog, type CatalogModel, type Preset } from './presets.js';
 import { getSettings, type GovernorSettings } from './settings.js';
+import { accountWords, machineName, type MachineRef } from './machines.js';
 import { providerLabel } from './labels.js';
 import { repointRemovedHarnesses } from './repoint.js';
 import { getSource, noteSource, noteSourcesFor, sourceOf } from './upstreams.js';
@@ -1144,6 +1145,8 @@ export class GovernorCore {
   providerInfoList: ProviderInfo[] | null = null;
   /** Threads Cloudroom listed at the last read: you can give any of them a preset or priority. */
   listedThreads = new Set<string>();
+  /** Titles as Cloudroom's list last gave them, for threads Optimus never saw start. */
+  listedTitles = new Map<string, string>();
 
   readyProviderList(): string[] | null {
     return this.readyProviders ? [...this.readyProviders] : null;
@@ -1975,7 +1978,7 @@ export class GovernorCore {
             if (r) all[p] = r;
           }
       } catch (err) {
-        this.log('warn', `reading account usage${host ? ` on ${host}` : ''} failed: ${msg(err)}`);
+        this.log('warn', `reading account usage${host ? ` on ${this.machineName(host)}` : ''} failed: ${msg(err)}`);
       }
       this.hostProviders.set(hostKey, new Set([...(known ?? []), ...Object.keys(all)]));
       const seen = new Set<string>(leaveOut);
@@ -2031,7 +2034,7 @@ export class GovernorCore {
         this.changedAt.set(account, now);
       }
       if (reading.status !== 'ok' && known && known.status !== 'unavailable') {
-        const who = accountWords(account);
+        const who = accountWords(account, this.machines);
         const last = (this.db.prepare(`SELECT observed_at FROM quota_state WHERE provider = ?`).get(account) as { observed_at: number } | undefined)?.observed_at ?? 0;
         const lastWords = last > 0 ? `the reading from ${agoWords(now - last)}` : 'the token budget until it has a reading';
         if (THROTTLED.test(reading.error)) {
@@ -2098,6 +2101,14 @@ export class GovernorCore {
 
   /** Machines whose accounts have been read; a thread on a new one triggers a read on the next tick. */
   private knownHosts = new Set<string>();
+  /** Cloudroom's machines as last listed (names only), so messages name a machine, never its id. */
+  machines: MachineRef[] = [];
+  /** When `machines` was last listed (ms). */
+  machinesReadAt = -Infinity;
+  /** A machine in words: its name, "name (offline)", "the Cloudroom server" ('') or "an unknown machine". */
+  machineName(id: string | null | undefined): string {
+    return machineName(id, this.machines);
+  }
   private pollSoon = false;
 
   /**
@@ -2625,14 +2636,7 @@ export function msg(err: unknown): string {
 /** Who is signed in on a machine is read again this often, even when it matches another account. */
 const ACCOUNT_RECHECK_MS = 6 * 3_600_000;
 
-/** "claude-code:me@example.com" is "Claude Code (me@example.com)"; "codex@host" is "Codex on host". */
-export function accountWords(account: string): string {
-  const at = account.indexOf(':');
-  if (at > 0) return `${providerLabel(account.slice(0, at))} (${account.slice(at + 1)})`;
-  const on = account.indexOf('@');
-  if (on > 0) return `${providerLabel(account.slice(0, on))} on ${account.slice(on + 1)}`;
-  return providerLabel(account);
-}
+export { accountWords } from './machines.js';
 
 /** 90_000 is "2 min ago"; 7_200_000 is "2 h ago". */
 export function agoWords(ms: number): string {

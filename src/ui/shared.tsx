@@ -1,6 +1,7 @@
 import { useRealtime, useRpc } from '@cloudroom-dev/plugin-sdk/app';
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
 import type { rpcContract } from '../../server.js';
+import type { MachineRef } from '../core/machines.js';
 
 export type Rpc = ReturnType<typeof useRpc<typeof rpcContract>>;
 
@@ -20,13 +21,17 @@ export function useLive<T>(load: () => Promise<T>, deps: unknown[], everyMs = 15
   const again = useRef(false);
   const alive = useRef(true);
   const run = useCallback(load, deps);
+  // The newest loader: a read queued while another runs must use what is asked now, not what was
+  // asked when the running one started (a page that changed its machine or mode meanwhile).
+  const latest = useRef(run);
+  latest.current = run;
   const reload = useCallback(() => {
     if (busy.current) {
       again.current = true;
       return;
     }
     busy.current = true;
-    run()
+    latest.current()
       .then((d) => {
         if (!alive.current) return;
         setData(d);
@@ -234,3 +239,36 @@ export function openCloudroomPage(path: string): void {
 
 /** Cloudroom's Settings → Agents, where agents (harnesses) are connected and their models set up. */
 export const CLOUDROOM_AGENTS_SETTINGS = '/settings/providers';
+
+/** Cloudroom's machines by name, for machineName(): ids stay internal. Read once a minute; null until read. */
+export function useMachineRefs(): readonly MachineRef[] | null {
+  const rpc = useGov();
+  return useLive(async () => ((await rpc.call('machines.names', null)) as { machines: MachineRef[] }).machines, [rpc], 60_000).data;
+}
+
+/**
+ * A row's Details button and the panel it shows: closed at first, a native button (Enter and Space
+ * work), aria-expanded says whether it is open and aria-controls names the panel. The button and
+ * the panel are placed apart (the panel takes its own line under the row).
+ */
+export function useDetails(about: string, lines: string[]): { button: ReactNode; panel: ReactNode } {
+  const [open, setOpen] = useState(false);
+  const id = useId();
+  return {
+    button: (
+      <button type="button" className="op-link op-details-btn" aria-expanded={open} aria-controls={id} onClick={() => setOpen((o) => !o)}>
+        <svg className="op-details-chev" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <path d="M9 6l6 6-6 6" />
+        </svg>
+        Details<span className="op-sr-only"> about {about}</span>
+      </button>
+    ),
+    panel: (
+      <div id={id} className="op-details" hidden={!open}>
+        {lines.map((l) => (
+          <p key={l}>{l}</p>
+        ))}
+      </div>
+    ),
+  };
+}

@@ -12,14 +12,15 @@ import {
 import { z } from 'zod';
 import { clipReason, GovernorCore, msg, systemClock, type Clock, type CloudroomPort, type DispatchInput, type ListedThread } from './src/core/governor.js';
 import { ask, type AskTurn, type Complete } from './src/core/ask.js';
+import type { SeenThread } from './src/core/find.js';
 import { liveFrom, type ItemEvent } from './src/core/activity.js';
 import { applyNew, applyProposed, ChangeError, describe, discard, forecast, listChanges, propose, undo, validateOps, type ChangeOp, type ChangeStatus, type NewChange } from './src/core/changes.js';
 import { explainThread, laneOpen, modelChoices, pools, simulate, type Change } from './src/core/insight.js';
 import { PRIORITY_NAMES, shortTitle } from './src/core/labels.js';
 import { listSources, SOURCE_KINDS, sourceLabel, sourceOf } from './src/core/upstreams.js';
 import { LOG_GROUPS, queryLogs } from './src/core/logs.js';
-import { fixForCode, loadErrorWords, machineSummary, type MachineCatalog, type MachineProvider } from './src/core/machines.js';
-import { deletePreset, EFFORTS, getPreset, knownContext, listPresets, presetLanes, PresetError, tagModel, upsertPreset, type CatalogModel } from './src/core/presets.js';
+import { fixForCode, loadErrorWords, machineNames, machineSummary, nameMachines, needsAttention, poolWords, threadFits, type CapacityFit, type MachineCatalog, type MachineProvider, type MachineRef } from './src/core/machines.js';
+import { deletePreset, EFFORTS, getPreset, knownContext, laneFits, listPresets, presetLanes, PresetError, tagModel, upsertPreset, type CatalogModel } from './src/core/presets.js';
 import { windowWords } from './src/core/quota.js';
 import { STORE_MAX_AGE_MS, STORE_METHOD, STORE_PLUGIN, UsageSource } from './src/core/cloudroom-usage.js';
 import type { FailedTurn } from './src/core/recovery.js';
@@ -127,6 +128,12 @@ export const rpcContract = defineRpcContract({
   'threads.all': { input: z.null(), output: z.any() },
   /** Read only: each Cloudroom machine, its providers and their models, from Cloudroom's own catalog. */
   'machines.catalog': { input: z.object({ refresh: z.boolean().optional() }).strict(), output: z.any() },
+  /** Read only: each machine's name and whether it is online, so pages name machines (ids stay internal). */
+  'machines.names': { input: z.null(), output: z.any() },
+  /** Read only: each machine for one thread, whether its model and permission mode could start there, and why not. Moves nothing. */
+  'threads.machines': { input: z.object({ threadId: z.string().min(1), hostId: z.string().min(1).nullable().optional(), provider: z.string().min(1).nullable().optional(), model: z.string().min(1).nullable().optional() }).strict(), output: z.any() },
+  /** Read only: which harnesses on one machine can take a task in a permission mode, with needs, now; why not for the rest. */
+  'machines.findCapacity': { input: z.object({ hostId: z.string().min(1), mode: z.enum(['accept-edits', 'auto', 'full']), needs: z.array(z.enum(['vision', 'long_context'])).max(2) }).strict(), output: z.any() },
   // The change log: apply now, or preview, propose, apply a proposal, discard, undo.
   'changes.list': {
     input: z.object({ status: z.array(z.enum(['proposed', 'applied', 'undone', 'discarded'])).optional(), before: z.number().int().optional(), limit: z.number().int().optional() }).strict(),
@@ -163,6 +170,10 @@ export const rpcContract = defineRpcContract({
         looking: z.string().max(300).optional(),
         /** A machine (Cloudroom host id) the question is about: Ask reads its catalog. */
         machineId: z.string().max(100).optional(),
+        /** The thread on screen, if any: wins only a tie between threads of the same name. */
+        selectedId: z.string().max(100).optional(),
+        /** The thread the person picked when Ask asked which one. */
+        pickedId: z.string().max(100).optional(),
       })
       .strict(),
     output: z.any(),
@@ -348,13 +359,22 @@ export function sdkPort(bb: RoomPluginApi, clock: Clock = systemClock): Cloudroo
         bb.sdk.threads.events.list({ threadId, types: ['system/provider-turn-watchdog'], order: 'desc', limit: '1' }),
         bb.sdk.threads.events.list({ threadId, types: ['item/started'], order: 'desc', limit: '1' }),
       ]);
-      // Is the newest item that started still open? Look for its completion after it.
-      const newest = started[0] as { seq?: unknown } | undefined;
-      const completed =
-        newest && typeof newest.seq === 'number'
-          ? await bb.sdk.threads.events.list({ threadId, types: ['item/completed'], afterSeq: String(newest.seq), order: 'asc', limit: '200' })
-          : [];
-      return { ...turnActivityFrom(progress[0], watchdog[0]), openItem: openItemFrom(started[0], completed) };
+      // Is the newest item that started still open? Read what came after it (its completion, or the
+      // end or replacement of its turn) in pages of at most 100, Cloudroom's limit.
+      const newest = started[0] as { seq?: unknown; data?: { item?: { id?: unknown } } } | undefined;
+      const after: unknown[] = [];
+      if (newest && typeof newest.seq === 'number') {
+        let from = newest.seq;
+        for (let page = 0; page < EVENT_PAGES; page++) {
+          const rows = (await bb.sdk.threads.events.list({ threadId, types: STEP_ENDS, afterSeq: String(from), order: 'asc', limit: String(EVENT_PAGE) })) as { seq?: unknown }[];
+          after.push(...rows);
+          if (rows.length < EVENT_PAGE || openItemFrom(started[0], after) === null) break;
+          const last = rows[rows.length - 1]?.seq;
+          if (typeof last !== 'number' || last <= from) break;
+          from = last;
+        }
+      }
+      return { ...turnActivityFrom(progress[0], watchdog[0]), openItem: openItemFrom(started[0], after) };
     },
     async latestTurnRequestId(threadId) {
       const rows = await bb.sdk.threads.events.list({ threadId, types: ['client/turn/requested'], order: 'desc', limit: '20' });
@@ -406,6 +426,12 @@ const PROGRESS_EVENTS = [
   'thread/compacted',
 ] as const;
 
+/** Cloudroom's most events per threads.events.list page, and how many pages a progress read may take. */
+const EVENT_PAGE = 100;
+const EVENT_PAGES = 50;
+/** What ends a step: its own completion, the end of its turn, or a newer turn that replaced it. */
+const STEP_ENDS = ['item/completed', 'turn/completed', 'system/thread/interrupted', 'client/turn/requested'] as const;
+
 const finite = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null);
 
 /** Read the newest progress event and the newest watchdog event of a thread into a `TurnActivity`. */
@@ -439,10 +465,14 @@ export function openItemFrom(started: unknown, completedAfter: unknown): OpenIte
   if (typeof id !== 'string' || id === '') return null;
   const kind = typeof s.data?.item?.type === 'string' ? s.data.item.type : null;
   if (kind !== null && MODEL_ITEMS.has(kind)) return null;
+  // Done when it completed, its turn ended (completed or interrupted), or a newer turn replaced it
+  // (a steer joins the running turn, so it doesn't).
   const done = Array.isArray(completedAfter)
     ? completedAfter.some((r) => {
-        const c = r as { type?: unknown; data?: { item?: { id?: unknown } } } | undefined;
-        return c?.type === 'item/completed' && c.data?.item?.id === id;
+        const c = r as { type?: unknown; data?: { item?: { id?: unknown }; target?: { kind?: unknown } } } | undefined;
+        if (c?.type === 'item/completed') return c.data?.item?.id === id;
+        if (c?.type === 'turn/completed' || c?.type === 'system/thread/interrupted') return true;
+        return c?.type === 'client/turn/requested' && c.data?.target?.kind !== 'steer';
       })
     : false;
   return done ? null : { id, kind, startedAt: finite(s.createdAt) };
@@ -545,7 +575,7 @@ export async function machineCatalogs(bb: RoomPluginApi): Promise<MachineCatalog
   }
   return Promise.all(
     hosts.map(async (h): Promise<MachineCatalog> => {
-      const base = { id: h.id, name: h.name?.trim() || h.id };
+      const base = { id: h.id, name: h.name?.trim() || 'Unnamed machine' };
       const phase = h.lifecycle?.phase ?? 'active';
       if (h.status !== 'connected') return { ...base, online: false, reason: `${base.name} is disconnected`, providers: [] };
       if (phase !== 'active') return { ...base, online: false, reason: `${base.name} is ${phase}`, providers: [] };
@@ -561,7 +591,7 @@ export async function machineCatalogs(bb: RoomPluginApi): Promise<MachineCatalog
           try {
             const r = (await bb.sdk.providers.models({ hostId: h.id, providerId: p.id, signal: AbortSignal.timeout(5000) })) as {
               modelLoadError?: { code: string; hostUnavailable?: string } | null;
-              providers?: { id: string; available?: boolean; capabilities?: { modelCatalogScope?: 'host' | 'workspace' } }[];
+              providers?: { id: string; available?: boolean; capabilities?: { modelCatalogScope?: 'host' | 'workspace'; permissionModes?: string[] } }[];
               models?: { model: string; displayName?: string; isDefault?: boolean }[];
               selectedOnlyModels?: { model: string; displayName?: string; isDefault?: boolean }[];
             };
@@ -574,6 +604,7 @@ export async function machineCatalogs(bb: RoomPluginApi): Promise<MachineCatalog
               ...row,
               available: entry ? entry.available !== false : true,
               scope: entry?.capabilities?.modelCatalogScope ?? null,
+              modes: entry?.capabilities?.permissionModes ?? null,
               models: all.filter((m, i) => all.findIndex((x) => x.model === m.model) === i),
             };
           } catch {
@@ -584,6 +615,29 @@ export async function machineCatalogs(bb: RoomPluginApi): Promise<MachineCatalog
       return { ...base, online: true, reason: null, providers };
     }),
   );
+}
+
+/**
+ * Which harnesses on one machine could take a task now, read only: listed there and readable, with
+ * the permission mode, a model with the needs, and room in Optimus's lanes for Normal work.
+ */
+export function findCapacity(core: GovernorCore, m: MachineCatalog, mode: string, needs: string[]): CapacityFit[] {
+  const out = m.providers.map((p): CapacityFit => {
+    const no = (why: string): CapacityFit => ({ provider: p.id, name: p.name, ok: false, model: null, why });
+    if (!m.online) return no(m.reason ?? `${m.name} is offline`);
+    if (m.reason) return no(m.reason);
+    const bad = needsAttention(p);
+    if (bad) return no(bad.error);
+    if (p.modes?.length && !p.modes.includes(mode)) return no(`${p.name} doesn't offer ${mode} permission on ${m.name}`);
+    const models = p.models.filter((x) => !x.selectedOnly);
+    const fitting = models.filter((x) => laneFits(core.db, { provider: p.id, model: x.model }, needs, { model: x.model }).ok);
+    if (!fitting.length) return no(`no model of ${p.name} there is known to have ${needs.map((n) => n.replace('_', ' ')).join(' and ')}`);
+    const now = core.clock.now();
+    const s = core.settings();
+    for (const x of fitting) if (core.laneCapacity({ provider: p.id, model: x.model }, '', 1, now, s, m.id).ok) return { provider: p.id, name: p.name, ok: true, model: x.model, why: `ready now on ${x.displayName ?? x.model}` };
+    return no('no room now for Normal work on its models');
+  });
+  return out.sort((a, b) => Number(b.ok) - Number(a.ok) || a.name.localeCompare(b.name));
 }
 
 // ------------------------------------------------------------------ plugin factory
@@ -633,6 +687,55 @@ export function refusePluginCaller(ctx: { readonly experimental_caller?: { reado
 }
 
 type AnyHandler = (input: unknown, ctx?: { readonly experimental_caller?: { readonly kind: string } }) => unknown;
+
+/** A Cloudroom machine as messages need it: its name and whether it is online. Never woken. */
+function machineRef(h: { id: string; name?: string | null; status?: string; lifecycle?: { phase?: string } | null }): MachineRef {
+  return { id: h.id, name: h.name?.trim() ?? '', online: h.status === 'connected' && (h.lifecycle?.phase ?? 'active') === 'active' };
+}
+
+/** The first list of machine names being read, per governor: callers wait for it, once. */
+const firstMachines = new WeakMap<GovernorCore, Promise<void>>();
+
+/**
+ * Cloudroom's machine names, so every message names a machine and never shows its id. Listed at
+ * most once a minute (hosts.list asks no machine anything). Only the first list is waited for (at
+ * most 3 s); later ones refresh in the background. A failed list keeps the last one.
+ */
+export async function knowMachines(bb: RoomPluginApi, core: GovernorCore, maxAgeMs = 60_000): Promise<void> {
+  const now = core.clock.now();
+  if (now - core.machinesReadAt >= maxAgeMs) {
+    core.machinesReadAt = now;
+    const read = Promise.race([(async () => bb.sdk.hosts.list())(), new Promise<never>((_, no) => setTimeout(() => no(new Error('timed out')), 3000).unref?.())])
+      .then((hosts) => {
+        core.machines = hosts.map(machineRef);
+      })
+      .catch(() => undefined);
+    if (!firstMachines.has(core)) firstMachines.set(core, read);
+  }
+  await firstMachines.get(core);
+}
+
+/** A page of the log with each machine named: details written before a name was known show no id. */
+function namedLogs<P extends { events: { detail: string | null }[] }>(page: P, machines: readonly MachineRef[]): P {
+  return { ...page, events: page.events.map((e) => (e.detail ? { ...e, detail: nameMachines(e.detail, machines) } : e)) };
+}
+
+/** Every handler or command first makes sure the machine names are fresh. */
+function withMachineNames<H extends object>(know: () => Promise<void>, handlers: H): H {
+  const out: Record<string, unknown> = {};
+  for (const [name, h] of Object.entries(handlers as Record<string, unknown>)) {
+    if (typeof h === 'function')
+      out[name] = async (...args: unknown[]) => {
+        await know();
+        return (h as (...a: unknown[]) => unknown)(...args);
+      };
+    else if (h && typeof h === 'object' && typeof (h as { run?: unknown }).run === 'function') {
+      const run = (h as { run: (...a: unknown[]) => unknown }).run;
+      out[name] = { ...h, run: async (...args: unknown[]) => (await know(), run(...args)) };
+    } else out[name] = h;
+  }
+  return out as H;
+}
 
 function guardWrites<H extends object>(handlers: H): H {
   const all = handlers as unknown as Record<string, AnyHandler>;
@@ -694,12 +797,40 @@ export function createPlugin(options: PluginOptions = {}) {
     const readMachines = (refresh: boolean) => {
       const now = clock.now();
       if (!refresh && machinesRead && now - machinesRead.at < 60_000) return machinesRead.value;
-      const value = machineCatalogs(bb).then((machines) => ({ readAt: clock.now(), machines }));
+      const value = machineCatalogs(bb).then((machines) => {
+        core.machines = machines.map((m) => ({ id: m.id, name: m.name, online: m.online }));
+        core.machinesReadAt = clock.now();
+        return { readAt: clock.now(), machines };
+      });
       machinesRead = { at: now, value };
       value.catch(() => {
         if (machinesRead?.value === value) machinesRead = null;
       });
       return value;
+    };
+    /** Every thread Cloudroom lists (pages of 200, up to 2000), by id: a row that moved up mid-read appears once. */
+    const readThreads = async (archived: boolean, cap = 2000) => {
+      const PAGE = 200;
+      const byId = new Map<string, ListedThread>();
+      let full = true;
+      for (let offset = 0; offset < cap && full; offset += PAGE) {
+        const page = (await bb.sdk.threads.list({ archived, sort: 'updated', limit: PAGE, offset } as Parameters<typeof bb.sdk.threads.list>[0])) as unknown as ListedThread[];
+        for (const t of page) if (!byId.has(t.id)) byId.set(t.id, t);
+        full = page.length === PAGE;
+      }
+      for (const t of byId.values()) if (t.title ?? t.titleFallback) core.listedTitles.set(t.id, (t.title ?? t.titleFallback)!);
+      return [...byId.values()];
+    };
+
+    const seenOf = (t: ListedThread): SeenThread => ({ id: t.id, title: t.title ?? t.titleFallback ?? null, status: t.status, providerId: t.providerId, model: t.model ?? null, parentThreadId: t.parentThreadId ?? null });
+    /** What a change saved for each thread it set the priority or preset of, read back from the record. */
+    const readback = (change: { ops: unknown[] } | null) => {
+      if (!change) return [];
+      const ids = [...new Set((change.ops as { kind: string; threadId?: string }[]).filter((o) => (o.kind === 'threadPriority' || o.kind === 'threadPreset') && o.threadId).map((o) => o.threadId!))];
+      return ids.map((id) => {
+        const c = db.prepare(`SELECT title, priority, preset FROM thread_class WHERE thread_id = ?`).get(id) as { title: string | null; priority: number; preset: string | null } | undefined;
+        return { threadId: id, title: c?.title ?? core.listedTitles.get(id) ?? 'A thread', priority: c ? PRIORITY_NAMES[c.priority as Priority] : null, preset: c?.preset ? (getPreset(db, c.preset)?.name ?? c.preset) : null };
+      });
     };
     const threadTitle = (id: string) => (db.prepare(`SELECT title FROM thread_class WHERE thread_id = ?`).get(id) as { title: string | null } | undefined)?.title ?? 'A thread';
     const changeResult = async <T>(f: () => Promise<T> | T) => {
@@ -794,6 +925,7 @@ export function createPlugin(options: PluginOptions = {}) {
       async start(signal) {
         while (!signal.aborted) {
           try {
+            await knowMachines(bb, core, 5 * 60_000);
             await core.tick();
             changed();
           } catch (err) {
@@ -949,11 +1081,15 @@ export function createPlugin(options: PluginOptions = {}) {
         const held = new Map<string, { governed: 'running' | 'waiting' | 'stopping'; since: number }>();
         for (const l of db.prepare(`SELECT thread_id, status, acquired_at FROM leases`).all() as { thread_id: string; status: string; acquired_at: number }[])
           held.set(l.thread_id, { governed: l.status === 'preempting' ? 'stopping' : 'running', since: l.acquired_at });
-        for (const w of db.prepare(`SELECT thread_id, first_seen_at FROM waiters`).all() as { thread_id: string; first_seen_at: number }[])
+        const waitReason = new Map<string, string | null>();
+        for (const w of db.prepare(`SELECT thread_id, first_seen_at, reason FROM waiters`).all() as { thread_id: string; first_seen_at: number; reason: string | null }[]) {
           if (!held.has(w.thread_id)) held.set(w.thread_id, { governed: 'waiting', since: w.first_seen_at });
+          waitReason.set(w.thread_id, w.reason);
+        }
         type C = { title: string | null; provider: string | null; model: string | null; priority: number; preset: string | null; host_id: string | null };
         const row = (id: string, t: Partial<ListedThread> | null) => {
           core.listedThreads.add(id);
+          if (t?.title ?? t?.titleFallback) core.listedTitles.set(id, (t.title ?? t.titleFallback)!);
           const c = classOf.get(id) as C | undefined;
           const h = held.get(id);
           return {
@@ -970,6 +1106,10 @@ export function createPlugin(options: PluginOptions = {}) {
             governed: h?.governed ?? null,
             since: h?.since ?? null,
             hostId: t?.environmentHostId ?? c?.host_id ?? null,
+            // Cloudroom waits on the person (a question or a permission to grant).
+            needsYou: (t as { hasPendingInteraction?: boolean } | null)?.hasPendingInteraction === true,
+            reason: h?.governed === 'waiting' ? (waitReason.get(id) ?? null) : null,
+            permissionMode: core.threadPermissionMode(id),
           };
         };
         const seen = new Set(listed.map((t) => t.id));
@@ -989,6 +1129,30 @@ export function createPlugin(options: PluginOptions = {}) {
         return { threads: [...listed.map((t) => row(t.id, t)), ...extra], more };
       },
       'machines.catalog': ({ refresh }) => readMachines(refresh === true),
+      'machines.names': () => ({ machines: core.machines }),
+      'threads.machines': async ({ threadId, hostId: listedHost, provider, model }) => {
+        const c = db.prepare(`SELECT provider, model, host_id FROM thread_class WHERE thread_id = ?`).get(threadId) as { provider: string | null; model: string | null; host_id: string | null } | undefined;
+        // Its model: Optimus's record, else the one the thread list gave the page, else Cloudroom's thread.
+        let lane = c?.provider ? { provider: c.provider, model: c.model } : provider ? { provider, model: model ?? null } : null;
+        // Its machine: Optimus's record, else the one the thread list gave the page, else Cloudroom's thread.
+        let hostId = c?.host_id ?? listedHost ?? null;
+        if (!lane || !hostId) {
+          const t = (await Promise.resolve()
+            .then(() => bb.sdk.threads.get({ threadId }))
+            .catch(() => null)) as { providerId?: string | null; model?: string | null; environmentHostId?: string | null } | null;
+          if (!lane && t?.providerId) lane = { provider: t.providerId, model: t.model ?? null };
+          hostId ??= t?.environmentHostId ?? null;
+        }
+        const read = await readMachines(false);
+        if (!lane) return { lane: null, mode: null, machines: [] };
+        const mode = core.threadPermissionMode(threadId);
+        return { lane, mode, machines: threadFits(read.machines, lane, mode, hostId) };
+      },
+      'machines.findCapacity': async ({ hostId, mode, needs }) => {
+        const m = (await readMachines(false)).machines.find((x) => x.id === hostId);
+        if (!m) return { machine: null, harnesses: [] };
+        return { machine: { id: m.id, name: m.name, online: m.online }, harnesses: findCapacity(core, m, mode, needs) };
+      },
       'threads.modelChoices': ({ threadId }) => modelChoices(core, threadId),
       'threads.chooseModel': async ({ threadId, provider, model }) => {
         // Checked again now: the machine, its list, the room and the permission mode may have changed.
@@ -1025,7 +1189,7 @@ export function createPlugin(options: PluginOptions = {}) {
         const live = await Promise.all(
           threadIds.map(async (threadId) => {
             try {
-              const rows = await bb.sdk.threads.events.list({ threadId, types: ['item/started', 'item/completed'], order: 'desc', limit: '40' });
+              const rows = await bb.sdk.threads.events.list({ threadId, types: ['item/started', 'item/completed', 'turn/completed', 'system/thread/interrupted', 'client/turn/requested'], order: 'desc', limit: '40' });
               return [threadId, liveFrom(rows as ItemEvent[])] as const;
             } catch {
               return [threadId, null] as const;
@@ -1044,23 +1208,34 @@ export function createPlugin(options: PluginOptions = {}) {
           throw err;
         }
       },
-      'changes.apply': (input) =>
-        changeResult(() =>
+      'changes.apply': async (input) => {
+        const r = await changeResult(() =>
           'id' in input ? applyProposed(core, input.id) : applyNew(core, { title: input.title, ops: input.ops as ChangeOp[], note: input.note ?? null, who: 'you', source: 'page' } satisfies NewChange),
-        ),
+        );
+        // What was saved, read back: the page says it from the record, not from what was asked.
+        return { ...r, readback: r.ok ? readback(r.change as { ops: unknown[] } | null) : [] };
+      },
       'changes.discard': ({ id }) => changeResult(() => discard(core, id)),
       'changes.undo': ({ id }) => changeResult(() => undo(core, id)),
-      'logs.query': (q) => ({ ...queryLogs(db, q), groups: Object.entries(LOG_GROUPS).map(([id, g]) => ({ id, name: g.name })) }),
-      ask: async ({ text, history, looking, machineId }) => {
+      'logs.query': (q) => ({ ...namedLogs(queryLogs(db, q), core.machines), groups: Object.entries(LOG_GROUPS).map(([id, g]) => ({ id, name: g.name })) }),
+      ask: async ({ text, history, looking, machineId, selectedId, pickedId }) => {
         // An unknown machine, or a catalog that can't be read, just gives Ask no note.
         const m = machineId ? (await readMachines(false).catch(() => null))?.machines.find((x) => x.id === machineId) : undefined;
-        const answer = await ask(core, complete, text, (history ?? []) as AskTurn[], { by: 'you' }, looking ?? null, m ? machineSummary(m) : null);
+        // Every thread the person can see, idle ones too, so a name is found wherever it is; archived ones only to say so.
+        const [visible, archived] = await Promise.all([readThreads(false).catch(() => [] as ListedThread[]), readThreads(true, 200).catch(() => [] as ListedThread[])]);
+        for (const t of visible) core.listedThreads.add(t.id);
+        const answer = await ask(core, complete, text, (history ?? []) as AskTurn[], { by: 'you' }, looking ?? null, m ? machineSummary(m) : null, {
+          visible: visible.map(seenOf),
+          archived: archived.map(seenOf),
+          selected: selectedId ?? null,
+          picked: pickedId ?? null,
+        });
         if (answer.change) changed();
         return answer;
       },
       simulate: (change) => simulate(core, change as Change),
     };
-    bb.rpc.register(rpcContract, guardWrites(handlers));
+    bb.rpc.register(rpcContract, guardWrites(withMachineNames(() => knowMachines(bb, core), handlers)));
 
     bb.cli.register(buildCli(bb, core, clock, hostProviders, complete));
   };
@@ -1122,7 +1297,7 @@ export function buildCli(bb: RoomPluginApi, core: GovernorCore, clock: Clock, ho
     summary: 'Per-model thread caps, pacing, budgets and P0 reserve',
     description:
       'Every thread start passes through the governor automatically. Use these commands to see capacity, set a thread\'s tier, or start a thread at a chosen tier.',
-    commands: {
+    commands: withMachineNames(() => knowMachines(bb, core), {
       status: cliCommand({
         summary: 'Slots, waiting threads and budget use per model',
         options: { json: { type: 'boolean', description: 'Print JSON' } },
@@ -1257,10 +1432,10 @@ export function buildCli(bb: RoomPluginApi, core: GovernorCore, clock: Clock, ho
           for (const p of ps) {
             const used = p.reading?.utilization != null ? ` · ${(p.reading.utilization * 100).toFixed(1)}% used` : p.reading ? ` · ${p.reading.words}` : '';
             lines.push(
-              `${p.key}${p.email ? ` (${p.email})` : ''} · ${p.kind}${used} · ${p.running} running`,
+              `${p.kind === 'account' ? poolWords(p.key, core.machines) : p.key}${p.email ? ` (${p.email})` : ''} · ${p.kind}${used} · ${p.running} running`,
               `  ${p.note}`,
               `  lanes: ${p.lanes.map((l) => `${l.id} (${l.provider}/${l.model})`).join(', ')}`,
-              ...(p.hosts.some((h) => h !== '') ? [`  machines: ${p.hosts.map((h) => h || 'this server').join(', ')}`] : []),
+              ...(p.hosts.some((h) => h !== '') ? [`  machines: ${machineNames(p.hosts, core.machines)}`] : []),
             );
           }
           return { exitCode: 0, stdout: `${lines.join('\n')}\n` };
@@ -1279,14 +1454,14 @@ export function buildCli(bb: RoomPluginApi, core: GovernorCore, clock: Clock, ho
         },
         run({ options }, ctx) {
           const threadId = options.thread === 'self' ? ctx.threadId : options.thread;
-          const page = queryLogs(db, {
+          const page = namedLogs(queryLogs(db, {
             groups: options.group ? options.group.split(',').map((x) => x.trim()).filter(Boolean) : undefined,
             threadId: threadId || undefined,
             policyId: options.lane || undefined,
             text: options.find || undefined,
             before: options.before ? Number(options.before) : undefined,
             limit: options.limit ? Number(options.limit) : 30,
-          });
+          }), core.machines);
           if (options.json) return json(page);
           const lines = page.events.map((e) => `#${e.id} ${new Date(e.at).toISOString()} ${e.kind}${e.title ? ` "${e.title}"` : e.thread_id ? ` ${e.thread_id}` : ''}${e.detail ? `: ${e.detail}` : ''}`);
           lines.push(`${page.total} match${page.nextBefore ? `; next page: --before ${page.nextBefore}` : ''}`);
@@ -1404,7 +1579,7 @@ export function buildCli(bb: RoomPluginApi, core: GovernorCore, clock: Clock, ho
           const e = await explainThread(core, threadId);
           if (options.json) return json(e);
           const lines = [e.summary];
-          for (const p of e.policies) lines.push(`  ${p.admits ? 'ok  ' : 'held'} ${p.name} (${p.kind}: ${p.pool})${p.reason ? `: ${p.reason}` : ''}`);
+          for (const p of e.policies) lines.push(`  ${p.admits ? 'ok  ' : 'held'} ${p.name} (${p.kind}: ${nameMachines(p.kind === 'account' ? poolWords(p.pool, core.machines) : p.pool, core.machines)})${p.reason ? `: ${p.reason}` : ''}`);
           for (const a of e.alternatives) lines.push(`  ${a.ok ? 'could move to' : 'not'} ${a.lane.model ? `${a.lane.provider}:${a.lane.model}` : a.lane.provider}: ${a.why}`);
           return { exitCode: 0, stdout: `${lines.join('\n')}\n` };
         },
@@ -1665,7 +1840,7 @@ export function buildCli(bb: RoomPluginApi, core: GovernorCore, clock: Clock, ho
           return { exitCode: 0, stdout: `stopped and archived ${done.length} threads${done.length ? `: ${done.join(' ')}` : ''}\n` };
         },
       }),
-    },
+    }),
   });
 }
 

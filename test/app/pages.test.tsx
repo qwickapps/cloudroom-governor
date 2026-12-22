@@ -120,10 +120,10 @@ describe('review of 26869d8 (PR #20)', () => {
     const listed = [makeThreadResponse({ id: 'nowhere', title: 'Unplaced work', status: 'idle' })];
     await open('threads/nowhere', await backend({ listed, ...machineFleet() }));
     const focus = (await screen.findByRole('heading', { level: 2, name: 'Unplaced work' })).closest('section')!;
-    await waitFor(() => expect(focus.textContent).toContain('Machine unknown'));
-    // #23: the compact status names no machine as its own.
+    await waitFor(() => expect(focus.textContent).toContain('On an unknown machine'));
+    // #23: the compact status names no machine as its own (#36: in the same words).
     const status = await screen.findByTestId('thread-machine-status');
-    expect(status.textContent).toContain("This thread's machine isn't known.");
+    expect(status.textContent).toContain('It runs on an unknown machine.');
     for (const name of ['Machine A', 'Machine B', 'Machine C']) expect(status.textContent).not.toContain(name);
   });
 
@@ -484,10 +484,11 @@ describe('overview', () => {
     const view = await open('', b);
     await screen.findByTestId('optimus-overview');
     expect(screen.getByRole('heading', { level: 1 }).textContent).toMatch(/4 threads running\. 1 is waiting\./);
-    // Codex's account windows, read live, with a bar each.
-    await waitFor(() => expect(screen.getByText('Codex this week')).toBeTruthy());
-    expect(screen.getByText('Codex 5-hour window')).toBeTruthy();
+    // Codex's account, read live: one row (#36), its fuller window drawn, each window's use said once.
+    const accounts = await screen.findByRole('list', { name: 'Accounts' });
+    await waitFor(() => expect(within(accounts).getByText('Codex')).toBeTruthy());
     expect(screen.getAllByRole('img', { name: /Codex this week: 40% used/ }).length).toBe(1);
+    expect(within(accounts).getByText(/This week: 40% used.* · 5-hour window: 20% used/)).toBeTruthy();
     // The local lane shows its slots, all four busy.
     expect(screen.getByRole('img', { name: '4 of 4 slots busy' })).toBeTruthy();
     // pi had no policy and got one by itself; nothing listed as not governed for it.
@@ -548,7 +549,8 @@ describe('threads', () => {
     // A list line in plain words, not policy and priority names.
     expect(screen.getAllByText(/^Waiting (a moment|\d+ min) for room/).length).toBeGreaterThan(0);
     expect(screen.getByText('What you can do')).toBeTruthy();
-    fireEvent.change(screen.getByLabelText('Priority'), { target: { value: '0' } });
+    // #35: priority is a radio group in Standing settings.
+    fireEvent.click(within(screen.getByRole('radiogroup', { name: 'Priority' })).getByRole('radio', { name: 'Urgent' }));
     await waitFor(() => expect(view.inspection.rpcCalls.some((c) => c.method === 'changes.apply')).toBe(true));
     await waitFor(() => expect(screen.getByRole('status').textContent).toMatch(/Priority is Urgent now/));
     const changes = (await b.host.harness.callRpc('changes.list', {})) as { changes: { id: number; title: string; canUndo: boolean }[] };
@@ -593,15 +595,22 @@ describe('live threads (Raaj, Dec 19: "a live view of the thread\'s activity, wi
     const view = await open('threads/w', b);
     await screen.findByTestId('optimus-threads');
     const list = screen.getByRole('list', { name: 'Threads, live' });
-    await within(list).findByText(/^Running tests · (a moment|\d+ min)$/);
+    await within(list).findByText(/^Running unit tests · (a moment|\d+ min)$/);
     expect(within(list).getByText('Step 2 of 3: Fix the parser')).toBeTruthy();
     // The thread's page: a running feed of its newest items, its last words among them, that keeps
     // up as the thread works (read every few seconds), and a way into the thread itself.
     const feed = await screen.findByRole('list', { name: 'Its newest activity' });
-    await within(feed).findByText('Running tests');
+    await within(feed).findByText('Running unit tests');
     expect(within(feed).getByText("Said: I've found the flaky test.")).toBeTruthy();
     events.w.push(item('item/started', 4, { type: 'fileChange', id: 'f1', changes: [{ path: 'src/parser.ts' }] }));
     await within(feed).findByText('Editing parser.ts', {}, { timeout: 8000 });
+    // #36: once the command and the edit complete, neither reads as still going.
+    events.w.push(item('item/completed', 5, { type: 'commandExecution', id: 'c1', command: 'npx vitest run test/parser.test.ts', status: 'completed' }));
+    events.w.push(item('item/completed', 6, { type: 'fileChange', id: 'f1', status: 'completed', changes: [{ path: 'src/parser.ts', kind: 'update', diffStats: { added: 30, removed: 2 } }] }));
+    await within(feed).findByText('Edited parser.ts +30 -2', {}, { timeout: 8000 });
+    expect(within(feed).getByText('Ran unit tests')).toBeTruthy();
+    // The words of a line, not the screen-reader label of a step that is still open ("Running: ").
+    expect(within(feed).queryByText(/^Running [a-z]/)).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Open thread' }));
     fireEvent.click(within(list).getByRole('button', { name: 'Open Fix the flaky delivery test' }));
     expect(view.inspection.navigateCalls.filter((c) => c.method === 'toThread')).toEqual([
@@ -775,7 +784,7 @@ describe("what failed on Raaj's install of 0.6.5 (Dec 19)", () => {
     const list = await screen.findByRole('list', { name: 'Threads, live' });
     await within(list).findByRole('button', { name: /^Write the release notes/ });
     expect(within(list).getByRole('button', { name: /^Fix the flaky delivery test/ })).toBeTruthy();
-    expect(screen.getByText('2 threads · 1 busy')).toBeTruthy();
+    expect(screen.getByText('2 threads · 1 running')).toBeTruthy();
     // Busy first, then idle.
     const names = within(list).getAllByRole('button', { name: /^(Write|Fix)/ }).map((x) => x.textContent ?? '');
     expect(names[0]).toMatch(/^Fix/);
@@ -784,7 +793,7 @@ describe("what failed on Raaj's install of 0.6.5 (Dec 19)", () => {
     await open('threads/idle1', b);
     await screen.findByRole('heading', { level: 2, name: 'Write the release notes' });
     // The title shows from the list at once; the controls come with the thread's details.
-    fireEvent.change(await screen.findByLabelText('Priority'), { target: { value: '1' } });
+    fireEvent.click(within(await screen.findByRole('radiogroup', { name: 'Priority' })).getByRole('radio', { name: 'Normal' }));
     await waitFor(() => expect(screen.getByRole('status').textContent).toMatch(/Priority is /));
     const presets = (await b.host.harness.callRpc('presets.list', null)) as { presets: { id: string }[] };
     fireEvent.change(screen.getByLabelText('Preset'), { target: { value: presets.presets[0]!.id } });
@@ -815,7 +824,7 @@ describe("what failed on Raaj's install of 0.6.5 (Dec 19)", () => {
   it('shows the newest-threads notice at the cap, and finds a thread past the first 200 rows by search (review of d49d066)', { timeout: 60_000 }, async () => {
     const many = Array.from({ length: 2001 }, (_, i) => ({ ...makeThreadResponse({ id: `t${i}`, title: `Thread number ${i}`, status: 'idle' }), lastActivityAt: 5000 - i }));
     await open('threads/t0', await backend({ listed: many }));
-    expect(await screen.findByText(/^The 2000 newest threads · /, {}, { timeout: 20_000 })).toBeTruthy();
+    expect(await screen.findByText(/^The 2000 newest threads/, {}, { timeout: 20_000 })).toBeTruthy();
     fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'Thread number 1234' } });
     const list = screen.getByRole('list', { name: 'Threads, live' });
     await waitFor(() => expect(within(list).getAllByRole('button', { name: /^Open / }).map((x) => x.getAttribute('aria-label'))).toEqual(['Open Thread number 1234']));
@@ -850,7 +859,7 @@ describe("what failed on Raaj's install of 0.6.5 (Dec 19)", () => {
     b.listed.push({ ...makeThreadResponse({ id: 'u2000', title: 'Job 2000', status: 'idle' }), model: null });
     expect(((await b.host.harness.callRpc('threads.all', null)) as { more: boolean }).more).toBe(true);
     await open('threads', b);
-    await screen.findByText('The 2000 newest threads · 0 busy', {}, { timeout: 8000 });
+    await screen.findByText('The 2000 newest threads', {}, { timeout: 8000 });
     fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'no such job' } });
     expect(screen.getByText('No thread matches among the 2000 newest.')).toBeTruthy();
   }, 20_000);

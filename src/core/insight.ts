@@ -22,7 +22,7 @@ export interface PoolInfo {
   hosts: string[];
   /** The policies (lanes) that draw on it. */
   lanes: { id: string; name: string; provider: string; model: string }[];
-  reading: { state: 'ok' | 'stale' | 'unavailable'; observedAt: number | null; /** Null when the use isn't known: no good reading, or none recorded. */ utilization: number | null; words: string } | null;
+  reading: { state: 'ok' | 'stale' | 'unavailable'; observedAt: number | null; /** Null when the use isn't known: no good reading, or none recorded. */ utilization: number | null; words: string; resetsAt: number | null } | null;
   /** Threads running on it now, through any lane. */
   running: number;
   /** In plain words, what the pool is and how it is treated. */
@@ -72,7 +72,16 @@ export function pools(core: GovernorCore, now = core.clock.now()): PoolInfo[] {
           email,
           hosts: [],
           lanes: [],
-          reading: q ? { state: q.state, observedAt: q.observedAt, utilization: q.measured ? q.utilization : null, words: q.windows.length ? q.windows.map((w) => windowWords(q, w, now)).join(', ') : 'usage not read' } : null,
+          reading: q
+            ? {
+                state: q.state,
+                observedAt: q.observedAt,
+                utilization: q.measured ? q.utilization : null,
+                words: q.windows.length ? q.windows.map((w) => windowWords(q, w, now)).join(', ') : 'usage not read',
+                // When its fullest window resets: the one its use is judged by.
+                resetsAt: [...q.windows].filter((w) => w.applies).sort((a, b) => b.used - a.used)[0]?.resetsAt ?? null,
+              }
+            : null,
           running: 0,
           note: KIND_NOTE[kind],
         };

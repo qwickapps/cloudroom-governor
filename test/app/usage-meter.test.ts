@@ -12,7 +12,7 @@ const win = (over: Record<string, unknown> = {}) => ({
 });
 const quota = (over: Record<string, unknown> = {}) => ({
   provider: 'claude-code', state: 'ok', observedAt: NOW - 5 * 60_000, error: null, windows: [win()], utilization: 0.4, unpacedUtilization: 0.4,
-  paceMaxPriority: 3, paceReason: null, tightest: null, throttled: false, email: 'work@example.com', machines: ['', 'mac-1'], ...over,
+  paceMaxPriority: 3, paceReason: null, tightest: null, throttled: false, email: 'work@example.com', machines: ['', 'host_mac1'], ...over,
 });
 const policy = (over: Record<string, unknown> = {}) =>
   ({
@@ -20,13 +20,14 @@ const policy = (over: Record<string, unknown> = {}) =>
     active: 1, poolKind: 'account', utilization: 0, budgetNote: null, holdReason: null, quota: quota(), sharedBusy: 1, openSlots: 4, urgentOnlySlots: 1, holdKind: null,
     admits: [true, true, true, true], ...over,
   }) as never;
-const rows = (...p: unknown[]) => accountRows({ policies: p } as unknown as StatusSnapshot);
+// Machines by name (#36): ids never show.
+const rows = (...p: unknown[]) => accountRows({ policies: p } as unknown as StatusSnapshot, [{ id: 'host_mac1', name: 'mac-1', online: true }]);
 
 describe('usage meter rows (#22)', () => {
   it('shows account, machine, window, reset, read time and source', () => {
     const r = rows(policy())[0]!;
     expect(r.name).toMatch(/this week/);
-    expect(r.sub).toMatch(/work@example\.com/);
+    expect(r.who).toMatch(/work@example\.com/);
     expect(r.sub).toMatch(/Cloudroom server and mac-1/);
     expect(r.sub).toMatch(/read 5m ago/);
     expect(r.sub).toMatch(/reported by Cloudroom/);

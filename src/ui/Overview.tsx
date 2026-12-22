@@ -5,13 +5,22 @@ import { ChangeCard } from './ChangeCard.js';
 import { useAsk } from './OptimusAsk.js';
 import { ago, at, count, usedPct, when } from './format.js';
 import { isRoute } from '../core/upstreams.js';
-import { Card, ErrorNote, Loading, UsageBar, useGov, useLive, type Go } from './shared.js';
+import { accountWords, machineNames, type MachineRef } from '../core/machines.js';
+import { Card, ErrorNote, Loading, UsageBar, useDetails, useGov, useLive, useMachineRefs, type Go } from './shared.js';
 
 type Tone = 'ok' | 'warn' | 'bad' | 'quiet';
 
 export interface AccountRow {
   key: string;
+  /** The account (or lane) the row belongs to: an account's windows share one. */
+  group: string;
+  /** Who the account is, in words: "Codex · dev@example.com", "Codex on Studio Mac", or the lane's name. */
+  who: string;
+  /** The window in words ("this week"), or null for a lane with no account. */
+  window: string | null;
   name: string;
+  /** The secondary lines, shown under Details; `sub` is them in one line. */
+  lines: string[];
   sub: string;
   kind: 'window' | 'slots' | 'tokens' | 'unverified';
   used: number;
@@ -38,27 +47,16 @@ function windowName(label: string): { name: string; weekly: boolean; order: numb
   return { name: `${label} window`, weekly: false, order: 2 };
 }
 
-/** "the Cloudroom server and mac-1" for the machines an account is read on. */
-function machineWords(machines: string[]): string {
-  const names = machines.map((m) => (m === '' ? 'Cloudroom server' : m));
-  return names.length <= 1 ? (names[0] ?? '') : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
-}
-
-/** Which account a reading is, where it is read, when, and from where. */
-function accountWhere(q: NonNullable<PolicyStats['quota']>): string {
+/** Where a reading comes from, in short lines: what it is and when it was read, and on which machines (by name). */
+function accountWhere(q: NonNullable<PolicyStats['quota']>, machines: readonly MachineRef[]): string[] {
   return [
-    'Account quota',
-    q.email ?? providerLabel(q.provider),
-    q.machines.length ? `on ${machineWords(q.machines)}` : null,
-    q.observedAt ? `read ${ago(Date.now() - q.observedAt)} ago` : 'not read yet',
-    'reported by Cloudroom',
-  ]
-    .filter(Boolean)
-    .join(' · ');
+    `Account quota, ${q.observedAt ? `read ${ago(Date.now() - q.observedAt)} ago` : 'not read yet'}, reported by Cloudroom`,
+    q.machines.length ? `Read on ${machineNames(q.machines, machines)}` : null,
+  ].filter((x): x is string => !!x);
 }
 
 /** One row per account window (counted once however many lanes spend it), then local and token lanes. */
-export function accountRows(snap: StatusSnapshot): AccountRow[] {
+export function accountRows(snap: StatusSnapshot, machines: readonly MachineRef[] = []): AccountRow[] {
   const rows: AccountRow[] = [];
   const seen = new Map<string, AccountRow>();
   const lanesOf = new Map<string, string[]>();
@@ -75,9 +73,11 @@ export function accountRows(snap: StatusSnapshot): AccountRow[] {
         if (seen.has(key)) continue;
         const pace = w.pace ? Math.max(0, Math.min(1, w.pace.allowance / 100)) : null;
         const projected = w.projected !== null ? Math.min(1.2, w.projected) : null;
-        let state = `${usedPct(w.used)} used`;
-        let tone: Tone = 'quiet';
-        let left = `${usedPct(w.used)} used${projected !== null ? `, about ${usedPct(Math.min(projected, 1.5))} by the reset` : ''}`;
+        // The use is said once, in `left`: the state says how it stands, not the number again.
+        let state = w.used >= 0.9 ? 'Nearly used up' : 'Room left';
+        let tone: Tone = w.used >= 0.9 ? 'warn' : 'quiet';
+        // The forecast only when it says something new: not the same number again.
+        let left = `${usedPct(w.used)} used${projected !== null && usedPct(Math.min(projected, 1.5)) !== usedPct(w.used) ? `, about ${usedPct(Math.min(projected, 1.5))} by the reset` : ''}`;
         let reset = w.resetsAt ? `Resets ${at(w.resetsAt)}` : 'Reset time unknown';
         let known = true;
         if (q.state === 'stale') {
@@ -103,10 +103,15 @@ export function accountRows(snap: StatusSnapshot): AccountRow[] {
             tone = 'warn';
           }
         }
+        const who = accountWords(q.provider, machines);
         const row: AccountRow = {
           key,
-          name: `${providerLabel(q.provider)}${w.model ? ` ${modelLabel(w.model)}` : ''} ${wn.name}`,
-          sub: `${accountWhere(q)}${q.state === 'stale' ? ' · using the token budget meanwhile' : q.throttled ? ' · the provider paused usage checks' : ''}`,
+          group: q.provider,
+          who: q.email && !who.includes(q.email) ? `${who} · ${q.email}` : who,
+          window: `${w.model ? `${modelLabel(w.model)}, ` : ''}${wn.name}`,
+          name: `${who}${w.model ? ` ${modelLabel(w.model)}` : ''} ${wn.name}`,
+          lines: [...accountWhere(q, machines), ...(q.state === 'stale' ? ['Using the token budget meanwhile'] : q.throttled ? ['The provider paused usage checks'] : [])],
+          sub: '',
           kind: 'window',
           used: known ? w.used : 0,
           forecast: known ? projected : null,
@@ -127,15 +132,16 @@ export function accountRows(snap: StatusSnapshot): AccountRow[] {
   for (const r of rows) {
     const provider = r.key.split('|')[0]!;
     const lanes = lanesOf.get(provider) ?? [];
-    if (lanes.length) r.sub += ` · used by ${lanes.length > 3 ? `${lanes.slice(0, 3).join(', ')} and ${lanes.length - 3} more` : lanes.join(', ')}`;
+    if (lanes.length) r.lines.push(`Used by ${lanes.length > 3 ? `${lanes.slice(0, 3).join(', ')} and ${lanes.length - 3} more` : lanes.join(', ')}`);
   }
   rows.sort((a, b) => a.key.split('|')[0]!.localeCompare(b.key.split('|')[0]!) || a.order - b.order);
   for (const p of snap.policies) {
     if (!p.policy.enabled || (p.poolKind === 'account' && p.quota && p.quota.state !== 'unavailable' && p.quota.windows.length)) continue;
     // A harness's catch-all lane is a route: its models count against their sources, set in Settings.
     if (p.poolKind === 'unverified' && isRoute(p.policy)) continue;
-    rows.push(laneRow(p));
+    rows.push(laneRow(p, machines));
   }
+  for (const r of rows) r.sub = r.lines.join(' · ');
   return rows;
 }
 
@@ -156,15 +162,16 @@ function slotCapacity(p: PolicyStats): { left: string; state: string; tone: Tone
   return { left, state: 'Room for Normal work' + held, tone: 'ok' };
 }
 
-function laneRow(p: PolicyStats): AccountRow {
+function laneRow(p: PolicyStats, machines: readonly MachineRef[]): AccountRow {
   const busy = p.active;
   const max = p.policy.max_concurrent;
-  const base = { key: p.policy.id, name: p.policy.display_name, forecast: null, pace: null, weekly: false, order: 9, known: true };
+  const base = { key: p.policy.id, group: p.policy.id, who: p.policy.display_name, window: null, name: p.policy.display_name, forecast: null, pace: null, weekly: false, order: 9, known: true };
   // An account it could not read: no measured use to show, and no token-budget 0% in its place.
   if (p.poolKind === 'account' && p.quota)
     return {
       ...base,
-      sub: accountWhere(p.quota),
+      lines: accountWhere(p.quota, machines),
+      sub: '',
       kind: 'window',
       used: 0,
       known: false,
@@ -174,15 +181,16 @@ function laneRow(p: PolicyStats): AccountRow {
       tone: 'warn',
     };
   if (p.poolKind === 'unverified')
-    return { ...base, sub: "Account unknown · runs only when someone picks it", kind: 'unverified', used: max ? busy / max : 0, left: `${busy} of ${max} slots busy`, reset: 'Never used as a fallback', state: 'Say which account in Settings', tone: 'warn', slots: { busy, max } };
+    return { ...base, lines: ['Account unknown, so it runs only when someone picks it'], sub: '', kind: 'unverified', used: max ? busy / max : 0, left: `${busy} of ${max} slots busy`, reset: 'Never used as a fallback', state: 'Say which account in Settings', tone: 'warn', slots: { busy, max } };
   const cap = slotCapacity(p);
   if (p.poolKind === 'local')
-    return { ...base, sub: 'Your own machine · starts counted by Optimus, not account quota', kind: 'slots', used: max ? busy / max : 0, left: cap.left, reset: 'Always available', state: cap.state, tone: cap.tone, slots: { busy, max, kept: p.urgentOnlySlots } };
+    return { ...base, lines: ['Your own machine · starts counted by Optimus, not account quota'], sub: '', kind: 'slots', used: max ? busy / max : 0, left: cap.left, reset: 'Always available', state: cap.state, tone: cap.tone, slots: { busy, max, kept: p.urgentOnlySlots } };
   return {
     ...base,
     // The bar shows the budget; the slot sentence goes under the name, so a budget with room is not
     // read as a slot open to every tier.
-    sub: `${p.budgetNote ?? 'Its own token budget'} · ${cap.left}`,
+    lines: [p.budgetNote ?? 'Its own token budget', cap.left],
+    sub: '',
     kind: 'tokens',
     used: p.utilization,
     left: `${usedPct(p.utilization)} of its budget`,
@@ -192,10 +200,73 @@ function laneRow(p: PolicyStats): AccountRow {
   };
 }
 
+const TONE_RANK: Record<Tone, number> = { bad: 3, warn: 2, ok: 1, quiet: 0 };
+
+/** One account (or lane) as one row: its windows together, the one that binds first drawn. */
+export interface AccountCard {
+  key: string;
+  who: string;
+  /** The row drawn as the bar: the window in the worst state, then the fullest. */
+  main: AccountRow;
+  /** Its use, said once: each window's use, in one line. */
+  usage: string;
+  reset: string;
+  state: string;
+  tone: Tone;
+  /** The secondary lines, shown under Details. */
+  details: string[];
+}
+
+export function accountCards(rows: AccountRow[]): AccountCard[] {
+  const groups = new Map<string, AccountRow[]>();
+  for (const r of rows) groups.set(r.group, [...(groups.get(r.group) ?? []), r]);
+  return [...groups.entries()].map(([key, rs]) => {
+    const main = [...rs].sort((a, b) => TONE_RANK[b.tone] - TONE_RANK[a.tone] || Number(b.known) - Number(a.known) || b.used - a.used)[0]!;
+    const usage = rs.length === 1 || !rs[0]!.window ? main.left : rs.map((r) => `${r.window!.charAt(0).toUpperCase()}${r.window!.slice(1)}: ${r === main || !r.known ? r.left : `${usedPct(r.used)} used`}`).join(' · ');
+    const details = [...new Set(rs.flatMap((r) => r.lines))];
+    return { key, who: main.who, main, usage, reset: main.reset, state: main.state, tone: main.tone, details };
+  });
+}
+
+function AccountCardRow({ c }: { c: AccountCard }) {
+  const r = c.main;
+  const details = useDetails(c.who, c.details);
+  return (
+    <li className="op-pool">
+      <div className="op-pool-name">
+        <div className="op-h3 op-acc-who">{c.who}</div>
+      </div>
+      <div className="op-pool-bar">
+        {r.slots ? (
+          <div className="op-slots" role="img" aria-label={r.left}>
+            {Array.from({ length: Math.max(1, Math.min(r.slots.max, 16)) }, (_, i) => (
+              <span key={i} className={`op-slot${i < r.slots!.busy ? ' op-on' : i >= r.slots!.max - (r.slots!.kept ?? 0) ? ' op-kept' : ''}`} />
+            ))}
+          </div>
+        ) : r.known ? (
+          <UsageBar used={r.used} forecast={r.forecast} pace={r.pace} label={`${r.name}: ${r.left}`} />
+        ) : (
+          <div className="op-bar op-bar-unknown" role="img" aria-label={`${r.name}: ${r.left}`} />
+        )}
+        <div className="op-bar-foot">
+          <span>{c.usage}</span>
+          <span>{c.reset}</span>
+        </div>
+      </div>
+      <div className="op-pool-side">
+        <div className={`op-pool-state op-tone-${c.tone}`}>{c.state}</div>
+        {details.button}
+      </div>
+      {details.panel}
+    </li>
+  );
+}
+
 export function headline(snap: StatusSnapshot, rows: AccountRow[], pending: number): { status: string; tone: Tone; title: string; lead: string } {
   const { running, waiting } = snap.totals;
   const bad = rows.find((r) => r.tone === 'bad');
-  const warn = rows.find((r) => r.tone === 'warn' && r.kind === 'window');
+  // An account it couldn't read isn't ahead of pace: only measured use is.
+  const warn = rows.find((r) => r.tone === 'warn' && r.kind === 'window' && r.known);
   const status = bad ? `${bad.name}: ${bad.state.charAt(0).toLowerCase()}${bad.state.slice(1)}` : warn ? `Ahead of pace on ${warn.name}` : 'On pace';
   const tone: Tone = bad ? 'bad' : warn ? 'warn' : 'ok';
   const title =
@@ -221,9 +292,10 @@ export function Overview({ go }: { go: Go }) {
   const pending = useLive(async () => (await rpc.call('changes.list', { status: ['proposed'], limit: 5 })) as { changes: ChangeRecord[] }, [rpc]);
   const sources = useLive(async () => ((await rpc.call('sources.list', null)) as { sources: { source: { kind: string }; routes: unknown[]; label: string }[] }).sources, [rpc], 60_000);
   const ask = useAsk();
+  const machines = useMachineRefs();
   const snap = status.data;
   if (!snap) return <main className="op-main">{status.error ? <ErrorNote error={`Couldn't load: ${status.error}`} /> : <Loading lines={5} />}</main>;
-  const rows = accountRows(snap);
+  const rows = accountRows(snap, machines ?? []);
   const proposals = pending.data?.changes ?? [];
   const h = headline(snap, rows, proposals.length);
   return (
@@ -260,35 +332,15 @@ export function Overview({ go }: { go: Go }) {
             </span>
           </div>
         </div>
-        <div className="op-stack-lg">
-          {rows.length === 0 && <p className="op-empty">No accounts or lanes yet. They appear once a thread runs or Optimus reads an account.</p>}
-          {rows.map((r) => (
-            <div className="op-pool" key={r.key}>
-              <div className="op-pool-name">
-                <div className="op-h3">{r.name}</div>
-                <div className="op-muted">{r.sub}</div>
-              </div>
-              <div className="op-pool-bar">
-                {r.slots ? (
-                  <div className="op-slots" role="img" aria-label={r.left}>
-                    {Array.from({ length: Math.max(1, Math.min(r.slots.max, 16)) }, (_, i) => (
-                      <span key={i} className={`op-slot${i < r.slots!.busy ? ' op-on' : i >= r.slots!.max - (r.slots!.kept ?? 0) ? ' op-kept' : ''}`} />
-                    ))}
-                  </div>
-                ) : r.known ? (
-                  <UsageBar used={r.used} forecast={r.forecast} pace={r.pace} label={`${r.name}: ${r.left}`} />
-                ) : (
-                  <div className="op-bar op-bar-unknown" role="img" aria-label={`${r.name}: ${r.left}`} />
-                )}
-                <div className="op-bar-foot">
-                  <span>{r.left}</span>
-                  <span>{r.reset}</span>
-                </div>
-              </div>
-              <div className={`op-pool-state op-tone-${r.tone}`}>{r.state}</div>
-            </div>
-          ))}
-        </div>
+        {rows.length === 0 ? (
+          <p className="op-empty">No accounts or lanes yet. They appear once a thread runs or Optimus reads an account.</p>
+        ) : (
+          <ul className="op-acc-list" aria-labelledby="op-acc-h">
+            {accountCards(rows).map((c) => (
+              <AccountCardRow key={c.key} c={c} />
+            ))}
+          </ul>
+        )}
       </Card>
 
       {(() => {

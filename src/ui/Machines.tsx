@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { fixWords, laneOnMachine, needsAttention, type MachineCatalog, type MachineProvider } from '../core/machines.js';
 import { modelLabel } from '../core/labels.js';
 import { at } from './format.js';
@@ -145,6 +145,13 @@ export function ModelAvailability({
 
 export function Machines({ go, selected }: { go: Go; selected: string | null }) {
   const rpc = useGov();
+  // A pick shows at once, in place: the page doesn't wait for Cloudroom's navigation to come back.
+  const [picked, setPicked] = useState<string | null>(selected);
+  useEffect(() => setPicked(selected), [selected]);
+  const pick = (id: string) => {
+    setPicked(id);
+    go(`machines/${encodeURIComponent(id)}`);
+  };
   const read = useMachines();
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -164,11 +171,15 @@ export function Machines({ go, selected }: { go: Go; selected: string | null }) 
     <main className="op-main" data-testid="optimus-machines">
       <div className="op-stack" style={{ maxWidth: 720 }}>
         <h1 className="op-h1-sm">Machines</h1>
-        <p className="op-lead">Which models each of your machines can run, from Cloudroom's own lists. Looking here changes nothing.</p>
+        <p className="op-lead">Find capacity that can take work now, see why something can't, and how to fix it. From Cloudroom's own lists; looking here changes nothing, and Optimus installs and signs in nothing.</p>
       </div>
       <ErrorNote error={error ?? (read.error && read.data ? `Last refresh failed: ${read.error}` : null)} />
       {read.data ? (
-        <MachineGroups read={read.data} selected={selected} onSelect={(id) => go(`machines/${encodeURIComponent(id)}`)} onRefresh={() => void refresh()} refreshing={refreshing} />
+        <>
+          <FindCapacity machines={read.data.machines} />
+          <StatusTable machines={read.data.machines} onSelect={pick} />
+          <MachineGroups read={read.data} selected={picked} onSelect={pick} onRefresh={() => void refresh()} refreshing={refreshing} />
+        </>
       ) : read.error ? (
         <ErrorNote error={`Couldn't load: ${read.error}`} />
       ) : (
@@ -395,5 +406,163 @@ export function MachineGroups({
         </span>
       </div>
     </Card>
+  );
+}
+
+const MODES = ['accept-edits', 'auto', 'full'] as const;
+const NEEDS = [
+  ['', 'Nothing special'],
+  ['vision', 'Reads images'],
+  ['long_context', 'Long context'],
+] as const;
+
+interface CapacityRow {
+  provider: string;
+  name: string;
+  ok: boolean;
+  model: string | null;
+  why: string;
+}
+
+/** Which harnesses on one machine can take a task now, in a permission mode, with needs. Read only. */
+function FindCapacity({ machines }: { machines: MachineCatalog[] }) {
+  const rpc = useGov();
+  const first = machines.find((m) => m.online) ?? machines[0];
+  const [hostId, setHostId] = useState(first?.id ?? '');
+  const [mode, setMode] = useState<(typeof MODES)[number]>('accept-edits');
+  const [need, setNeed] = useState('');
+  const key = `${hostId}|${mode}|${need}`;
+  const read = useLive(
+    async () => (hostId ? { key, ...((await rpc.call('machines.findCapacity', { hostId, mode, needs: need ? [need as 'vision' | 'long_context'] : [] })) as { machine: { name: string } | null; harnesses: CapacityRow[] }) } : null),
+    [rpc, key],
+    60_000,
+  );
+  // Only the answer to what is asked now: never the last machine's or mode's while the new one loads.
+  const fit = { ...read, data: read.data?.key === key ? read.data : null };
+  const name = machines.find((m) => m.id === hostId)?.name ?? 'this machine';
+  if (!machines.length) return null;
+  return (
+    <section className="op-card op-stack" aria-labelledby="op-find-h">
+      <h2 id="op-find-h" className="op-h2">
+        Find capacity for a task
+      </h2>
+      <div className="op-inline" style={{ alignItems: 'flex-end', gap: 16 }}>
+        <div className="op-field">
+          <label className="op-muted" htmlFor="op-cap-machine">
+            Machine
+          </label>
+          <select id="op-cap-machine" className="op-select" value={hostId} onChange={(e) => setHostId(e.target.value)}>
+            {machines.map((m) => (
+              <option key={m.id} value={m.id}>
+                {m.name}
+                {m.online ? '' : ' (offline)'}
+              </option>
+            ))}
+          </select>
+        </div>
+        <div className="op-field">
+          <label className="op-muted" htmlFor="op-cap-mode">
+            Permission mode
+          </label>
+          <select id="op-cap-mode" className="op-select" value={mode} onChange={(e) => setMode(e.target.value as (typeof MODES)[number])}>
+            {MODES.map((m) => (
+              <option key={m} value={m}>
+                {m}
+              </option>
+            ))}
+          </select>
+        </div>
+        <div className="op-field">
+          <label className="op-muted" htmlFor="op-cap-needs">
+            Needs
+          </label>
+          <select id="op-cap-needs" className="op-select" value={need} onChange={(e) => setNeed(e.target.value)}>
+            {NEEDS.map(([v, l]) => (
+              <option key={v} value={v}>
+                {l}
+              </option>
+            ))}
+          </select>
+        </div>
+      </div>
+      {!fit.data ? (
+        fit.error ? <ErrorNote error={`Couldn't check: ${fit.error}`} /> : <Loading lines={2} />
+      ) : !fit.data.harnesses.length ? (
+        <p className="op-muted">No harness is listed on {name}.</p>
+      ) : (
+        <ul className="op-stack op-fit-list" aria-label={`${name}: who can take it`} aria-live="polite">
+          {fit.data.harnesses.map((h) => (
+            <li key={h.provider} className="op-fit-row">
+              <span className={h.ok ? 'op-tone-ok op-strong' : 'op-tone-warn op-strong'} style={{ minWidth: 120 }}>
+                <span aria-hidden="true">{h.ok ? '✓ ' : '✕ '}</span>
+                {h.ok ? 'Can take it' : "Can't take it"}
+              </span>
+              <span className="op-grow">
+                <span className="op-strong">{h.name}</span>
+                <span className="op-muted"> · {h.why}</span>
+              </span>
+            </li>
+          ))}
+        </ul>
+      )}
+      <p className="op-small op-muted">Checks Cloudroom's lists and Optimus's room for Normal work. Nothing starts, moves or installs.</p>
+    </section>
+  );
+}
+
+/** One harness on one machine, in a word: what a cell of the status table says. */
+function cellWords(m: MachineCatalog, p: MachineProvider | undefined): { text: string; tone: string } {
+  if (!m.online) return { text: '– Offline', tone: '' };
+  if (m.reason) return { text: '? Unknown', tone: '' };
+  if (!p) return { text: '– Not set up', tone: '' };
+  const bad = needsAttention(p);
+  if (!bad) return { text: '✓ Ready', tone: 'op-tone-ok' };
+  if (bad.fix === 'setup') return { text: "✕ Can't run", tone: 'op-tone-bad' };
+  if (bad.fix === 'sign-in') return { text: '! Sign in', tone: 'op-tone-warn' };
+  return { text: '? Unknown', tone: '' };
+}
+
+/** Every machine against every harness, to see at a glance what needs fixing; a cell opens that machine's diagnosis. */
+function StatusTable({ machines, onSelect }: { machines: MachineCatalog[]; onSelect: (id: string) => void }) {
+  const harnesses = [...new Map(machines.flatMap((m) => m.providers.map((p) => [p.id, p.name] as const))).entries()].sort((a, b) => a[1].localeCompare(b[1]));
+  if (!machines.length || !harnesses.length) return null;
+  return (
+    <section className="op-card op-stack" aria-labelledby="op-status-h">
+      <h2 id="op-status-h" className="op-h2">
+        Harnesses and machines
+      </h2>
+      <div className="op-table-scroll" tabIndex={0} role="region" aria-label="Harnesses and machines, scrolls sideways">
+        <table className="op-status-table" aria-labelledby="op-status-h">
+          <thead>
+            <tr>
+              <th scope="col">Machine</th>
+              {harnesses.map(([id, name]) => (
+                <th key={id} scope="col">
+                  {name}
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {machines.map((m) => (
+              <tr key={m.id}>
+                <th scope="row">{m.name}</th>
+                {harnesses.map(([id, name]) => {
+                  const c = cellWords(m, m.providers.find((p) => p.id === id));
+                  return (
+                    <td key={id}>
+                      <button type="button" className={`op-cell ${c.tone}`} aria-label={`${m.name}, ${name}: ${c.text.replace(/^\S+ /, '')}`} onClick={() => onSelect(m.id)}>
+                        {c.text}
+                      </button>
+                    </td>
+                  );
+                })}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <p className="op-small op-muted">Pick a cell to see why, and how to fix it, on that machine.</p>
+    </section>
   );
 }
