@@ -109,7 +109,8 @@ export function describe(core: GovernorCore, ops: ChangeOp[]): ChangeLine[] {
   const db = core.db;
   const s = core.settings() as unknown as Record<string, unknown>;
   const lines: ChangeLine[] = [];
-  const title = (id: string) => (db.prepare(`SELECT title FROM thread_class WHERE thread_id = ?`).get(id) as { title: string | null } | undefined)?.title ?? 'A thread';
+  // Optimus's record, else the title Cloudroom's list last gave (a thread Optimus never saw start).
+  const title = (id: string) => (db.prepare(`SELECT title FROM thread_class WHERE thread_id = ?`).get(id) as { title: string | null } | undefined)?.title ?? core.listedTitles.get(id) ?? 'A thread';
   for (const op of ops) {
     switch (op.kind) {
       case 'settings':

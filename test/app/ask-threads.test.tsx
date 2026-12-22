@@ -46,6 +46,8 @@ describe('Ask names threads (#34)', () => {
     expect(within(table).getByRole('rowheader', { name: 'Priority' }).closest('tr')!.textContent).toMatch(/Normal/);
     expect(within(table).getByRole('rowheader', { name: 'Preset' }).closest('tr')!.textContent).toMatch(/Smart/);
     expect(within(table).getByRole('rowheader', { name: 'Runs on' }).closest('tr')!.textContent).toMatch(/opencode:qwen3-coder-30b/);
+    // The change card names the thread, though Optimus never saw it start.
+    expect(within(dock).getAllByText(/^Wall E Lead: (priority|preset)$/).length).toBe(2);
     fireEvent.click(within(dock).getByRole('button', { name: 'Apply change' }));
     await waitFor(() => expect(within(dock).getByTestId('change-readback').textContent).toMatch(/Saved: Wall E Lead is Normal priority, preset Smart\./));
   });

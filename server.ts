@@ -716,11 +716,10 @@ export function createPlugin(options: PluginOptions = {}) {
         for (const t of page) if (!byId.has(t.id)) byId.set(t.id, t);
         full = page.length === PAGE;
       }
-      for (const t of byId.values()) if (t.title ?? t.titleFallback) listedTitles.set(t.id, (t.title ?? t.titleFallback)!);
+      for (const t of byId.values()) if (t.title ?? t.titleFallback) core.listedTitles.set(t.id, (t.title ?? t.titleFallback)!);
       return [...byId.values()];
     };
-    /** Titles as Cloudroom's list last gave them, for a thread Optimus never saw start. */
-    const listedTitles = new Map<string, string>();
+
     const seenOf = (t: ListedThread): SeenThread => ({ id: t.id, title: t.title ?? t.titleFallback ?? null, status: t.status, providerId: t.providerId, model: t.model ?? null, parentThreadId: t.parentThreadId ?? null });
     /** What a change saved for each thread it set the priority or preset of, read back from the record. */
     const readback = (change: { ops: unknown[] } | null) => {
@@ -728,7 +727,7 @@ export function createPlugin(options: PluginOptions = {}) {
       const ids = [...new Set((change.ops as { kind: string; threadId?: string }[]).filter((o) => (o.kind === 'threadPriority' || o.kind === 'threadPreset') && o.threadId).map((o) => o.threadId!))];
       return ids.map((id) => {
         const c = db.prepare(`SELECT title, priority, preset FROM thread_class WHERE thread_id = ?`).get(id) as { title: string | null; priority: number; preset: string | null } | undefined;
-        return { threadId: id, title: c?.title ?? listedTitles.get(id) ?? 'A thread', priority: c ? PRIORITY_NAMES[c.priority as Priority] : null, preset: c?.preset ? (getPreset(db, c.preset)?.name ?? c.preset) : null };
+        return { threadId: id, title: c?.title ?? core.listedTitles.get(id) ?? 'A thread', priority: c ? PRIORITY_NAMES[c.priority as Priority] : null, preset: c?.preset ? (getPreset(db, c.preset)?.name ?? c.preset) : null };
       });
     };
     const threadTitle = (id: string) => (db.prepare(`SELECT title FROM thread_class WHERE thread_id = ?`).get(id) as { title: string | null } | undefined)?.title ?? 'A thread';
@@ -984,6 +983,7 @@ export function createPlugin(options: PluginOptions = {}) {
         type C = { title: string | null; provider: string | null; model: string | null; priority: number; preset: string | null; host_id: string | null };
         const row = (id: string, t: Partial<ListedThread> | null) => {
           core.listedThreads.add(id);
+          if (t?.title ?? t?.titleFallback) core.listedTitles.set(id, (t.title ?? t.titleFallback)!);
           const c = classOf.get(id) as C | undefined;
           const h = held.get(id);
           return {
