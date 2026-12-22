@@ -23,6 +23,8 @@ export interface MachineProvider {
   error: string | null;
   /** What would fix a failed list: set the harness up, sign in, or just check again. */
   fix?: HarnessFix | null;
+  /** The permission modes it offers there (Cloudroom's capabilities), or null when it doesn't say. */
+  modes?: string[] | null;
   models: MachineModel[];
 }
 
@@ -176,4 +178,44 @@ export function machineSummary(m: MachineCatalog, limit = 60): string {
   }
   const more = can.length > limit ? `, and ${can.length - limit} more` : '';
   return `${m.name} can run ${can.length ? can.slice(0, limit).join(', ') + more : 'no models it could list'}.${other.length ? ` ${other.slice(0, 20).join('; ')}.` : ''}${guides.length ? ` ${guides.slice(0, 10).join(' ')}` : ''}`;
+}
+
+/** Whether a thread could start on one machine, read only: Optimus never moves a thread to another machine. */
+export interface MachineFit {
+  id: string;
+  name: string;
+  online: boolean;
+  state: 'current' | 'can' | 'cannot' | 'unknown';
+  why: string | null;
+}
+
+/**
+ * Each machine for one thread: its own, then those its model and permission mode could start on,
+ * then the ones it can't, then the ones that couldn't be checked, each with why.
+ */
+export function threadFits(machines: MachineCatalog[], lane: { provider: string; model: string | null }, mode: string | null, hostId: string | null): MachineFit[] {
+  const rank = { current: 0, can: 1, cannot: 2, unknown: 3 } as const;
+  return machines
+    .map((m): MachineFit => {
+      const base = { id: m.id, name: m.name, online: m.online };
+      if (m.id === hostId) return { ...base, state: 'current', why: null };
+      const p = m.providers.find((x) => x.id === lane.provider);
+      // A harness that isn't installed there is a definite no, not an unknown.
+      if (m.online && !m.reason && p?.error && p.fix === 'setup') return { ...base, state: 'cannot', why: `${p.name}: ${p.error}` };
+      const st = laneOnMachine(m, lane);
+      if (st.state === 'unknown') return { ...base, state: 'unknown', why: st.why };
+      if (st.state !== 'available') return { ...base, state: 'cannot', why: st.why };
+      if (mode && p?.modes?.length && !p.modes.includes(mode)) return { ...base, state: 'cannot', why: `${p.name} there has no ${mode} permission, the mode this thread runs in` };
+      return { ...base, state: 'can', why: null };
+    })
+    .sort((a, b) => rank[a.state] - rank[b.state] || a.name.localeCompare(b.name));
+}
+
+/** One harness on a machine, for a task: whether it can take it now, on which model, or why not. */
+export interface CapacityFit {
+  provider: string;
+  name: string;
+  ok: boolean;
+  model: string | null;
+  why: string;
 }

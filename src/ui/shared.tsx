@@ -21,13 +21,17 @@ export function useLive<T>(load: () => Promise<T>, deps: unknown[], everyMs = 15
   const again = useRef(false);
   const alive = useRef(true);
   const run = useCallback(load, deps);
+  // The newest loader: a read queued while another runs must use what is asked now, not what was
+  // asked when the running one started (a page that changed its machine or mode meanwhile).
+  const latest = useRef(run);
+  latest.current = run;
   const reload = useCallback(() => {
     if (busy.current) {
       again.current = true;
       return;
     }
     busy.current = true;
-    run()
+    latest.current()
       .then((d) => {
         if (!alive.current) return;
         setData(d);

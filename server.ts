@@ -19,8 +19,8 @@ import { explainThread, laneOpen, modelChoices, pools, simulate, type Change } f
 import { PRIORITY_NAMES, shortTitle } from './src/core/labels.js';
 import { listSources, SOURCE_KINDS, sourceLabel, sourceOf } from './src/core/upstreams.js';
 import { LOG_GROUPS, queryLogs } from './src/core/logs.js';
-import { fixForCode, loadErrorWords, machineNames, machineSummary, nameMachines, poolWords, type MachineCatalog, type MachineProvider, type MachineRef } from './src/core/machines.js';
-import { deletePreset, EFFORTS, getPreset, knownContext, listPresets, presetLanes, PresetError, tagModel, upsertPreset, type CatalogModel } from './src/core/presets.js';
+import { fixForCode, loadErrorWords, machineNames, machineSummary, nameMachines, needsAttention, poolWords, threadFits, type CapacityFit, type MachineCatalog, type MachineProvider, type MachineRef } from './src/core/machines.js';
+import { deletePreset, EFFORTS, getPreset, knownContext, laneFits, listPresets, presetLanes, PresetError, tagModel, upsertPreset, type CatalogModel } from './src/core/presets.js';
 import { windowWords } from './src/core/quota.js';
 import { STORE_MAX_AGE_MS, STORE_METHOD, STORE_PLUGIN, UsageSource } from './src/core/cloudroom-usage.js';
 import type { FailedTurn } from './src/core/recovery.js';
@@ -130,6 +130,10 @@ export const rpcContract = defineRpcContract({
   'machines.catalog': { input: z.object({ refresh: z.boolean().optional() }).strict(), output: z.any() },
   /** Read only: each machine's name and whether it is online, so pages name machines (ids stay internal). */
   'machines.names': { input: z.null(), output: z.any() },
+  /** Read only: each machine for one thread, whether its model and permission mode could start there, and why not. Moves nothing. */
+  'threads.machines': { input: z.object({ threadId: z.string().min(1), hostId: z.string().min(1).nullable().optional(), provider: z.string().min(1).nullable().optional(), model: z.string().min(1).nullable().optional() }).strict(), output: z.any() },
+  /** Read only: which harnesses on one machine can take a task in a permission mode, with needs, now; why not for the rest. */
+  'machines.findCapacity': { input: z.object({ hostId: z.string().min(1), mode: z.enum(['accept-edits', 'auto', 'full']), needs: z.array(z.enum(['vision', 'long_context'])).max(2) }).strict(), output: z.any() },
   // The change log: apply now, or preview, propose, apply a proposal, discard, undo.
   'changes.list': {
     input: z.object({ status: z.array(z.enum(['proposed', 'applied', 'undone', 'discarded'])).optional(), before: z.number().int().optional(), limit: z.number().int().optional() }).strict(),
@@ -587,7 +591,7 @@ export async function machineCatalogs(bb: RoomPluginApi): Promise<MachineCatalog
           try {
             const r = (await bb.sdk.providers.models({ hostId: h.id, providerId: p.id, signal: AbortSignal.timeout(5000) })) as {
               modelLoadError?: { code: string; hostUnavailable?: string } | null;
-              providers?: { id: string; available?: boolean; capabilities?: { modelCatalogScope?: 'host' | 'workspace' } }[];
+              providers?: { id: string; available?: boolean; capabilities?: { modelCatalogScope?: 'host' | 'workspace'; permissionModes?: string[] } }[];
               models?: { model: string; displayName?: string; isDefault?: boolean }[];
               selectedOnlyModels?: { model: string; displayName?: string; isDefault?: boolean }[];
             };
@@ -600,6 +604,7 @@ export async function machineCatalogs(bb: RoomPluginApi): Promise<MachineCatalog
               ...row,
               available: entry ? entry.available !== false : true,
               scope: entry?.capabilities?.modelCatalogScope ?? null,
+              modes: entry?.capabilities?.permissionModes ?? null,
               models: all.filter((m, i) => all.findIndex((x) => x.model === m.model) === i),
             };
           } catch {
@@ -610,6 +615,29 @@ export async function machineCatalogs(bb: RoomPluginApi): Promise<MachineCatalog
       return { ...base, online: true, reason: null, providers };
     }),
   );
+}
+
+/**
+ * Which harnesses on one machine could take a task now, read only: listed there and readable, with
+ * the permission mode, a model with the needs, and room in Optimus's lanes for Normal work.
+ */
+export function findCapacity(core: GovernorCore, m: MachineCatalog, mode: string, needs: string[]): CapacityFit[] {
+  const out = m.providers.map((p): CapacityFit => {
+    const no = (why: string): CapacityFit => ({ provider: p.id, name: p.name, ok: false, model: null, why });
+    if (!m.online) return no(m.reason ?? `${m.name} is offline`);
+    if (m.reason) return no(m.reason);
+    const bad = needsAttention(p);
+    if (bad) return no(bad.error);
+    if (p.modes?.length && !p.modes.includes(mode)) return no(`${p.name} doesn't offer ${mode} permission on ${m.name}`);
+    const models = p.models.filter((x) => !x.selectedOnly);
+    const fitting = models.filter((x) => laneFits(core.db, { provider: p.id, model: x.model }, needs, { model: x.model }).ok);
+    if (!fitting.length) return no(`no model of ${p.name} there is known to have ${needs.map((n) => n.replace('_', ' ')).join(' and ')}`);
+    const now = core.clock.now();
+    const s = core.settings();
+    for (const x of fitting) if (core.laneCapacity({ provider: p.id, model: x.model }, '', 1, now, s, m.id).ok) return { provider: p.id, name: p.name, ok: true, model: x.model, why: `ready now on ${x.displayName ?? x.model}` };
+    return no('no room now for Normal work on its models');
+  });
+  return out.sort((a, b) => Number(b.ok) - Number(a.ok) || a.name.localeCompare(b.name));
 }
 
 // ------------------------------------------------------------------ plugin factory
@@ -1053,8 +1081,11 @@ export function createPlugin(options: PluginOptions = {}) {
         const held = new Map<string, { governed: 'running' | 'waiting' | 'stopping'; since: number }>();
         for (const l of db.prepare(`SELECT thread_id, status, acquired_at FROM leases`).all() as { thread_id: string; status: string; acquired_at: number }[])
           held.set(l.thread_id, { governed: l.status === 'preempting' ? 'stopping' : 'running', since: l.acquired_at });
-        for (const w of db.prepare(`SELECT thread_id, first_seen_at FROM waiters`).all() as { thread_id: string; first_seen_at: number }[])
+        const waitReason = new Map<string, string | null>();
+        for (const w of db.prepare(`SELECT thread_id, first_seen_at, reason FROM waiters`).all() as { thread_id: string; first_seen_at: number; reason: string | null }[]) {
           if (!held.has(w.thread_id)) held.set(w.thread_id, { governed: 'waiting', since: w.first_seen_at });
+          waitReason.set(w.thread_id, w.reason);
+        }
         type C = { title: string | null; provider: string | null; model: string | null; priority: number; preset: string | null; host_id: string | null };
         const row = (id: string, t: Partial<ListedThread> | null) => {
           core.listedThreads.add(id);
@@ -1075,6 +1106,10 @@ export function createPlugin(options: PluginOptions = {}) {
             governed: h?.governed ?? null,
             since: h?.since ?? null,
             hostId: t?.environmentHostId ?? c?.host_id ?? null,
+            // Cloudroom waits on the person (a question or a permission to grant).
+            needsYou: (t as { hasPendingInteraction?: boolean } | null)?.hasPendingInteraction === true,
+            reason: h?.governed === 'waiting' ? (waitReason.get(id) ?? null) : null,
+            permissionMode: core.threadPermissionMode(id),
           };
         };
         const seen = new Set(listed.map((t) => t.id));
@@ -1095,6 +1130,29 @@ export function createPlugin(options: PluginOptions = {}) {
       },
       'machines.catalog': ({ refresh }) => readMachines(refresh === true),
       'machines.names': () => ({ machines: core.machines }),
+      'threads.machines': async ({ threadId, hostId: listedHost, provider, model }) => {
+        const c = db.prepare(`SELECT provider, model, host_id FROM thread_class WHERE thread_id = ?`).get(threadId) as { provider: string | null; model: string | null; host_id: string | null } | undefined;
+        // Its model: Optimus's record, else the one the thread list gave the page, else Cloudroom's thread.
+        let lane = c?.provider ? { provider: c.provider, model: c.model } : provider ? { provider, model: model ?? null } : null;
+        // Its machine: Optimus's record, else the one the thread list gave the page, else Cloudroom's thread.
+        let hostId = c?.host_id ?? listedHost ?? null;
+        if (!lane || !hostId) {
+          const t = (await Promise.resolve()
+            .then(() => bb.sdk.threads.get({ threadId }))
+            .catch(() => null)) as { providerId?: string | null; model?: string | null; environmentHostId?: string | null } | null;
+          if (!lane && t?.providerId) lane = { provider: t.providerId, model: t.model ?? null };
+          hostId ??= t?.environmentHostId ?? null;
+        }
+        const read = await readMachines(false);
+        if (!lane) return { lane: null, mode: null, machines: [] };
+        const mode = core.threadPermissionMode(threadId);
+        return { lane, mode, machines: threadFits(read.machines, lane, mode, hostId) };
+      },
+      'machines.findCapacity': async ({ hostId, mode, needs }) => {
+        const m = (await readMachines(false)).machines.find((x) => x.id === hostId);
+        if (!m) return { machine: null, harnesses: [] };
+        return { machine: { id: m.id, name: m.name, online: m.online }, harnesses: findCapacity(core, m, mode, needs) };
+      },
       'threads.modelChoices': ({ threadId }) => modelChoices(core, threadId),
       'threads.chooseModel': async ({ threadId, provider, model }) => {
         // Checked again now: the machine, its list, the room and the permission mode may have changed.

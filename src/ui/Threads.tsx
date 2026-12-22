@@ -13,6 +13,7 @@ import { Card, ErrorNote, Loading, Pill, useGov, useLive, type Go } from './shar
 import { ThreadActions } from './ThreadActions.js';
 import { useMachines } from './Machines.js';
 import { ChooseModel } from './ChooseModel.js';
+import { eventWords } from './Overview.js';
 
 /** Where a thread runs, in a few words: the model alone ("Claude Opus"), else its harness. */
 function whereWords(t: { provider: string | null; model: string | null }): string | null {
@@ -59,17 +60,43 @@ export interface ListedRow {
   since: number | null;
   /** The machine it runs on (Cloudroom host id), when known. */
   hostId?: string | null;
+  /** Cloudroom waits on the person: a question to answer or a permission to grant. */
+  needsYou?: boolean;
+  /** Why Optimus holds it, when it waits. */
+  reason?: string | null;
+  /** Its permission mode at its last start, when Optimus saw it. */
+  permissionMode?: string | null;
 }
 
 const BUSY = new Set(['active', 'running', 'starting', 'queued', 'waiting']);
 
-/** Its state in a word: Optimus's own when it holds the thread, else Cloudroom's. */
+type StateKey = 'needs' | 'waiting' | 'failed' | 'stopping' | 'running' | 'idle';
+const STATE_WORDS: Record<StateKey, { text: string; tone: 'ok' | 'warn' | undefined }> = {
+  needs: { text: 'Needs you', tone: 'warn' },
+  waiting: { text: 'Waiting', tone: 'warn' },
+  failed: { text: 'Failed', tone: 'warn' },
+  stopping: { text: 'Stopping', tone: 'warn' },
+  running: { text: 'Running', tone: 'ok' },
+  idle: { text: 'Idle', tone: undefined },
+};
+
+/**
+ * Its one state: Cloudroom waiting on the person first; then a message Optimus holds; then
+ * Cloudroom's failure, which wins over a running lease Optimus still has (a stale one); then
+ * Optimus stopping it to make room; then running (Optimus's lease or Cloudroom's own word).
+ */
+export function stateOf(t: ListedRow): StateKey {
+  if (t.needsYou) return 'needs';
+  if (t.governed === 'waiting') return 'waiting';
+  if (t.status === 'failed' || t.status === 'error') return 'failed';
+  if (t.governed === 'stopping') return 'stopping';
+  if (t.governed === 'running' || t.status === 'active') return 'running';
+  return 'idle';
+}
+
+/** Its state in a word. */
 function stateWord(t: ListedRow): { text: string; tone: 'ok' | 'warn' | undefined } {
-  if (t.governed === 'waiting') return { text: 'Waiting', tone: 'warn' };
-  if (t.governed === 'stopping') return { text: 'Stopping', tone: 'warn' };
-  if (t.governed === 'running' || t.status === 'active') return { text: 'Running', tone: 'ok' };
-  if (t.status === 'failed' || t.status === 'error') return { text: 'Failed', tone: 'warn' };
-  return { text: 'Idle', tone: undefined };
+  return STATE_WORDS[stateOf(t)];
 }
 
 /** Busy threads first (waiting, then running), then the rest by newest activity. */
@@ -108,6 +135,26 @@ function families(rows: ListedRow[], matches: ListedRow[]) {
   return result;
 }
 
+type Show = 'all' | StateKey;
+/** Every state has a count, so they add up to All; Stopping and Failed show only when there are some. */
+const SHOW: { id: Show; label: string; always: boolean }[] = [
+  { id: 'all', label: 'All', always: true },
+  { id: 'needs', label: 'Needs you', always: true },
+  { id: 'waiting', label: 'Waiting', always: true },
+  { id: 'running', label: 'Running', always: true },
+  { id: 'stopping', label: 'Stopping', always: false },
+  { id: 'failed', label: 'Failed', always: false },
+  { id: 'idle', label: 'Idle', always: true },
+];
+
+/** Which count a thread falls under: its one state. */
+export function showOf(t: ListedRow): StateKey {
+  return stateOf(t);
+}
+
+/** Narrow screens show the thread under the list: picking one moves focus to it, and Back returns. */
+const narrow = () => typeof document !== 'undefined' && ['phone', 'tablet'].includes((document.querySelector('.op') as HTMLElement | null)?.dataset.layout ?? '');
+
 export function Threads({ go, selected }: { go: Go; selected: string | null }) {
   const rpc = useGov();
   const nav = useBbNavigate();
@@ -115,12 +162,37 @@ export function Threads({ go, selected }: { go: Go; selected: string | null }) {
   const machines = useMachines();
   const presets = useLive(async () => ((await rpc.call('presets.list', null)) as { presets: Preset[] }).presets, [rpc], 0);
   const [find, setFind] = useState('');
+  const [show, setShow] = useState<Show>('all');
+  // Filters on top of the state: subagents only, and threads on chosen machines; families on or off.
+  const [onlyKids, setOnlyKids] = useState(false);
+  const [onHosts, setOnHosts] = useState<string[]>([]);
+  const [grouped, setGrouped] = useState(true);
+  // The pick shows at once, in place: the page doesn't wait for Cloudroom's navigation to come back.
+  const [picked, setPicked] = useState<string | null>(selected);
+  useEffect(() => setPicked(selected), [selected]);
+  const choose = (id: string) => {
+    setPicked(id);
+    go(`threads/${encodeURIComponent(id)}`);
+  };
+  const [attnAll, setAttnAll] = useState(false);
   const rows = orderThreads(all.data?.threads ?? []);
+  const byId = new Map(rows.map((r) => [r.id, r]));
   const q = find.trim().toLowerCase();
-  const matches = q ? rows.filter(t => t.title?.toLowerCase().includes(q)) : rows;
-  const shown = families(rows, matches);
-  const searching = q.length > 0;
-  // Each top-level thread with its family, in the busy-first order families() gives.
+  const nameOfHost = (id: string | null | undefined) => (id ? (machines.data?.machines.find((m) => m.id === id)?.name ?? '') : '');
+  // Search covers the title, its parent's title, its machine and its model.
+  const haystack = (t: ListedRow) => [t.title, t.parentThreadId ? byId.get(t.parentThreadId)?.title : null, nameOfHost(t.hostId), t.model, t.provider].filter(Boolean).join(' ').toLowerCase();
+  const matches = rows.filter(
+    (t) => (show === 'all' || showOf(t) === show) && (!onlyKids || !!t.parentThreadId) && (!onHosts.length || (!!t.hostId && onHosts.includes(t.hostId))) && (!q || haystack(t).includes(q)),
+  );
+  const filtered = show !== 'all' || onlyKids || onHosts.length > 0;
+  // A filter lists the threads alone; otherwise each with its family, unless families are off.
+  const shown = grouped && !filtered ? families(rows, matches) : matches.map((row) => ({ row, depth: 0 }));
+  const searching = q.length > 0 || filtered || !grouped;
+  const hostsHere = [...new Set(rows.map((t) => t.hostId).filter((h): h is string => !!h))]
+    .map((id) => ({ id, name: nameOfHost(id) }))
+    .filter((h) => h.name)
+    .sort((a, b) => a.name.localeCompare(b.name));
+  // Each top-level thread with its family, in the order families() gives.
   const groups: { root: ListedRow; rows: { row: ListedRow; depth: number }[]; waiting: number }[] = [];
   for (const item of shown) {
     if (item.depth === 0 || !groups.length) groups.push({ root: item.row, rows: [], waiting: 0 });
@@ -130,7 +202,6 @@ export function Threads({ go, selected }: { go: Go; selected: string | null }) {
   }
   // A folded family still shows every waiting descendant, with the threads between it and the top.
   const keep = new Set<string>();
-  const byId = new Map(rows.map((r) => [r.id, r]));
   for (const g of groups)
     for (const { row } of g.rows) {
       if (row.governed !== 'waiting') continue;
@@ -145,7 +216,7 @@ export function Threads({ go, selected }: { go: Go; selected: string | null }) {
     setNoticeText(text);
     setNoticeCount((n) => n + 1);
   };
-  // Which thread the focus panel shows, to move focus to its title only when another is picked.
+  // Which thread the focus panel shows, to move focus to its title only when another is picked (narrow screens).
   const shownPick = useRef<string | null>(null);
   const focusPick = useRef(false);
   // Folded families, by top-level thread id: kept while searching, so clearing the search restores them.
@@ -161,17 +232,34 @@ export function Threads({ go, selected }: { go: Go; selected: string | null }) {
     const err = all.error;
     return <main className="op-main">{err ? <ErrorNote error={`Couldn't load: ${err}`} /> : <Loading lines={6} />}</main>;
   }
-  const current = selected ?? defaultId;
+  const current = picked ?? defaultId;
   const pick = current ? rows.find((t) => t.id === current) ?? null : null;
-  focusPick.current = shownPick.current !== null && shownPick.current !== current;
+  focusPick.current = shownPick.current !== null && shownPick.current !== current && narrow();
   shownPick.current = current;
   const now = Date.now();
-  const busy = rows.filter((t) => stateWord(t).text !== 'Idle').length;
+  const counts = Object.fromEntries(SHOW.map(({ id }) => [id, id === 'all' ? rows.length : rows.filter((t) => showOf(t) === id).length])) as Record<Show, number>;
+  // What needs the person: a question, a failed turn, then threads Optimus holds.
+  const attention = (['needs', 'failed', 'waiting'] as const).flatMap((k) => rows.filter((t) => stateOf(t) === k));
+  // Its listed descendants, each once (a parent cycle or a self-parent is counted once, never forever).
+  const descendants = (id: string): number => {
+    const seen = new Set<string>([id]);
+    const queue = [id];
+    while (queue.length) {
+      const cur = queue.shift()!;
+      for (const t of rows)
+        if (t.parentThreadId === cur && !seen.has(t.id)) {
+          seen.add(t.id);
+          queue.push(t.id);
+        }
+    }
+    return seen.size - 1;
+  };
   const machineOf = (hostId: string | null) => {
     if (hostId && !machines.data) return machines.error ? "Couldn't read the machines" : 'Checking its machine…';
     return `On ${machineNameOf(hostId, machines.data?.machines)}`;
   };
   const presetName = (id: string | null) => (id ? (presets.data?.find((p) => p.id === id)?.name ?? id) : null);
+  const backToList = () => document.querySelector<HTMLButtonElement>(`[data-thread-row="${CSS.escape(current ?? '')}"]`)?.focus();
   return (
     <main className="op-main" data-testid="optimus-threads">
       {notice && (
@@ -179,28 +267,101 @@ export function Threads({ go, selected }: { go: Go; selected: string | null }) {
           {notice}
         </p>
       )}
-      <h1 className="op-h1-sm">Thread workspace</h1>
-      {pick && (
-        <div className="op-board">
-          <FocusPanel key={pick.id} row={pick} parent={pick.parentThreadId ? (titles.get(pick.parentThreadId) ?? null) : null} machine={machineOf(pick.hostId ?? null)} live={live.data?.[pick.id]} now={now} focusOnMount={focusPick.current} onOpen={() => nav.toThread(pick.id)} />
-          <ThreadMachine key={`m-${pick.id}`} hostId={pick.hostId ?? null} go={go} />
-        </div>
+      <div className="op-stack">
+        <h1 className="op-h1-sm">Thread workspace</h1>
+        <p className="op-muted">What needs you first, then everything else. Browsing and selecting change nothing.</p>
+      </div>
+      <div className="op-counts" role="group" aria-label="Show threads">
+        {SHOW.filter((x) => x.always || counts[x.id] > 0 || show === x.id).map(({ id, label }) => (
+          <button key={id} type="button" className="op-count" aria-pressed={show === id} onClick={() => setShow(id)}>
+            <span>{label} </span>
+            <b>{counts[id]}</b>
+          </button>
+        ))}
+      </div>
+      {attention.length > 0 && (
+        <section className="op-card op-stack op-attn" aria-labelledby="op-attn-h">
+          <h2 id="op-attn-h" className="op-h2">
+            Needs attention
+          </h2>
+          <ul className="op-stack" style={{ gap: 10 }}>
+            {attention.slice(0, attnAll ? attention.length : 3).map((t) => {
+              const name = shortTitle(t.title) ?? 'Untitled thread';
+              return (
+                <li key={t.id} className="op-attn-row">
+                  <div className="op-grow">
+                    <div className="op-h3">{name}</div>
+                    <p className="op-small op-muted">
+                      {stateOf(t) === 'needs'
+                        ? 'Waiting for your answer in Cloudroom: open the thread to reply.'
+                        : stateOf(t) === 'failed'
+                          ? 'Its last turn failed in Cloudroom: open the thread to see why and try again.'
+                          : `${heldLine(t, now) ?? 'Waiting for room'}${t.reason ? `: ${t.reason}` : ''}. It starts by itself when there is room.`}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    className="op-btn op-btn-sm"
+                    aria-label={`See details: ${name}`}
+                    onClick={() => {
+                      setShow('all');
+                      setFind('');
+                      setOnlyKids(false);
+                      setOnHosts([]);
+                      choose(t.id);
+                    }}
+                  >
+                    See details
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+          {attention.length > 3 && !attnAll && (
+            <button type="button" className="op-link" onClick={() => setAttnAll(true)}>
+              Show {attention.length - 3} more that need attention
+            </button>
+          )}
+        </section>
       )}
-      <div className="op-stack-lg">
-        <Card className="op-stack" label="op-th-h">
+      <div className="op-split">
+        <Card className="op-stack op-split-list" label="op-th-h">
           <div className="op-between">
             <h2 id="op-th-h" className="op-h2">
               Thread queue
             </h2>
             <span className="op-muted">
-              {all.data.more ? `The ${rows.length} newest threads` : `${rows.length} ${rows.length === 1 ? 'thread' : 'threads'}`} · {busy} busy
+              {matches.length === rows.length ? (all.data.more ? `The ${rows.length} newest threads` : `${rows.length} ${rows.length === 1 ? 'thread' : 'threads'}`) : `${matches.length} of ${rows.length}`} · {rows.filter((t) => ['waiting', 'running', 'stopping'].includes(stateOf(t))).length} busy
             </span>
           </div>
           <label className="op-field">
             <span className="op-sr-only">Find a thread</span>
-            <input className="op-input" type="search" placeholder="Find a thread" value={find} onChange={(ev) => setFind(ev.target.value)} />
+            <input className="op-input" type="search" placeholder="Find by title, parent, machine or model" value={find} onChange={(ev) => setFind(ev.target.value)} />
           </label>
-          {shown.length === 0 && <p className="op-empty">{q ? (all.data.more ? `No thread matches among the ${rows.length} newest.` : 'No thread matches.') : 'No threads yet. Every thread that is not archived shows here.'}</p>}
+          <div className="op-chips" role="group" aria-label="Filter threads">
+            <button type="button" className="op-chip" aria-pressed={onlyKids} onClick={() => setOnlyKids((v) => !v)}>
+              Subagents
+            </button>
+            {hostsHere.map((h) => (
+              <button key={h.id} type="button" className="op-chip" aria-pressed={onHosts.includes(h.id)} onClick={() => setOnHosts((v) => (v.includes(h.id) ? v.filter((x) => x !== h.id) : [...v, h.id]))}>
+                On {h.name}
+              </button>
+            ))}
+            <button type="button" className="op-chip" aria-pressed={grouped} onClick={() => setGrouped((v) => !v)}>
+              Group by parent
+            </button>
+          </div>
+          {shown.length === 0 && (
+            <p className="op-empty">
+              {q || filtered ? (all.data.more ? `No thread matches among the ${rows.length} newest.` : 'No thread matches.') : 'No threads yet. Every thread that is not archived shows here.'}{' '}
+              {(q || filtered) && (
+                <button type="button" className="op-link" onClick={() => { setFind(''); setShow('all'); setOnlyKids(false); setOnHosts([]); }}>
+                  Show all
+                </button>
+              )}
+            </p>
+          )}
+          <div className="op-thread-scroll" data-testid="thread-list-scroll">
           <ul className="op-stack op-queue-list" style={{ gap: 6 }} aria-label="Threads, live">
             {groups.map((g) => {
               const kids = g.rows.length - 1;
@@ -220,7 +381,7 @@ export function Threads({ go, selected }: { go: Go; selected: string | null }) {
                       onClick={() => setCollapsed((c) => (c.includes(g.root.id) ? c.filter((x) => x !== g.root.id) : [...c, g.root.id]))}
                     >
                       <span aria-hidden="true">{open ? '▾' : '▸'}</span>
-                      <span className="op-grow op-ellipsis">Family: {rootName}</span>
+                      <span className="op-grow op-wrap">Family: {rootName}</span>
                       <span className="op-muted op-small">
                         {kids} {kids === 1 ? 'subagent' : 'subagents'}
                         {g.waiting ? `, ${g.waiting} waiting` : ''}
@@ -237,10 +398,15 @@ export function Threads({ go, selected }: { go: Go; selected: string | null }) {
               const plain = [presetName(t.preset), t.priority === null ? null : `${PRIORITY_NAMES[t.priority as Priority]} priority`, where].filter(Boolean).join(' · ');
               return (
                 <li key={t.id} className="op-thread-row" style={{ marginInlineStart: Math.min(depth, 3) * 12 }} aria-current={t.id === current ? 'true' : undefined}>
-                  <button type="button" className="op-thread-btn" onClick={() => go(`threads/${encodeURIComponent(t.id)}`)}>
+                  <button type="button" className="op-thread-btn" data-thread-row={t.id} onClick={() => choose(t.id)}>
                     <span className="op-grow" style={{ minWidth: 0 }}>
-                      <span className="op-h3 op-ellipsis" style={{ display: 'block' }} title={t.title ?? undefined}>
+                      {/* The title gets the row's full width and up to three lines; its state goes under it. */}
+                      <span className="op-h3 op-clamp3" title={t.title ?? undefined}>
                         {name}{t.parentThreadId && <span className="op-muted op-small"> · Subagent<span className="op-sr-only">{titles.get(t.parentThreadId) ? ' of ' + titles.get(t.parentThreadId) : ', parent outside this list'}</span></span>}
+                      </span>
+                      <span className="op-row-state">
+                        {t.priority === 0 && <Pill tone="warn">Urgent</Pill>}
+                        <Pill tone={word.tone}>{word.text}</Pill>
                       </span>
                       {/* A hold never hides a step that is still running: both show. */}
                       {doing && (l?.active || (word.text !== 'Idle' && t.governed !== 'waiting')) && (
@@ -260,8 +426,6 @@ export function Threads({ go, selected }: { go: Go; selected: string | null }) {
                         </span>
                       )}
                     </span>
-                    {t.priority === 0 && <Pill tone="warn">Urgent</Pill>}
-                    <Pill tone={word.tone}>{word.text}</Pill>
                   </button>
                   <button type="button" className="op-btn op-btn-sm" aria-label={`Open ${name}`} title="Open this thread in Cloudroom" onClick={() => nav.toThread(t.id)}>
                     Open
@@ -274,16 +438,145 @@ export function Threads({ go, selected }: { go: Go; selected: string | null }) {
               );
             })}
           </ul>
+          </div>
         </Card>
-        {current ? (
-          <WhyPanel key={current} threadId={current} listed={pick} presets={presets.data ?? []} titles={new Map(rows.map((t) => [t.id, t.title]))} go={go} onOpen={() => nav.toThread(current)} onRemoved={message => { setNotice(message); all.reload(); go('threads'); }} />
-        ) : (
-          <Card>
-            <p className="op-empty">Pick a thread to see what it is doing and change its preset or priority.</p>
-          </Card>
-        )}
+        <div className="op-stack-lg op-split-detail">
+          {pick && (
+            <div className="op-board">
+              <FocusPanel key={pick.id} row={pick} parent={pick.parentThreadId ? (titles.get(pick.parentThreadId) ?? null) : null} machine={machineOf(pick.hostId ?? null)} live={live.data?.[pick.id]} now={now} focusOnMount={focusPick.current} onOpen={() => nav.toThread(pick.id)} onBack={backToList} />
+              <ThreadMachine key={`m-${pick.id}`} hostId={pick.hostId ?? null} go={go} />
+            </div>
+          )}
+          {current ? (
+            <WhyPanel key={current} threadId={current} listed={pick} descendants={descendants(current)} presets={presets.data ?? []} titles={new Map(rows.map((t) => [t.id, t.title]))} go={go} onOpen={() => nav.toThread(current)} onRemoved={message => { setNotice(message); setPicked(null); all.reload(); go('threads'); }} />
+          ) : (
+            <Card>
+              <p className="op-empty">Pick a thread to see what it is doing and change its preset or priority.</p>
+            </Card>
+          )}
+        </div>
       </div>
     </main>
+  );
+}
+
+/** Its activity as two tabs: Live (its newest items from Cloudroom) and Recorded (what Optimus logged for it). */
+function ActivityTabs({ threadId }: { threadId: string }) {
+  const [tab, setTab] = useState<'live' | 'recorded'>('live');
+  const tabs = [
+    { id: 'live' as const, label: 'Live' },
+    { id: 'recorded' as const, label: 'Recorded' },
+  ];
+  const refs = useRef<Record<string, HTMLButtonElement | null>>({});
+  const move = (to: 'live' | 'recorded') => {
+    setTab(to);
+    refs.current[to]?.focus();
+  };
+  return (
+    <section className="op-stack" aria-labelledby="op-activity-h">
+      <h3 id="op-activity-h" className="op-h3">
+        Activity
+      </h3>
+      <div className="op-tabs" role="tablist" aria-label="Activity">
+        {tabs.map((t, i) => (
+          <button
+            key={t.id}
+            ref={(el) => {
+              refs.current[t.id] = el;
+            }}
+            type="button"
+            role="tab"
+            id={`op-tab-${t.id}`}
+            aria-selected={tab === t.id}
+            aria-controls={`op-tabpanel-${t.id}`}
+            tabIndex={tab === t.id ? 0 : -1}
+            className="op-tab"
+            onClick={() => setTab(t.id)}
+            onKeyDown={(ev) => {
+              if (ev.key === 'ArrowRight' || ev.key === 'ArrowLeft') {
+                ev.preventDefault();
+                move(tabs[(i + (ev.key === 'ArrowRight' ? 1 : tabs.length - 1)) % tabs.length]!.id);
+              } else if (ev.key === 'Home' || ev.key === 'End') {
+                ev.preventDefault();
+                move(ev.key === 'Home' ? 'live' : 'recorded');
+              }
+            }}
+          >
+            {t.label}
+          </button>
+        ))}
+      </div>
+      <div role="tabpanel" id="op-tabpanel-live" aria-labelledby="op-tab-live" hidden={tab !== 'live'}>
+        {tab === 'live' && <LiveFeed threadId={threadId} />}
+      </div>
+      <div role="tabpanel" id="op-tabpanel-recorded" aria-labelledby="op-tab-recorded" hidden={tab !== 'recorded'}>
+        {tab === 'recorded' && <RecordedFeed threadId={threadId} />}
+      </div>
+    </section>
+  );
+}
+
+/** What Optimus recorded for this thread, newest first: its starts, waits, moves and changes. */
+function RecordedFeed({ threadId }: { threadId: string }) {
+  const rpc = useGov();
+  const log = useLive(async () => (await rpc.call('logs.query', { threadId, limit: 12 })) as { events: { id: number; kind: string; at: number; detail: string | null }[] }, [rpc, threadId], 15_000);
+  if (!log.data) return log.error ? <ErrorNote error={`Couldn't read its record: ${log.error}`} /> : <Loading lines={2} />;
+  if (!log.data.events.length) return <p className="op-muted">Nothing recorded yet. Optimus records each start, wait and change here.</p>;
+  return (
+    <ol className="op-feed" aria-label="What Optimus recorded" tabIndex={0}>
+      {log.data.events.map((e) => (
+        <li key={e.id} className="op-feed-row">
+          <span className="op-feed-dot" aria-hidden="true" />
+          <span className="op-grow">
+            <span className="op-strong">{eventWords(e.kind)}</span>
+            {e.detail ? ` · ${e.detail}` : ''}
+          </span>
+          <span className="op-muted op-small">{at(e.at)}</span>
+        </li>
+      ))}
+    </ol>
+  );
+}
+
+interface MachineFitRow {
+  id: string;
+  name: string;
+  online: boolean;
+  state: 'current' | 'can' | 'cannot' | 'unknown';
+  why: string | null;
+}
+
+/** Each machine for this thread, read only: its own, where it could start, where it can't and why. */
+function WhereItRuns({ threadId, hostId, provider, model }: { threadId: string; hostId: string | null; provider: string | null; model: string | null }) {
+  const rpc = useGov();
+  const fits = useLive(async () => (await rpc.call('threads.machines', { threadId, hostId, provider, model })) as { lane: { provider: string; model: string | null } | null; mode: string | null; machines: MachineFitRow[] }, [rpc, threadId, hostId, provider, model], 60_000);
+  const words = { current: 'Its machine', can: 'Can start here', cannot: "Can't start here", unknown: "Can't check" } as const;
+  const tone = { current: undefined, can: 'ok', cannot: 'warn', unknown: undefined } as const;
+  return (
+    <section className="op-stack op-rule-top" style={{ paddingTop: 16 }} aria-labelledby="op-where-h">
+      <h3 id="op-where-h" className="op-h3">
+        Where it runs
+      </h3>
+      <p className="op-small op-muted">Read only. Optimus never moves a thread to another machine; that is done in Cloudroom.</p>
+      {!fits.data ? (
+        fits.error ? <ErrorNote error={`Couldn't read the machines: ${fits.error}`} /> : <Loading lines={2} />
+      ) : !fits.data.machines.length ? (
+        <p className="op-muted">{fits.data.lane ? 'Cloudroom lists no machines.' : "Its model isn't known yet, so its machines can't be checked."}</p>
+      ) : (
+        <ul className="op-stack op-fit-list" aria-label="Machines for this thread">
+          {fits.data.machines.map((m) => (
+            <li key={m.id} className="op-fit-row">
+              <span className="op-grow">
+                <span className="op-strong">{m.name}</span>
+                {!m.online && <span className="op-muted"> (offline)</span>}
+                {m.why && <span className="op-small op-muted" style={{ display: 'block' }}>{m.why}</span>}
+              </span>
+              <Pill tone={tone[m.state]}>{words[m.state]}</Pill>
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
   );
 }
 
@@ -320,7 +613,7 @@ function LiveFeed({ threadId }: { threadId: string }) {
   );
 }
 
-function WhyPanel({ threadId, listed, presets, titles, go, onOpen, onRemoved }: { threadId: string; listed: ListedRow | null; presets: Preset[]; titles: Map<string, string | null>; go: Go; onOpen: () => void; onRemoved: (message: string) => void }) {
+function WhyPanel({ threadId, listed, descendants, presets, titles, go, onOpen, onRemoved }: { threadId: string; listed: ListedRow | null; descendants: number; presets: Preset[]; titles: Map<string, string | null>; go: Go; onOpen: () => void; onRemoved: (message: string) => void }) {
   const ask = useAsk();
   const rpc = useGov();
   const ex = useLive(async () => (await rpc.call('threads.explain', { threadId })) as Explanation, [rpc, threadId], 10_000);
@@ -402,7 +695,6 @@ function WhyPanel({ threadId, listed, presets, titles, go, onOpen, onRemoved }: 
             </div>
           </>
         )}
-        <LiveFeed threadId={threadId} />
         <p className="op-lead">{e.summary}</p>
         <p className="op-muted">
           {[preset ? preset.name : null, e.priority === null ? null : `${PRIORITY_NAMES[e.priority]} priority`, e.waiting ? `waiting since ${at(e.waiting.since)}` : null].filter(Boolean).join(' · ')}
@@ -438,6 +730,15 @@ function WhyPanel({ threadId, listed, presets, titles, go, onOpen, onRemoved }: 
         </div>
       )}
 
+      {/* Wide screens: what it is doing beside what you can do about it. */}
+      <div className="op-detail-cols" data-testid="thread-detail-columns">
+      <div className="op-detail-col">
+        <ActivityTabs threadId={threadId} />
+      </div>
+      <section className="op-stack-lg op-detail-col" aria-labelledby="op-actions-h">
+      <h3 id="op-actions-h" className="op-h3">
+        Actions
+      </h3>
       {waiting && (
         <div className="op-stack">
           <h3 className="op-h3">What you can do</h3>
@@ -448,11 +749,6 @@ function WhyPanel({ threadId, listed, presets, titles, go, onOpen, onRemoved }: 
               <button type="button" className="op-btn" onClick={() => setDone('It keeps waiting.')}>
                 Keep waiting
               </button>
-            </div>
-            <div className="op-option">
-              <div className="op-h3">Choose a model</div>
-              <div className="op-small">Pick any model on its machine that can take it now. Nothing changes until you choose.</div>
-              <ChooseModel threadId={threadId} onDone={setDone} />
             </div>
             {okAlts.map((a) => (
               <div className="op-option" key={`${a.lane.provider}:${a.lane.model}`}>
@@ -491,8 +787,14 @@ function WhyPanel({ threadId, listed, presets, titles, go, onOpen, onRemoved }: 
         </div>
       )}
 
-      <div className="op-stack op-rule-top" style={{ paddingTop: 16 }}>
-        <h3 className="op-h3">Change this thread</h3>
+      <section className="op-stack op-rule-top" style={{ paddingTop: 16 }} aria-labelledby="op-standing-h">
+        <div className="op-inline">
+          <h3 id="op-standing-h" className="op-h3">
+            Standing settings
+          </h3>
+          <Pill>stay until you change them</Pill>
+        </div>
+        <p className="op-small op-muted">Priority is who goes first when there isn't room for all. The preset is how smart: which models it may use. Both apply at its next start; nothing here moves it now.</p>
         {preset?.lanes.filter(l => !l.usable).map(l => <p className="op-muted" key={JSON.stringify(l.lane)}>{laneLabel(l.lane)} · {l.why}</p>)}
         <div className="op-inline" style={{ alignItems: 'flex-end', gap: 16 }}>
           <label className="op-field">
@@ -522,40 +824,58 @@ function WhyPanel({ threadId, listed, presets, titles, go, onOpen, onRemoved }: 
               })}
             </select>
           </label>
-          <label className="op-field">
-            <span className="op-muted">Priority</span>
-            <select
-              className="op-select"
-              value={e.priority ?? ''}
-              disabled={!!busy}
-              onChange={(ev) => {
-                const v = Number(ev.target.value) as Priority;
-                void apply('prio', `${name}: priority ${PRIORITY_NAMES[v]}`, [{ kind: 'threadPriority', threadId, priority: v, reason: 'Set from the page' }], `Priority is ${PRIORITY_NAMES[v]} now.`);
-              }}
-            >
-              {e.priority === null && <option value="">Not set yet</option>}
+          <div className="op-field" role="radiogroup" aria-labelledby={`op-prio-${threadId}`}>
+            <span className="op-muted" id={`op-prio-${threadId}`}>
+              Priority
+            </span>
+            <div className="op-radios">
               {([0, 1, 2, 3] as Priority[]).map((p) => (
-                <option key={p} value={p}>
+                <label key={p} className="op-radio">
+                  <input
+                    type="radio"
+                    name={`op-prio-${threadId}`}
+                    value={p}
+                    checked={e.priority === p}
+                    disabled={!!busy}
+                    onChange={() => void apply('prio', `${name}: priority ${PRIORITY_NAMES[p]}`, [{ kind: 'threadPriority', threadId, priority: p, reason: 'Set from the page' }], `Priority is ${PRIORITY_NAMES[p]} now.`)}
+                  />
                   {PRIORITY_NAMES[p]}
-                </option>
+                </label>
               ))}
-            </select>
-          </label>
+            </div>
+          </div>
           <button type="button" className="op-link" onClick={() => go(`logs?thread=${encodeURIComponent(threadId)}`)}>
             This thread's log
           </button>
         </div>
-      </div>
-      <div className="op-stack op-rule-top" style={{ paddingTop: 16 }}>
-        <h3 className="op-h3">Manage {name}</h3>
+      </section>
+      <WhereItRuns threadId={threadId} hostId={listed?.hostId ?? null} provider={listed?.provider ?? null} model={listed?.model ?? null} />
+      <section className="op-stack op-rule-top" style={{ paddingTop: 16 }} aria-labelledby="op-model-h">
+        <h3 id="op-model-h" className="op-h3">
+          Model
+        </h3>
+        <p className="op-small">
+          {e.lane ? laneLabel(e.lane) : listed?.model ? laneLabel({ provider: listed.provider ?? '', model: listed.model }) : 'Not known yet'}
+          {listed?.permissionMode ? ` · ${listed.permissionMode} permission` : ''}
+        </p>
+        <p className="op-small op-muted">Pick any model on its machine that can take it now. Nothing changes until you choose.</p>
+        <ChooseModel threadId={threadId} onDone={setDone} />
+      </section>
+      <section className="op-stack op-rule-top" style={{ paddingTop: 16 }} aria-labelledby="op-clean-h">
+        <h3 id="op-clean-h" className="op-h3">
+          Clean up
+        </h3>
         <ThreadActions threadId={threadId} name={name} titles={titles} onRemoved={onRemoved} />
+        <p className="op-small op-muted">{descendants ? `Applies to this thread and its ${descendants} ${descendants === 1 ? 'subagent' : 'subagents'}. The dialog lists them before anything happens.` : 'Applies to this thread only.'}</p>
+      </section>
+      </section>
       </div>
     </Card>
   );
 }
 
 /** The selected thread, why it is where it is, and the next step, with Ask and Open beside it. */
-function FocusPanel({ row, parent, machine, live, now, focusOnMount, onOpen }: { row: ListedRow; parent: string | null; machine: string; live: ThreadLive | null | undefined; now: number; focusOnMount: boolean; onOpen: () => void }) {
+function FocusPanel({ row, parent, machine, live, now, focusOnMount, onOpen, onBack }: { row: ListedRow; parent: string | null; machine: string; live: ThreadLive | null | undefined; now: number; focusOnMount: boolean; onOpen: () => void; onBack: () => void }) {
   const ask = useAsk();
   const title = useRef<HTMLHeadingElement>(null);
   useEffect(() => {
@@ -580,6 +900,7 @@ function FocusPanel({ row, parent, machine, live, now, focusOnMount, onOpen }: {
       </h2>
       <p className="op-focus-by">
         {row.parentThreadId ? `Subagent of ${shortTitle(parent) ?? 'a thread outside this list'}` : 'Top-level thread'} · {machine}
+        {row.updatedAt ? ` · active ${now - row.updatedAt < 60_000 ? 'just now' : `${forWords(now - row.updatedAt)} ago`}` : ''}
       </p>
       {reason && <p className="op-focus-reason">{reason}</p>}
       {waiting && <p className="op-focus-reason">It starts by itself when there is room. What you can do is under Details.</p>}
@@ -589,6 +910,9 @@ function FocusPanel({ row, parent, machine, live, now, focusOnMount, onOpen }: {
         </button>
         <button type="button" className="op-btn op-btn-primary" onClick={onOpen}>
           Open thread
+        </button>
+        <button type="button" className="op-link op-back" onClick={onBack}>
+          ← Back to the list
         </button>
       </div>
     </section>
