@@ -25,6 +25,20 @@ export function windowLengthMs(label: string): number | null {
   return null;
 }
 
+/**
+ * A window's length: its label's when the label gives one; else, when it resets exactly on the 1st at
+ * 00:00 UTC (GitHub Copilot's monthly "Chat messages"), the calendar month it ends. Otherwise null.
+ * A window that limits one model only never takes a month from its reset: it may share the account
+ * window's reset instant, and its own length is not known.
+ */
+export function windowLength(label: string, resetsAt: number | null, model: string | null = null): number | null {
+  const fromLabel = windowLengthMs(label);
+  if (fromLabel !== null || model !== null || resetsAt === null || !Number.isFinite(resetsAt)) return fromLabel;
+  const d = new Date(resetsAt);
+  if (d.getUTCDate() !== 1 || d.getUTCHours() !== 0 || d.getUTCMinutes() !== 0 || d.getUTCSeconds() !== 0 || d.getUTCMilliseconds() !== 0) return null;
+  return resetsAt - Date.UTC(d.getUTCFullYear(), d.getUTCMonth() - 1, 1);
+}
+
 export interface PaceLine {
   /** Share of the window the pace allows by now, in percent (reserve excluded). */
   allowance: number;

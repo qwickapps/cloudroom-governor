@@ -1,6 +1,25 @@
 # Changelog
 
-## 0.6.11 (test build, unreleased)
+## 1.0.0
+
+First public release: Optimus is source-available under the PolyForm Shield License 1.0.0 and listed on
+Cloudroom's Plugins page. It brings together everything in 0.6.x below, and adds:
+
+- **GitHub Copilot is paced like the other accounts.** Its monthly "Chat messages" window, which
+  resets on the 1st at 00:00 UTC, now gets a pace line and a daily cap. Before, nothing held a
+  Normal-priority reviewer however fast it used the month (#42).
+- **Machines by name** everywhere, one scannable row per account with a collapsed Details, and a
+  live view that says what a thread did ("Edited README.md +30 -2", "Ran unit tests") and marks
+  each step running, done, failed or stopped (#36, #32).
+- **Threads and Machines workspace:** counts and Needs attention first, search across everything,
+  a list that keeps its place, Live and Recorded activity, read-only machine eligibility, find
+  capacity, and a harness-by-machine table (#35).
+- **Ask finds idle threads by name,** asks which one when a name fits several, and shows the
+  change as before and after (#34).
+- **QwickApps branding and licence:** the company icon and the PolyForm Shield 1.0.0 licence (#33).
+- Machine ids and names in the current files are samples; the repository's earlier commits still hold a few real Cloudroom host ids.
+
+## 0.6.11
 
 - **Licence:** Optimus is now licensed under PolyForm Shield 1.0.0 (SPDX `PolyForm-Shield-1.0.0`),
   as QwickApps's public packages are: `LICENSE` sums it up and `LICENSE-POLYFORM-SHIELD.txt` holds

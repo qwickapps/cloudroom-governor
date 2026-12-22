@@ -7,10 +7,8 @@ dependency (`zod`) and builds the server and the pages itself, so there is nothi
 
 - Cloudroom with plugin SDK 0.6 or later (the manifest asks for `roomPluginSdk >=0.6.0 <1`;
   Cloudroom refuses the install with a clear message if it is older).
-- Git access to this repository from the machine Cloudroom runs on. The repository is private,
-  so that machine needs a GitHub sign-in through Git's credential helper (for example
-  `gh auth login` followed by `gh auth setup-git`). Cloudroom does not accept a URL with a token
-  in it.
+- Git access to this repository from the machine Cloudroom runs on. The repository is public, so
+  no sign-in is needed to clone it. Cloudroom does not accept a URL with a token in it.
 
 ## From the Plugins page
 

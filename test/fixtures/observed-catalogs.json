@@ -1,8 +1,8 @@
 {
  "_source": "agent-scratch/optimus-e2e/observed-catalogs-full.json (read only), full lists; raw_head left out",
  "machines": {
-  "macmini": {
-   "hostId": "host_pba9zrc52x",
+  "minibox": {
+   "hostId": "host_sample0001",
    "providers": {
     "claude-code": {
      "count": 16,
@@ -543,7 +543,7 @@
    }
   },
   "rupa": {
-   "hostId": "host_45ibckqjb6",
+   "hostId": "host_sample0002",
    "providers": {
     "claude-code": {
      "count": 10,
@@ -634,7 +634,7 @@
    }
   },
   "macstudio": {
-   "hostId": "host_f7hv3i6bgv",
+   "hostId": "host_sample0003",
    "providers": {
     "claude-code": {
      "count": 10,

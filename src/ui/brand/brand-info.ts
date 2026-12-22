@@ -28,8 +28,7 @@ export interface ProductInfo {
 export type LegalDoc = 'terms' | 'privacy';
 
 /** An outside link of the footer. */
-// The plugins are source-available under PolyForm Shield 1.0.0; their repository is private, so the
-// footer links only to QwickApps.
+// The plugins are source-available under PolyForm Shield 1.0.0; the footer links only to QwickApps.
 export function brandLinks(): BrandLink[] {
   return [
     { label: 'Contact', href: QWICKAPPS.contact },

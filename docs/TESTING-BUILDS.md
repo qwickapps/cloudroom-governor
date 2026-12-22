@@ -7,7 +7,7 @@ its settings, secrets and schedules (but keeps its database).
 
 ## The `rupa` channel
 
-`rupa` is the branch the fleet machine runs. Install the plugin once from it:
+`rupa` is the maintainers' test branch. Install the plugin once from it:
 
 ```
 room-cli plugin install git:https://github.com/<owner>/<repo>.git@rupa
@@ -16,10 +16,8 @@ room-cli plugin install git:https://github.com/<owner>/<repo>.git@rupa
 To switch builds, move the branch, then update the plugin (Plugins page,
 Update, or `room-cli plugin update <plugin-id>`):
 
-```
-git push --force origin <commit-or-PR-branch>:refs/heads/rupa   # test a build
-git push --force origin origin/main:refs/heads/rupa             # back to main
-```
+The maintainers move `rupa` to the build they want to try (a fast-forward when the build
+descends from it) and go back to `main` the same way.
 
 Before each update Cloudroom saves the plugin's state and rolls back by itself
 if the new build doesn't start.
