@@ -1,7 +1,7 @@
 # Publishing Optimus
 
-Optimus is ready to list but **not published**. Nothing here runs on its own; each step below is a
-deliberate act by the owner.
+This is the maintainers' note on how Optimus is listed on Cloudroom's Plugins page. Optimus is open
+source and public (PolyForm Shield 1.0.0); publishing is a deliberate act by the owner.
 
 ## Licence
 
@@ -10,11 +10,12 @@ PolyForm Shield 1.0.0 (SPDX `PolyForm-Shield-1.0.0`), as QwickApps's public pack
 Optimus and Raajkumar Enterprises, LLC, doing business as QwickApps; `LICENSE-POLYFORM-SHIELD.txt`
 is the canonical text of qwickapps/cms, unchanged; `LICENSE-NOTES.md` holds the notes on what competing with Optimus means (notes, not part of the licence). Both ship
 in the package. `package.json` names the licence, the author (`QwickApps <legal@qwickapps.com>`),
-the repository and its issues, and stays `private: true`: the repository is private, so those
-links open only for people with access, and nothing is published from here.
+the repository and its issues. It stays `private: true` on purpose: that only stops an accidental
+`npm publish` (Optimus is not an npm package), and does not affect the repository or Cloudroom's
+listing.
 
-The plugin runs on the user's own Cloudroom, so its code is on their machine and readable. The
-licence allows use and changes for any purpose that does not compete with QwickApps.
+The plugin runs on the user's own Cloudroom, and its code is public. The licence allows use and
+changes for any purpose that does not compete with QwickApps.
 
 ## What is already set
 
@@ -40,14 +41,14 @@ licence allows use and changes for any purpose that does not compete with QwickA
    footer; text in `src/ui/brand/legal.ts`, Optimus's facts in `src/ui/product.tsx`), and have
    counsel check them. Change the date in `OPTIMUS_LEGAL` whenever the text changes.
 2. Take two or three real screenshots of the Optimus page (Overview, Threads, Ask panel), PNG.
-3. Bump `version` (every publish needs a new one) and update `src/version.ts` to match.
+3. Bump `version` (every publish needs a new one) and update `src/version.ts` and `package-lock.json` to match.
 
 ## Publishing
 
 Sign in to Cloudroom in the app, then run `room-cli plugin publish` in this folder. Cloudroom
-hosts the package itself, so no public repository is needed. It builds `dist/`, packs the folder
+hosts the package itself. It builds `dist/`, packs the folder
 (under 3 MB) and uploads it. The first account to publish an id owns it.
 `room-cli plugin unpublish usage-governor` takes it off the page.
 
-A separate QwickApps marketplace (a `marketplace.json` listing git or npm sources) would need the
-code in a public repository or a public npm package, so it doesn't fit a closed-source plugin.
+The code is public, so a plain install from the repository also works: see
+[docs/INSTALL.md](docs/INSTALL.md).

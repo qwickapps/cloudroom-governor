@@ -23,7 +23,7 @@ that has stalled (no progress for 10 minutes) is stopped and queued again.
 |---|---|
 | **Concurrency** | `max_concurrent` threads per model policy, of which `reserved_slots` are kept for P0. |
 | **Tiers** | P0 Director/emergency, P1 interactive, P2 subagents, P3 loops and automations. |
-| **Account usage** | Every provider account's usage windows (5h, weekly, model-only…), read in one call. A policy for one provider uses that account by itself when it reports usage (or the one named in `quota_provider`). Readings out of range or with a reset more than 8 days out are refused, never guessed. Without a reading, a rolling token budget. |
+| **Account usage** | Every provider account's usage windows (5h, weekly, model-only…), read in one call. A policy for one provider uses that account by itself when it reports usage (or the one named in `quota_provider`). Readings out of range or with a reset further out than the window's own length allows are refused, never guessed. Without a reading, a rolling token budget. |
 | **Pace line** | From the fleet's route_lead: day N of a weekly window may use N/7 of it, hour N of a 5-hour window N/5, less a 10-point reserve. P2/P3 need 3 points of slack below the line, after a forecast of what running turns will still use; when they have none they wait, and start again by themselves when the next step opens. P1 may use the line and the reserve; P0 up to the hard stop. |
 | **Start rate** | `min_launch_interval_ms` between non-P0 starts, stretched up to 4x as slack shrinks. |
 | **Daily caps** | P2/P3 stop for the day once an account used 14 points of its weekly window today, and an agent thread once it used 6. |
@@ -116,4 +116,13 @@ npm test
 
 ---
 
-Optimus is made by [QwickApps](https://qwickapps.com). © 2026 QwickApps · Raajkumar Enterprises, LLC. Store settings and how to publish: [docs/MARKETPLACE.md](docs/MARKETPLACE.md). Reusable pieces for other plugins: [docs/REUSABLE_UI.md](docs/REUSABLE_UI.md).
+## Install, support and licence
+
+Install Optimus from Cloudroom's **Plugins** page, or add `https://github.com/qwickapps/cloudroom-governor`
+there ([docs/INSTALL.md](docs/INSTALL.md) has the steps and a first-setup checklist). Questions and bugs go to
+[GitHub issues](https://github.com/qwickapps/cloudroom-governor/issues); [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
+explains how it decides, and [CHANGELOG.md](CHANGELOG.md) lists what changed.
+
+Optimus is made by [QwickApps](https://qwickapps.com) and licensed under the
+[PolyForm Shield License 1.0.0](LICENSE-POLYFORM-SHIELD.txt): use it and change it for any purpose that does not
+compete with QwickApps or Optimus. © 2026 QwickApps · Raajkumar Enterprises, LLC.

@@ -1,4 +1,4 @@
-import { paceLine, windowLength, windowLengthMs, type PaceLine } from './pace.js';
+import { paceLine, windowLength, type PaceLine } from './pace.js';
 import { globMatch } from './policies.js';
 import type { DB } from './schema.js';
 import type { GovernorSettings } from './settings.js';
