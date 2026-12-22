@@ -220,6 +220,7 @@ function Shell({ subPath, parts }: { subPath: string; parts: OpParts }) {
       <OptimusAsk
         go={go}
         machineId={askMachine ?? (route.tab === 'machines' ? route.rest : null)}
+        selectedId={route.tab === 'threads' && route.rest ? route.rest : null}
         open={askOpen}
         onOpenChange={setAskOpen}
         pending={pending}

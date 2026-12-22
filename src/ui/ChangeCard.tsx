@@ -91,13 +91,24 @@ export function ChangeCard({ change, onDone, onAdjust, compact = false }: { chan
   const rpc = useGov();
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // What Apply saved for each thread, read back from the record.
+  const [saved, setSaved] = useState<{ threadId: string; title: string; priority: string | null; preset: string | null }[]>([]);
   const act = async (what: 'apply' | 'discard' | 'undo') => {
     setBusy(what);
     setError(null);
+    setSaved([]);
     try {
-      const r = (await rpc.call(what === 'apply' ? 'changes.apply' : what === 'discard' ? 'changes.discard' : 'changes.undo', { id: change.id })) as { ok: boolean; error: string | null; change: ChangeRecord | null };
+      const r = (await rpc.call(what === 'apply' ? 'changes.apply' : what === 'discard' ? 'changes.discard' : 'changes.undo', { id: change.id })) as {
+        ok: boolean;
+        error: string | null;
+        change: ChangeRecord | null;
+        readback?: { threadId: string; title: string; priority: string | null; preset: string | null }[];
+      };
       if (!r.ok) setError(r.error);
-      else onDone?.(r.change);
+      else {
+        setSaved(r.readback ?? []);
+        onDone?.(r.change);
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -107,6 +118,11 @@ export function ChangeCard({ change, onDone, onAdjust, compact = false }: { chan
   const n = change.lines.length;
   return (
     <div className="op-stack">
+      {saved.length > 0 && (
+        <p className="op-note" role="status" data-testid="change-readback">
+          Saved: {saved.map((x) => `${shortTitle(x.title) ?? 'the thread'} is ${x.priority ?? 'without a'} priority, ${x.preset ? `preset ${x.preset}` : 'no preset'}`).join('; ')}.
+        </p>
+      )}
       <div className="op-change">
         <div className="op-change-head">
           <span>
