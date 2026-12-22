@@ -1,5 +1,5 @@
 # Left out of the published plugin package (room-cli plugin publish). The plugin ships under
-# PolyForm Shield 1.0.0 with LICENSE and LICENSE-POLYFORM-SHIELD.txt; tests, docs, build scripts
+# PolyForm Shield 1.0.0 with LICENSE, LICENSE-POLYFORM-SHIELD.txt and LICENSE-NOTES.md; tests, docs, build scripts
 # and CI stay in this private repository.
 node_modules/
 coverage/

@@ -37,10 +37,18 @@ describe('licence (#33)', () => {
 
   it('ships the canonical PolyForm Shield text, as qwickapps/cms does', () => {
     const full = read('LICENSE-POLYFORM-SHIELD.txt');
-    const head = full.slice(0, CANONICAL.length);
-    expect(createHash('sha256').update(head).digest('hex')).toBe(CANONICAL.sha256);
-    expect(full).toMatch(/QwickApps Interpretation Notes/);
-    expect(full).toMatch(/Optimus/);
+    // The whole file is the canonical text: nothing of ours is added to it.
+    expect(full.length).toBe(CANONICAL.length);
+    expect(createHash('sha256').update(full).digest('hex')).toBe(CANONICAL.sha256);
+    expect(full).not.toMatch(/Optimus/);
+    expect(full).not.toMatch(/Interpretation Notes/);
+  });
+
+  it('keeps the notes written for Optimus apart from the licence text and says they are not the licence', () => {
+    const notes = read('LICENSE-NOTES.md');
+    expect(notes).toMatch(/not part of the PolyForm Shield License/);
+    expect(notes).toMatch(/Optimus/);
+    expect(notes).toMatch(/interpretation notes/i);
   });
 
   it('LICENSE sums it up, names Optimus and the company, and points to the full text', () => {

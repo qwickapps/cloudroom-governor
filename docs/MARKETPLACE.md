@@ -8,7 +8,7 @@ deliberate act by the owner.
 PolyForm Shield 1.0.0 (SPDX `PolyForm-Shield-1.0.0`), as QwickApps's public packages are
 (qwickapps/cms, qwickapps/server, qwickapps/react-framework). `LICENSE` sums it up and names
 Optimus and Raajkumar Enterprises, LLC, doing business as QwickApps; `LICENSE-POLYFORM-SHIELD.txt`
-is the canonical text of qwickapps/cms with notes on what competing with Optimus means. Both ship
+is the canonical text of qwickapps/cms, unchanged; `LICENSE-NOTES.md` holds the notes on what competing with Optimus means (notes, not part of the licence). Both ship
 in the package. `package.json` names the licence, the author (`QwickApps <legal@qwickapps.com>`),
 the repository and its issues, and stays `private: true`: the repository is private, so those
 links open only for people with access, and nothing is published from here.

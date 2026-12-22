@@ -80,7 +80,7 @@ describe('store listing and branding', () => {
     // The licence itself is checked in brand-licence.test.tsx (#33).
     const ignored = read('.npmignore').split('\n');
     for (const dir of ['test/', 'docs/', 'scripts/', '.github/']) expect(ignored).toContain(dir);
-    for (const f of ['LICENSE', 'LICENSE-POLYFORM-SHIELD.txt']) {
+    for (const f of ['LICENSE', 'LICENSE-POLYFORM-SHIELD.txt', 'LICENSE-NOTES.md']) {
       expect(existsSync(join(root, f))).toBe(true);
       expect(ignored).not.toContain(f);
     }

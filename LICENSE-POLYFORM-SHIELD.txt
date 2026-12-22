@@ -50,9 +50,3 @@ You must ensure that everyone who gets a copy of any part of this software from 
 * A link to [the original source repository](https://github.com/qwickapps/qwickapps).
 
 ---
-
-**QwickApps Interpretation Notes:**
-
-- **"Compete with the software provider"** means using this software to create or offer a usage governor, scheduler or capacity manager for AI coding agents, or another product, that would be considered a direct competitor to Optimus or to QwickApps.
-- **Permitted uses** include: running Optimus on your own Cloudroom for your own or your organisation's work, internal business use, learning/education, non-competitive commercial use, academic research.
-- **Contact us** at legal@qwickapps.com for commercial licensing if your use case might be competitive.
