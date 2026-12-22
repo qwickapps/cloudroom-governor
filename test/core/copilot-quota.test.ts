@@ -9,7 +9,7 @@
 // 4 days for time zones and billing days. A window of unknown length gets no pace line and no daily
 // cap (the existing rule); the fixed budget thresholds of its policy apply.
 import { describe, expect, it } from 'vitest';
-import { windowLengthMs } from '../../src/core/pace.js';
+import { windowLength, windowLengthMs } from '../../src/core/pace.js';
 import { quotaView, recordQuota, type QuotaReading } from '../../src/core/quota.js';
 import { upsertPolicy } from '../../src/core/policies.js';
 import { getSettings } from '../../src/core/settings.js';
@@ -188,5 +188,34 @@ describe('controls: unchanged from main', () => {
     expect(core.laneKind({ provider: 'acp-hermes-agent', model: 'custom:qwen4-think:default_model' }, null)).toBe('local');
     expect(core.laneKind({ provider: 'acp-opencode', model: 'opencode/deepseek-v4.1-flash-free' }, null)).toBe('local');
     expect(core.accountOf(core.policiesFor('acp-hermes-agent', 'custom:qwen4-think:default_model').find((p) => p.id === 'auto-acp-hermes-agent')!, null)).toBeNull();
+  });
+});
+
+// #42: Copilot's monthly window resets on the 1st at 00:00 UTC. Its label gives no length, so it had
+// no pace line and no daily cap; its month is read from that reset instead.
+describe('a monthly window that resets on the 1st (Copilot, #42)', () => {
+  const FIRST = Date.UTC(2027, 0, 1);
+  it('takes its length from the calendar month it ends', () => {
+    expect(windowLength('Chat messages', FIRST)).toBe(31 * DAY);
+    expect(windowLength('Chat messages', Date.UTC(2027, 2, 1))).toBe(28 * DAY);
+    expect(windowLength('Chat messages', Date.UTC(2028, 2, 1))).toBe(29 * DAY);
+  });
+  it('leaves a label that gives its length, and a reset that is not the 1st at midnight UTC, as they were', () => {
+    expect(windowLength('Weekly limit', FIRST)).toBe(7 * DAY);
+    expect(windowLength('Chat messages', FIRST + 1)).toBeNull();
+    expect(windowLength('Chat messages', Date.UTC(2027, 0, 2))).toBeNull();
+    expect(windowLength('Chat messages', null)).toBeNull();
+  });
+  it('gets a pace line: 30.6% used late in the month is under its pace and holds nothing', () => {
+    const q = read(chat(30.6, FIRST));
+    expect(q.state).toBe('ok');
+    expect(q.windows[0]).toMatchObject({ label: 'Chat messages', lengthMs: 31 * DAY });
+    expect(q.windows[0]!.pace).not.toBeNull();
+    expect(q.windows[0]!.pace!.slack).toBeGreaterThan(0);
+  });
+  it('and 80% used on the 21st is past its pace line', () => {
+    const q = read(chat(80, FIRST));
+    expect(q.windows[0]!.pace).not.toBeNull();
+    expect(q.windows[0]!.pace!.slack).toBeLessThan(0);
   });
 });
