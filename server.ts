@@ -308,10 +308,9 @@ export function sdkPort(bb: RoomPluginApi, clock: Clock = systemClock): Cloudroo
             model: m.model, isDefault: m.isDefault, selectedOnly,
             vision: m.modelInfo?.vision, contextWindow: m.modelInfo?.contextWindow, permissionModes,
           });
-          result.set(providerId, [
-            ...options.models.map(m => convert(m, false)),
-            ...(options.selectedOnlyModels ?? []).map(m => convert(m, true)),
-          ]);
+          // Cloudroom may list a model twice (GitHub Copilot's 'auto'): one entry each.
+          const all = [...options.models.map(m => convert(m, false)), ...(options.selectedOnlyModels ?? []).map(m => convert(m, true))];
+          result.set(providerId, all.filter((m, i) => all.findIndex(x => x.model === m.model) === i));
         } catch {
           // No verified catalog for this provider on this machine.
         }
@@ -569,11 +568,13 @@ export async function machineCatalogs(bb: RoomPluginApi): Promise<MachineCatalog
             if (r.modelLoadError) return { ...row, error: loadErrorWords(r.modelLoadError), fix: fixForCode(r.modelLoadError.code) };
             const entry = r.providers?.find((x) => x.id === p.id);
             const model = (m: { model: string; displayName?: string; isDefault?: boolean }, selectedOnly: boolean) => ({ model: m.model, displayName: m.displayName?.trim() || null, isDefault: m.isDefault === true, selectedOnly });
+            // Cloudroom may list a model twice (GitHub Copilot's 'auto'): one entry each.
+            const all = [...(r.models ?? []).map((m) => model(m, false)), ...(r.selectedOnlyModels ?? []).map((m) => model(m, true))];
             return {
               ...row,
               available: entry ? entry.available !== false : true,
               scope: entry?.capabilities?.modelCatalogScope ?? null,
-              models: [...(r.models ?? []).map((m) => model(m, false)), ...(r.selectedOnlyModels ?? []).map((m) => model(m, true))],
+              models: all.filter((m, i) => all.findIndex((x) => x.model === m.model) === i),
             };
           } catch {
             return { ...row, error: "its model list couldn't be read", fix: 'recheck' };

@@ -32,7 +32,8 @@ describe('a monthly window (Copilot)', () => {
       const q = read(chat(2.9, T + days * DAY));
       expect(q.state).toBe('ok');
       expect(q.windows).toHaveLength(1);
-      expect(q.windows[0]).toMatchObject({ label: 'Chat messages', used: 0.029, lengthMs: null, pace: null, holdsP2: false, holdsP3: false });
+      expect(q.windows[0]!.used).toBeCloseTo(0.029);
+      expect(q.windows[0]).toMatchObject({ label: 'Chat messages', lengthMs: null, pace: null, holdsP2: false, holdsP3: false });
       expect(q.tightest).toBeNull();
       expect(q.utilization).toBeCloseTo(0.029);
       expect(q.unpacedUtilization).toBeCloseTo(0.029);
@@ -80,8 +81,9 @@ describe('a Copilot lane on its monthly reading', () => {
   });
 
   it('still holds and stops by the policy rules at high use', async () => {
-    const held = await lane(80);
-    expect(await held.core.decide(p2('a'))).toMatchObject({ action: 'wait', reason: expect.stringMatching(/P2 and P3 held at 80/) });
+    // 75%: past p2_pause_pct (70%); at 80% the 20% reserve leaves room for P0 only.
+    const held = await lane(75);
+    expect(await held.core.decide(p2('a'))).toMatchObject({ action: 'wait', reason: expect.stringMatching(/P2 and P3 held at 75/) });
     const full = await lane(99);
     expect(await full.core.decide(input('u', { providerId: 'acp-gh-copilot', model: 'auto', fromComposer: true }))).toMatchObject({ action: 'wait' });
   });
@@ -99,9 +101,9 @@ describe('a Copilot reading and the source kind the owner set', () => {
     upsertPolicy(db, { id: 'auto-acp-gh-copilot', provider: 'acp-gh-copilot', model_pattern: '*', max_concurrent: 4, min_launch_interval_ms: 0, ...(o.policyQuota ? { quota_provider: 'acp-gh-copilot' } : {}) }, clock.t);
     if (o.source === 'free') setSource(db, { id: 'acp-gh-copilot', kind: 'free' }, clock.t);
     if (o.source === 'account') setSource(db, { id: 'acp-gh-copilot', kind: 'account', quota_provider: 'acp-gh-copilot' }, clock.t);
-    cloud.quota.set('acp-gh-copilot', chat(o.used ?? 80, clock.t + 10 * DAY));
+    cloud.quota.set('acp-gh-copilot', chat(o.used ?? 75, clock.t + 10 * DAY));
     // A machine reading too, as live (it records the account on that machine).
-    cloud.hostQuota.set('host_45ibckqjb6', new Map([['acp-gh-copilot', chat(o.used ?? 80, clock.t + 10 * DAY)]]));
+    cloud.hostQuota.set('host_45ibckqjb6', new Map([['acp-gh-copilot', chat(o.used ?? 75, clock.t + 10 * DAY)]]));
     await core.decide(input('seen', { providerId: 'claude-code', model: 'claude-x', hostId: 'host_45ibckqjb6' }));
     await core.threadEnded('seen', 'thread idle');
     await core.pollQuotas(clock.t, undefined, true);
@@ -115,18 +117,18 @@ describe('a Copilot reading and the source kind the owner set', () => {
     expect(core.laneKind({ provider: 'acp-gh-copilot', model: 'auto' }, 'host_45ibckqjb6')).toBe('local');
     expect(core.accountOf(policy, 'host_45ibckqjb6')).toBeNull();
     expect(core.budget(policy, core.clock.now(), core.settings(), 'host_45ibckqjb6')).toMatchObject({ source: 'tokens', fallbackReason: null });
-    // 80% used on the account, but the lane isn't metered against it.
+    // 75% used on the account, but the lane isn't metered against it.
     expect((await core.decide(p2('a'))).action).toBe('proceed');
   });
 
   it("free source with the policy's quota_provider set: the reading drives admission", async () => {
     const { core } = await lane({ source: 'free', policyQuota: true });
-    expect(await core.decide(p2('a'))).toMatchObject({ action: 'wait', reason: expect.stringMatching(/P2 and P3 held at 80/) });
+    expect(await core.decide(p2('a'))).toMatchObject({ action: 'wait', reason: expect.stringMatching(/P2 and P3 held at 75/) });
   });
 
   it('account source with its quota_provider: the reading drives admission', async () => {
     const { core } = await lane({ source: 'account' });
     expect(core.laneKind({ provider: 'acp-gh-copilot', model: 'auto' }, 'host_45ibckqjb6')).toBe('account');
-    expect(await core.decide(p2('a'))).toMatchObject({ action: 'wait', reason: expect.stringMatching(/P2 and P3 held at 80/) });
+    expect(await core.decide(p2('a'))).toMatchObject({ action: 'wait', reason: expect.stringMatching(/P2 and P3 held at 75/) });
   });
 });

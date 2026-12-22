@@ -1115,6 +1115,14 @@ export class GovernorCore {
   quotaProviderFor(policy: ModelPolicy): string | null {
     if (policy.quota_provider) return policy.quota_provider;
     if (policy.provider.includes('*')) return null;
+    // A harness whose source someone set (Settings): an account source is spent from its account;
+    // a free, local or API source is not metered by a usage reading the provider happens to give
+    // (GitHub Copilot set free still reports its monthly window). Only a source still unknown is
+    // bound to the provider's reading by itself.
+    const src = sourceOf(policy.provider, null);
+    const set = src ? getSource(this.db, src) : undefined;
+    if (set?.kind === 'account' && set.quota_provider) return set.quota_provider;
+    if (set && set.kind !== 'account' && set.kind !== 'unknown') return null;
     const r = this.db.prepare(`SELECT observed_at FROM quota_state WHERE provider = ?`).get(policy.provider) as { observed_at: number } | undefined;
     if (r && r.observed_at > 0) return policy.provider;
     return this.db.prepare(`SELECT 1 FROM host_accounts WHERE provider = ?`).get(policy.provider) ? policy.provider : null;
