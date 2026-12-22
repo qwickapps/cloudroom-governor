@@ -41,6 +41,8 @@ type BackendOptions = {
   hostsDelayMs?: number;
   /** Called before each threads.list page is served, e.g. to move a thread to the top mid-read. */
   beforeListPage?: (offset: number, listed: Record<string, unknown>[]) => void;
+  /** The email Codex's usage reading names (the same account on every machine). Default: none. */
+  accountEmail?: string;
 };
 
 /** A real plugin backend in the SDK's fake host; the pages talk to it through rpc. */
@@ -136,7 +138,7 @@ async function backend(opts: BackendOptions = {}) {
         usageLimits: () => ({
           codex: {
             status: 'ok',
-            accountEmail: null,
+            accountEmail: opts.accountEmail ?? null,
             planLabel: null,
             windows: [
               { label: '5h', usedPercent: 20, resetsAt: new Date(Date.now() + 3_600_000).toISOString() },
@@ -149,7 +151,7 @@ async function backend(opts: BackendOptions = {}) {
   });
   await createPlugin({ clock, complete: opts.complete ?? null, seedPolicies: TEST_POLICIES })(host.bb);
   const hook = host.harness.registrations.hooks['message.dispatch']!;
-  const dispatch = (id: string, over: { parent?: string; origin?: string; title?: string; permissionMode?: 'accept-edits' | 'auto' | 'full' } = {}) => {
+  const dispatch = (id: string, over: { parent?: string; origin?: string; title?: string; permissionMode?: 'accept-edits' | 'auto' | 'full'; host?: string } = {}) => {
     if (!listed.some((t) => t.id === id))
       listed.push({ ...makeThreadResponse({ id, title: over.title ?? `Thread ${id}`, status: 'active', providerId: 'opencode' }), parentThreadId: over.parent ?? null, model: 'qwen3-coder-30b' });
     return hook(
@@ -158,7 +160,8 @@ async function backend(opts: BackendOptions = {}) {
         requestedExecution: { providerId: 'opencode', model: 'qwen3-coder-30b', ...(over.permissionMode ? { permissionMode: over.permissionMode } : {}) },
         parentThreadId: over.parent ?? null,
         originPluginId: over.origin ?? null,
-      }),
+        ...(over.host ? { host: makeHostResponse({ id: over.host }) } : {}),
+      } as never),
     );
   };
   const methods = host.harness.registrations.rpcMethods;

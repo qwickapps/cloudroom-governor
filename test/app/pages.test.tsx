@@ -593,15 +593,21 @@ describe('live threads (Raaj, Dec 19: "a live view of the thread\'s activity, wi
     const view = await open('threads/w', b);
     await screen.findByTestId('optimus-threads');
     const list = screen.getByRole('list', { name: 'Threads, live' });
-    await within(list).findByText(/^Running tests · (a moment|\d+ min)$/);
+    await within(list).findByText(/^Running unit tests · (a moment|\d+ min)$/);
     expect(within(list).getByText('Step 2 of 3: Fix the parser')).toBeTruthy();
     // The thread's page: a running feed of its newest items, its last words among them, that keeps
     // up as the thread works (read every few seconds), and a way into the thread itself.
     const feed = await screen.findByRole('list', { name: 'Its newest activity' });
-    await within(feed).findByText('Running tests');
+    await within(feed).findByText('Running unit tests');
     expect(within(feed).getByText("Said: I've found the flaky test.")).toBeTruthy();
     events.w.push(item('item/started', 4, { type: 'fileChange', id: 'f1', changes: [{ path: 'src/parser.ts' }] }));
     await within(feed).findByText('Editing parser.ts', {}, { timeout: 8000 });
+    // #36: once the command and the edit complete, neither reads as still going.
+    events.w.push(item('item/completed', 5, { type: 'commandExecution', id: 'c1', command: 'npx vitest run test/parser.test.ts', status: 'completed' }));
+    events.w.push(item('item/completed', 6, { type: 'fileChange', id: 'f1', status: 'completed', changes: [{ path: 'src/parser.ts', kind: 'update', diffStats: { added: 30, removed: 2 } }] }));
+    await within(feed).findByText('Edited parser.ts +30 -2', {}, { timeout: 8000 });
+    expect(within(feed).getByText('Ran unit tests')).toBeTruthy();
+    expect(within(feed).queryByText(/^Running/)).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Open thread' }));
     fireEvent.click(within(list).getByRole('button', { name: 'Open Fix the flaky delivery test' }));
     expect(view.inspection.navigateCalls.filter((c) => c.method === 'toThread')).toEqual([
