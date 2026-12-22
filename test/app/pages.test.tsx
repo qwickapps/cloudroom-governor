@@ -548,7 +548,8 @@ describe('threads', () => {
     // A list line in plain words, not policy and priority names.
     expect(screen.getAllByText(/^Waiting (a moment|\d+ min) for room/).length).toBeGreaterThan(0);
     expect(screen.getByText('What you can do')).toBeTruthy();
-    fireEvent.change(screen.getByLabelText('Priority'), { target: { value: '0' } });
+    // #35: priority is a radio group in Standing settings.
+    fireEvent.click(within(screen.getByRole('radiogroup', { name: 'Priority' })).getByRole('radio', { name: 'Urgent' }));
     await waitFor(() => expect(view.inspection.rpcCalls.some((c) => c.method === 'changes.apply')).toBe(true));
     await waitFor(() => expect(screen.getByRole('status').textContent).toMatch(/Priority is Urgent now/));
     const changes = (await b.host.harness.callRpc('changes.list', {})) as { changes: { id: number; title: string; canUndo: boolean }[] };
@@ -784,7 +785,7 @@ describe("what failed on Raaj's install of 0.6.5 (Dec 19)", () => {
     await open('threads/idle1', b);
     await screen.findByRole('heading', { level: 2, name: 'Write the release notes' });
     // The title shows from the list at once; the controls come with the thread's details.
-    fireEvent.change(await screen.findByLabelText('Priority'), { target: { value: '1' } });
+    fireEvent.click(within(await screen.findByRole('radiogroup', { name: 'Priority' })).getByRole('radio', { name: 'Normal' }));
     await waitFor(() => expect(screen.getByRole('status').textContent).toMatch(/Priority is /));
     const presets = (await b.host.harness.callRpc('presets.list', null)) as { presets: { id: string }[] };
     fireEvent.change(screen.getByLabelText('Preset'), { target: { value: presets.presets[0]!.id } });
