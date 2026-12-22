@@ -2,7 +2,7 @@
 
 ## 1.0.0
 
-First public release: Optimus is open source under the PolyForm Shield License 1.0.0 and listed on
+First public release: Optimus is source-available under the PolyForm Shield License 1.0.0 and listed on
 Cloudroom's Plugins page. It brings together everything in 0.6.x below, and adds:
 
 - **GitHub Copilot is paced like the other accounts.** Its monthly "Chat messages" window, which
@@ -17,7 +17,7 @@ Cloudroom's Plugins page. It brings together everything in 0.6.x below, and adds
 - **Ask finds idle threads by name,** asks which one when a name fits several, and shows the
   change as before and after (#34).
 - **QwickApps branding and licence:** the company icon and the PolyForm Shield 1.0.0 licence (#33).
-- Machine ids and names in tests and fixtures are samples; the repository carries no real ids.
+- Machine ids and names in the current files are samples; the repository's earlier commits still hold a few real Cloudroom host ids.
 
 ## 0.6.11
 

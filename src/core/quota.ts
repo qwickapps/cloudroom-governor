@@ -284,10 +284,10 @@ const MAX_RESET = 35 * DAY;
  */
 const MAX_RESET_UNKNOWN = 35 * DAY;
 
-function usableWindow(w: { label: string; usedPercent: unknown; resetsAt: number | null }, now: number): boolean {
+function usableWindow(w: { label: string; usedPercent: unknown; resetsAt: number | null; model?: string | null }, now: number): boolean {
   if (typeof w.usedPercent !== 'number' || !Number.isFinite(w.usedPercent) || w.usedPercent < 0 || w.usedPercent > 100) return false;
   if (w.resetsAt === null) return true;
-  const len = windowLength(w.label, w.resetsAt);
+  const len = windowLength(w.label, w.resetsAt, w.model ?? null);
   const max = Math.min(MAX_RESET, len === null ? MAX_RESET_UNKNOWN : Math.max(MAX_RESET_KNOWN_MIN, len + DAY));
   return Number.isFinite(w.resetsAt) && w.resetsAt > now && w.resetsAt <= now + max;
 }
@@ -383,7 +383,7 @@ export function quotaView(db: DB, provider: string, now: number, s: GovernorSett
     .map((r) => {
       const used = clamp01(r.accepted_pct! / 100);
       const perMs = r.rate_per_min !== null ? r.rate_per_min / 100 / 60_000 : null;
-      const lengthMs = windowLength(r.label, r.accepted_resets_at);
+      const lengthMs = windowLength(r.label, r.accepted_resets_at, r.model);
       return {
         lengthMs,
         pace: r.accepted_resets_at !== null ? paceLine(r.accepted_pct!, r.accepted_resets_at, lengthMs, now, s.pace_reserve_pct) : null,

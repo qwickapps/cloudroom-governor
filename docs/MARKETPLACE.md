@@ -1,7 +1,7 @@
 # Publishing Optimus
 
-This is the maintainers' note on how Optimus is listed on Cloudroom's Plugins page. Optimus is open
-source and public (PolyForm Shield 1.0.0); publishing is a deliberate act by the owner.
+This is the maintainers' note on how Optimus is listed on Cloudroom's Plugins page. Optimus is
+source-available and public (PolyForm Shield 1.0.0); publishing is a deliberate act by the owner.
 
 ## Licence
 

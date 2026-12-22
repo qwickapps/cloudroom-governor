@@ -206,6 +206,11 @@ describe('a monthly window that resets on the 1st (Copilot, #42)', () => {
     expect(windowLength('Chat messages', Date.UTC(2027, 0, 2))).toBeNull();
     expect(windowLength('Chat messages', null)).toBeNull();
   });
+  it('also for a 30-day month, and never for a window that limits one model only', () => {
+    expect(windowLength('Chat messages', Date.UTC(2027, 4, 1))).toBe(30 * DAY);
+    expect(windowLength('Fable', FIRST, 'fable')).toBeNull();
+    expect(windowLength('Weekly limit', FIRST, 'fable')).toBe(7 * DAY);
+  });
   it('gets a pace line: 30.6% used late in the month is under its pace and holds nothing', () => {
     const q = read(chat(30.6, FIRST));
     expect(q.state).toBe('ok');
@@ -217,5 +222,26 @@ describe('a monthly window that resets on the 1st (Copilot, #42)', () => {
     const q = read(chat(80, FIRST));
     expect(q.windows[0]!.pace).not.toBeNull();
     expect(q.windows[0]!.pace!.slack).toBeLessThan(0);
+  });
+});
+
+describe('the monthly window and the daily cap (#42)', () => {
+  it('steps whole days from the 1st, so a day ends at midnight UTC and the cap counts that day', async () => {
+    const { accountDay } = await import('../../src/core/quota.js');
+    const db = memoryDb();
+    const s = getSettings(db);
+    const FIRST = Date.UTC(2027, 0, 1);
+    recordQuota(db, 'acp-gh-copilot', chat(30.6, FIRST), T, s);
+    const day = accountDay(db, 'acp-gh-copilot', T);
+    expect(day.start).toBe(Date.UTC(2026, 11, 21));
+    expect(day.endsAt).toBe(Date.UTC(2026, 11, 22));
+    expect(day.key).toMatch(/^Chat messages@/);
+  });
+  it('a window with no length and a reset that is not the 1st keeps the plain UTC day', async () => {
+    const { accountDay } = await import('../../src/core/quota.js');
+    const db = memoryDb();
+    const s = getSettings(db);
+    recordQuota(db, 'acp-gh-copilot', chat(30.6, T + 10 * DAY), T, s);
+    expect(accountDay(db, 'acp-gh-copilot', T).key).toMatch(/^utc@/);
   });
 });
