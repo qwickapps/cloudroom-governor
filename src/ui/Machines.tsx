@@ -447,9 +447,11 @@ function FindCapacity({ machines }: { machines: MachineCatalog[] }) {
         Find capacity for a task
       </h2>
       <div className="op-inline" style={{ alignItems: 'flex-end', gap: 16 }}>
-        <label className="op-field">
-          <span className="op-muted">Machine</span>
-          <select className="op-select" value={hostId} onChange={(e) => setHostId(e.target.value)}>
+        <div className="op-field">
+          <label className="op-muted" htmlFor="op-cap-machine">
+            Machine
+          </label>
+          <select id="op-cap-machine" className="op-select" value={hostId} onChange={(e) => setHostId(e.target.value)}>
             {machines.map((m) => (
               <option key={m.id} value={m.id}>
                 {m.name}
@@ -457,27 +459,31 @@ function FindCapacity({ machines }: { machines: MachineCatalog[] }) {
               </option>
             ))}
           </select>
-        </label>
-        <label className="op-field">
-          <span className="op-muted">Permission mode</span>
-          <select className="op-select" value={mode} onChange={(e) => setMode(e.target.value as (typeof MODES)[number])}>
+        </div>
+        <div className="op-field">
+          <label className="op-muted" htmlFor="op-cap-mode">
+            Permission mode
+          </label>
+          <select id="op-cap-mode" className="op-select" value={mode} onChange={(e) => setMode(e.target.value as (typeof MODES)[number])}>
             {MODES.map((m) => (
               <option key={m} value={m}>
                 {m}
               </option>
             ))}
           </select>
-        </label>
-        <label className="op-field">
-          <span className="op-muted">Needs</span>
-          <select className="op-select" value={need} onChange={(e) => setNeed(e.target.value)}>
+        </div>
+        <div className="op-field">
+          <label className="op-muted" htmlFor="op-cap-needs">
+            Needs
+          </label>
+          <select id="op-cap-needs" className="op-select" value={need} onChange={(e) => setNeed(e.target.value)}>
             {NEEDS.map(([v, l]) => (
               <option key={v} value={v}>
                 {l}
               </option>
             ))}
           </select>
-        </label>
+        </div>
       </div>
       {!fit.data ? (
         fit.error ? <ErrorNote error={`Couldn't check: ${fit.error}`} /> : <Loading lines={2} />

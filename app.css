@@ -1937,3 +1937,7 @@
 .op[data-layout='tablet'] .op-back {
   display: inline-flex;
 }
+.op-focus .op-back {
+  color: var(--op-hero-ink);
+  text-decoration: underline;
+}

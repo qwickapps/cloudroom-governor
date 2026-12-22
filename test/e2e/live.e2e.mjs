@@ -88,7 +88,7 @@ try {
         await page.keyboard.press('Enter');
         const dialog = page.getByRole('dialog', { name: `${action} Release work?` });
         await dialog.waitFor();
-        await page.waitForFunction(() => document.querySelector('dialog')?.matches(':modal'));
+        await page.waitForFunction(() => document.querySelector('dialog[open]')?.matches(':modal'));
         await page.waitForTimeout(50);
         const focused = await page.evaluate(() => ({ tag: document.activeElement?.tagName, text: document.activeElement?.textContent, cls: document.activeElement?.className }));
         check(`${where}: Cancel has initial focus in a family dialog`, focused.tag === 'BUTTON' && focused.text === 'Cancel', JSON.stringify(focused));
@@ -96,9 +96,9 @@ try {
         const list = await page.evaluate(() => { const st = getComputedStyle(document.querySelector('.op-confirm-list')); return { pad: st.paddingLeft, bullets: st.listStyleType }; });
         check(`${where}: the subagent list keeps its padding and bullets`, list.pad !== '0px' && list.bullets !== 'none', JSON.stringify(list));
         for (let i = 0; i < 5; i++) await page.keyboard.press('Tab');
-        check(`${where}: Tab stays inside the dialog`, await page.evaluate(() => document.querySelector('dialog').contains(document.activeElement)));
+        check(`${where}: Tab stays inside the dialog`, await page.evaluate(() => document.querySelector('dialog[open]').contains(document.activeElement)));
         await page.addScriptTag({ path: axePath });
-        const violations = await page.evaluate(async () => (await window.axe.run(document.querySelector('dialog'), { runOnly: { type: 'tag', values: ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa'] } })).violations.map((v) => v.id));
+        const violations = await page.evaluate(async () => (await window.axe.run(document.querySelector('dialog[open]'), { runOnly: { type: 'tag', values: ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa'] } })).violations.map((v) => v.id));
         check(`${where}: axe WCAG A/AA on the open dialog`, violations.length === 0, violations.join(','));
         check(`${where}: no horizontal overflow`, await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
         if (renders) await page.screenshot({ path: `${renders}/live-${action.toLowerCase()}-${w}-${theme}.png` });
@@ -109,7 +109,7 @@ try {
           document.addEventListener('keydown', (e) => window.__keys.push(`document:${e.key}`));
         });
         await page.keyboard.press('Escape');
-        await page.waitForFunction(() => !document.querySelector('dialog')?.open);
+        await page.waitForFunction(() => !document.querySelector('dialog[open]')?.open);
         await page.waitForTimeout(50);
         check(`${where}: Escape closes and focus returns to ${action} thread`, await trigger.evaluate((el) => el === document.activeElement));
         check(`${where}: Escape does not reach Cloudroom's page`, (await page.evaluate(() => window.__keys)).length === 0, JSON.stringify(await page.evaluate(() => window.__keys)));
@@ -160,7 +160,7 @@ try {
       for (const key of ['Tab', 'Shift+Tab'])
         for (let i = 0; i < 6; i++) {
           await page.keyboard.press(key);
-          const at = await page.evaluate(() => (document.querySelector('dialog').contains(document.activeElement) ? null : document.activeElement?.tagName ?? 'none'));
+          const at = await page.evaluate(() => (document.querySelector('dialog[open]').contains(document.activeElement) ? null : document.activeElement?.tagName ?? 'none'));
           if (at) left.push(`${key}#${i + 1}:${at}`);
         }
       check(`${where}: Tab and Shift+Tab x6 stay inside the dialog`, left.length === 0, left.join(' '));
@@ -173,7 +173,7 @@ try {
       await page.keyboard.press('Escape');
       await page.waitForTimeout(100);
       check(`${where}: Escape with focus blurred does not reach Cloudroom's page`, (await page.evaluate(() => window.__keys)).length === 0, JSON.stringify(await page.evaluate(() => window.__keys)));
-      check(`${where}: Escape with focus blurred closes the dialog`, await page.evaluate(() => !document.querySelector('dialog')?.open));
+      check(`${where}: Escape with focus blurred closes the dialog`, await page.evaluate(() => !document.querySelector('dialog[open]')?.open));
       // Again while the request runs: blurred Escape neither closes nor leaks.
       await trigger.click();
       const dialog = page.getByRole('dialog', { name: `${action} Release work?` });
@@ -182,9 +182,9 @@ try {
       await page.evaluate(() => { window.__keys = []; document.activeElement?.blur(); });
       await page.keyboard.press('Escape');
       await page.waitForTimeout(100);
-      check(`${where}, busy: blurred Escape leaves the dialog open`, await page.evaluate(() => !!document.querySelector('dialog')?.open));
+      check(`${where}, busy: blurred Escape leaves the dialog open`, await page.evaluate(() => !!document.querySelector('dialog[open]')?.open));
       check(`${where}, busy: blurred Escape does not reach Cloudroom's page`, (await page.evaluate(() => window.__keys)).length === 0, JSON.stringify(await page.evaluate(() => window.__keys)));
-      await page.waitForFunction(() => !document.querySelector('dialog')?.open, null, { timeout: 5000 });
+      await page.waitForFunction(() => !document.querySelector('dialog[open]')?.open, null, { timeout: 5000 });
       check(`${where}: the request finishes once`, actions.length === 1, JSON.stringify(actions));
       await page.close();
     }
@@ -240,9 +240,9 @@ try {
     await dialog.getByRole('button', { name: `${action} thread family`, exact: true }).click();
     await page.keyboard.press('Escape');
     await page.waitForTimeout(100);
-    check(`${action} while busy: Escape leaves the dialog open`, await page.evaluate(() => !!document.querySelector('dialog')?.open));
+    check(`${action} while busy: Escape leaves the dialog open`, await page.evaluate(() => !!document.querySelector('dialog[open]')?.open));
     check(`${action} while busy: Escape does not reach Cloudroom's page`, (await page.evaluate(() => window.__keys)).length === 0, JSON.stringify(await page.evaluate(() => window.__keys)));
-    await page.waitForFunction(() => !document.querySelector('dialog')?.open, null, { timeout: 5000 });
+    await page.waitForFunction(() => !document.querySelector('dialog[open]')?.open, null, { timeout: 5000 });
     check(`${action} while busy: the request still finishes once`, actions.length === 1, JSON.stringify(actions));
     await page.close();
   }
@@ -261,7 +261,7 @@ try {
     await dialog.getByRole('button', { name: 'Delete thread family', exact: true }).click();
     await page.getByText('Cloudroom refused deletion').waitFor();
     await page.waitForTimeout(100);
-    check(`refused delete ${w}px: dialog closed`, await page.evaluate(() => !document.querySelector('dialog')?.open));
+    check(`refused delete ${w}px: dialog closed`, await page.evaluate(() => !document.querySelector('dialog[open]')?.open));
     check(`refused delete ${w}px: focus returns to Delete thread`, await trigger.evaluate((el) => el === document.activeElement), await page.evaluate(() => document.activeElement?.tagName));
     await page.close();
   }
@@ -402,6 +402,123 @@ try {
       await page.getByRole('button', { name: 'Clear filters' }).click();
       check(`${where}: Clear filters restores every group`, (await page.getByRole('list', { name: /on Machine A$/ }).count()) === 3);
       check(`${where}: nothing ran by itself`, actions.length === 0, JSON.stringify(actions));
+      check(`${where}: no page errors`, errors.length === 0, errors.join(' | '));
+      await page.close();
+    }
+
+  // #35: Threads (counts, attention, search, selection in place, activity tabs, standing settings,
+  // where it runs, model, clean up) and Machines (find capacity, status table). Sanitized fixture.
+  const okp = (id, models, modes = ['accept-edits', 'auto', 'full']) => ({ providers: [{ id, available: true, capabilities: { modelCatalogScope: 'host', permissionModes: modes } }], models, selectedOnlyModels: [], modelLoadError: null });
+  const failp = (id, code) => ({ providers: [], models: [], selectedOnlyModels: [], modelLoadError: { providerId: id, code } });
+  const gaps = async (actions) => {
+    const listed = [
+      { ...makeThreadResponse({ id: 'ask', title: 'Migrate the auth tokens', status: 'idle' }), hasPendingInteraction: true, environmentHostId: 'host-a', lastActivityAt: 50 },
+      { ...makeThreadResponse({ id: 'notes', title: 'Draft the release notes', status: 'idle' }), providerId: 'codex', model: 'gpt-6-astra', environmentHostId: 'host-b', lastActivityAt: 40 },
+      { ...makeThreadResponse({ id: 'lead', title: 'Release work', status: 'idle' }), environmentHostId: 'host-a', lastActivityAt: 30 },
+    ];
+    const b = await backend({
+      listed,
+      actions,
+      hosts: { a: makeHostResponse({ id: 'host-a', name: 'Machine A' }), b: makeHostResponse({ id: 'host-b', name: 'Machine B' }), c: makeHostResponse({ id: 'host-c', name: 'Machine C', status: 'disconnected' }) },
+      hostProviders: { 'host-a': [{ id: 'opencode', displayName: 'OpenCode' }, { id: 'codex', displayName: 'Codex' }], 'host-b': [{ id: 'opencode', displayName: 'OpenCode' }, { id: 'codex', displayName: 'Codex' }] },
+      hostModels: {
+        'host-a': { opencode: okp('opencode', [{ model: 'qwen3-coder-30b', displayName: 'Qwen3 Coder' }]), codex: okp('codex', [{ model: 'gpt-6-astra', displayName: 'Astra' }]) },
+        'host-b': { opencode: failp('opencode', 'missing_executable'), codex: okp('codex', [{ model: 'gpt-6-astra', displayName: 'Astra' }], ['accept-edits', 'full']) },
+      },
+    });
+    for (const id of ['a', 'b', 'c', 'd']) {
+      await b.dispatch(id, { parent: 'lead', title: `Subagent ${id}` });
+      b.clock.advance(2000);
+    }
+    return b;
+  };
+  const axeOn = async (page, sel) => {
+    await page.addScriptTag({ path: axePath });
+    return page.evaluate(async (s) => (await window.axe.run(document.querySelector(s), { runOnly: { type: 'tag', values: ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa'] } })).violations.map((v) => `${v.id}:${v.nodes.map((n) => n.target.join(" ") + " " + (n.any[0]?.message ?? "")).join("|")}`), sel);
+  };
+  for (const [w, h] of [
+    [1280, 900],
+    [390, 844],
+  ])
+    for (const theme of ['light', 'dark']) {
+      const actions = [];
+      current = await gaps(actions);
+      let where = `#35 Threads ${w}px ${theme}`;
+      let page = await browser.newPage({ viewport: { width: w, height: h } });
+      let errors = [];
+      page.on('pageerror', (e) => errors.push(e.message));
+      await page.goto(`http://127.0.0.1:${port}/test/e2e/live/index.html?path=threads/notes&theme=${theme}`);
+      const counts = page.getByRole('group', { name: 'Show threads' });
+      await counts.waitFor();
+      await page.getByRole('region', { name: 'Needs attention' }).waitFor();
+      check(`${where}: Needs attention lists what needs you first`, /Migrate the auth tokens/.test(await page.getByRole('region', { name: 'Needs attention' }).getByRole('listitem').first().innerText()));
+      await page.getByRole('list', { name: 'Machines for this thread' }).getByRole('listitem').first().waitFor();
+      if (renders) await page.screenshot({ path: `${renders}/35-threads-${w}-${theme}.png`, fullPage: true });
+      // Keyboard: the Waiting count filters; All restores.
+      const waitingBtn = counts.getByRole('button', { name: /^Waiting \d+$/ });
+      await waitingBtn.focus();
+      await page.keyboard.press('Enter');
+      check(`${where}: Enter on Waiting filters the list`, (await waitingBtn.getAttribute('aria-pressed')) === 'true' && (await page.getByRole('list', { name: 'Threads, live' }).getByRole('button', { name: /^Open / }).count()) === 1);
+      await counts.getByRole('button', { name: /^All \d+$/ }).click();
+      // Activity tabs: arrow keys move between Live and Recorded.
+      const live = page.getByRole('tab', { name: 'Live' });
+      await live.focus();
+      await page.keyboard.press('ArrowRight');
+      check(`${where}: ArrowRight selects Recorded and focuses it`, (await page.getByRole('tab', { name: 'Recorded' }).getAttribute('aria-selected')) === 'true' && (await page.evaluate(() => document.activeElement?.textContent)) === 'Recorded');
+      const fits = await page.getByRole('list', { name: 'Machines for this thread' }).innerText();
+      check(`${where}: Where it runs names its machine, where it can start and why not`, /Machine B[\s\S]*Its machine/.test(fits) && /Machine A[\s\S]*Can start here/.test(fits) && /Machine C[\s\S]*Can't check/.test(fits), fits);
+      check(`${where}: Where it runs moves nothing (no buttons)`, (await page.getByRole('list', { name: 'Machines for this thread' }).getByRole('button').count()) === 0);
+      check(`${where}: Model offers Choose model while idle`, (await page.getByRole('region', { name: 'Model' }).getByRole('button', { name: 'Choose model…' }).count()) === 1);
+      // Selecting another thread keeps the list where it is (wide) or moves to the thread (narrow).
+      const scroller = page.getByTestId('thread-list-scroll');
+      const rowsBefore = await page.getByRole('list', { name: 'Threads, live' }).getByRole('button', { name: /^Open / }).evaluateAll((els) => els.map((e) => e.getAttribute('aria-label')));
+      const top = await scroller.evaluate((el) => el.scrollTop);
+      const row = page.locator('[data-thread-row="lead"]');
+      await row.focus();
+      await page.keyboard.press('Enter');
+      await page.getByRole('heading', { level: 2, name: 'Release work' }).waitFor();
+      const rowsAfter = await page.getByRole('list', { name: 'Threads, live' }).getByRole('button', { name: /^Open / }).evaluateAll((els) => els.map((e) => e.getAttribute('aria-label')));
+      check(`${where}: selecting keeps the list order and scroll`, JSON.stringify(rowsBefore) === JSON.stringify(rowsAfter) && (await scroller.evaluate((el) => el.scrollTop)) === top);
+      const focusOn = await page.evaluate(() => document.activeElement?.id || document.activeElement?.getAttribute('data-thread-row'));
+      check(`${where}: focus ${w > 860 ? 'stays on the row' : 'moves to the thread, with Back to the list'}`, w > 860 ? focusOn === 'lead' : focusOn === 'op-focus-h', String(focusOn));
+      if (w <= 860) {
+        await page.getByRole('button', { name: '← Back to the list' }).click();
+        check(`${where}: Back to the list returns focus to the row`, (await page.evaluate(() => document.activeElement?.getAttribute('data-thread-row'))) === 'lead');
+      }
+      check(`${where}: Clean up names its scope`, /this thread and its 4 subagents/.test(await page.getByRole('region', { name: 'Clean up' }).innerText()));
+      let violations = await axeOn(page, '[data-testid="optimus-threads"]');
+      check(`${where}: axe WCAG A/AA on the page`, violations.length === 0, violations.join(','));
+      check(`${where}: no horizontal overflow`, await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+      check(`${where}: browsing changed nothing`, actions.length === 0, JSON.stringify(actions));
+      check(`${where}: no page errors`, errors.length === 0, errors.join(' | '));
+      await page.close();
+
+      where = `#35 Machines ${w}px ${theme}`;
+      page = await browser.newPage({ viewport: { width: w, height: h } });
+      errors = [];
+      page.on('pageerror', (e) => errors.push(e.message));
+      await page.goto(`http://127.0.0.1:${port}/test/e2e/live/index.html?path=machines&theme=${theme}`);
+      const form = page.getByRole('region', { name: 'Find capacity for a task' });
+      await form.waitFor();
+      await form.getByLabel('Machine', { exact: true }).selectOption('host-b');
+      await form.getByLabel('Permission mode').selectOption('auto');
+      const res = form.getByRole('list', { name: 'Machine B: who can take it' });
+      await res.waitFor();
+      await page.waitForFunction(() => /doesn't offer auto/.test(document.querySelector('[aria-label="Machine B: who can take it"]')?.textContent ?? ''));
+      const txt = await res.innerText();
+      check(`${where}: auto on Machine B: Codex can't (no auto), OpenCode isn't installed`, /Can't take it[\s\S]*Codex[\s\S]*auto/.test(txt) && /isn't installed/.test(txt), txt);
+      const table = page.getByRole('table', { name: 'Harnesses and machines' });
+      check(`${where}: the status table has a row per machine`, (await table.getByRole('row').count()) === 4);
+      if (renders) await page.screenshot({ path: `${renders}/35-machines-${w}-${theme}.png`, fullPage: true });
+      const cell = table.getByRole('button', { name: /^Machine B, OpenCode: / });
+      await cell.focus();
+      await page.keyboard.press('Enter');
+      await page.getByRole('list', { name: 'Harnesses that need attention on Machine B' }).waitFor({ timeout: 5000 }).catch(() => null);
+      check(`${where}: a cell opens that machine's diagnosis`, (await page.getByRole('list', { name: 'Harnesses that need attention on Machine B' }).count()) === 1);
+      violations = await axeOn(page, '[data-testid="optimus-machines"]');
+      check(`${where}: axe WCAG A/AA on the page`, violations.length === 0, violations.join(','));
+      check(`${where}: no horizontal overflow`, await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+      check(`${where}: looking changed nothing`, actions.length === 0, JSON.stringify(actions));
       check(`${where}: no page errors`, errors.length === 0, errors.join(' | '));
       await page.close();
     }
