@@ -84,6 +84,17 @@ describe('live activity words (#36)', () => {
     expect(l.feed.every((f) => !f.active && !/^Running/.test(f.text))).toBe(true);
   });
 
+  it('tells each feed line apart: running, done, failed or stopped (the page marks them differently)', () => {
+    const live = liveFrom([
+      ev('item/completed', 1, { type: 'commandExecution', id: 'a', command: 'npx vitest run', status: 'completed' }),
+      ev('item/completed', 2, { type: 'commandExecution', id: 'b', command: 'npm ci', status: 'failed' }),
+      ev('item/completed', 3, { type: 'commandExecution', id: 'c', command: 'git push', status: 'interrupted' }),
+      ev('item/started', 4, { type: 'commandExecution', id: 'd', command: 'npx tsc --noEmit', status: 'pending' }),
+    ]);
+    const by = Object.fromEntries(live.feed.map((f) => [f.id, f.outcome]));
+    expect(by).toEqual({ a: 'done', b: 'failed', c: 'stopped', d: 'running' });
+  });
+
   it('says when a command failed or was stopped', () => {
     expect(liveFrom([ev('item/completed', 2, { ...vitest, status: 'failed' })]).doing).toBe('Ran unit tests (failed)');
     expect(liveFrom([ev('item/completed', 2, { ...vitest, status: 'interrupted' })]).doing).toBe('Ran unit tests (stopped)');
