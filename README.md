@@ -120,4 +120,4 @@ explains how it decides, and [CHANGELOG.md](CHANGELOG.md) lists what changed.
 
 Optimus is made by [QwickApps](https://qwickapps.com) and licensed under the
 [PolyForm Shield License 1.0.0](LICENSE-POLYFORM-SHIELD.txt): use it and change it for any purpose that does not
-compete with QwickApps or Optimus. © 2026 QwickApps · Raajkumar Enterprises, LLC.
+compete with Optimus. © 2026 QwickApps · Raajkumar Enterprises, LLC.

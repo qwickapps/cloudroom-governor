@@ -15,7 +15,7 @@ the repository and its issues. It stays `private: true` on purpose: that only st
 listing.
 
 The plugin runs on the user's own Cloudroom, and its code is public. The licence allows use and
-changes for any purpose that does not compete with QwickApps.
+changes for any purpose that does not compete with Optimus.
 
 ## What is already set
 

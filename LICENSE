@@ -7,14 +7,16 @@ It is licensed under the **PolyForm Shield License 1.0.0** (SPDX: `PolyForm-Shie
 
 This is a plain-words summary. The licence text decides.
 
-- **Use, copy and change** Optimus for any permitted purpose: anything that does not compete
-  with QwickApps or Optimus (the Noncompete clause)
-- **Not allowed:** providing a product that competes with Optimus or QwickApps's other products,
-  or that you make from it
+- **Use, copy and change** Optimus for any permitted purpose: anything except providing a product
+  that competes with Optimus, or with a product QwickApps or its affiliates provide using Optimus
+  (the Noncompete and Competition clauses)
+- **Not allowed:** providing such a competing product, free of charge or not
 - **Passing it on:** you may distribute it only under the licence, and anyone you give a copy to
   gets the licence text and the notices (the Required Notice line)
 - **Patent licence** from the licensor for the software, with a defence clause
-- **A violation** ends your licences unless you put it right within 32 days of notice
+- **A violation:** the first time you are notified of one in writing, your licences continue if you come
+  into full compliance and correct past violations within 32 days of the notice; otherwise they end
+  immediately (the Violations clause)
 - **No warranty and no liability** (the No Liability clause)
 
 ## Full License Text
@@ -33,12 +35,12 @@ the plugin too (Terms and Privacy, in the footer of every Optimus page).
 - Non-competitive commercial use
 
 ### Prohibited uses
-- Building or offering a competing usage governor, scheduler or capacity manager for AI agents
-- Reselling or redistributing Optimus, or a product made from it, as a competing product
+- Providing a usage governor, scheduler or capacity manager for AI agents that competes with Optimus
+- Redistributing Optimus, or a product made from it, outside the licence
 
 ## Commercial Licensing
 
-If your use might compete with QwickApps, or you need different terms, write to
+If your use might compete with Optimus or a QwickApps product built on it, or you need different terms, write to
 **legal@qwickapps.com**.
 
 ## Questions?
