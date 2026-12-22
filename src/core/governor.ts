@@ -219,6 +219,19 @@ const TERMINAL = new Set(['idle', 'error']);
 /** thread_class.source of a row made by giving a thread a preset before the governor saw it start. */
 const UNCLASSIFIED = 'not seen yet';
 
+/**
+ * A policy's own token cap in words, for when its account can't be read: Optimus's own limit, its
+ * size and window, and that it isn't the provider's: "Optimus's own token cap of 20.00M per 5 h,
+ * not GitHub Copilot's".
+ */
+function tokenCapWords(policy: ModelPolicy, account: string): string {
+  const n = policy.window_token_budget;
+  const size = n >= 1e6 ? `${(n / 1e6).toFixed(2)}M` : n >= 1e3 ? `${(n / 1e3).toFixed(1)}k` : String(n);
+  const h = policy.window_seconds / 3600;
+  const per = Number.isInteger(h) ? `${h} h` : `${Math.round(policy.window_seconds / 60)} min`;
+  return `Optimus's own token cap of ${size} per ${per}, not ${providerLabel(account.split(/[@:]/)[0]!)}'s`;
+}
+
 /** A thread's pin and home lane, as a move by hand found them. */
 export interface HandState {
   pinned: boolean;
@@ -1115,14 +1128,6 @@ export class GovernorCore {
   quotaProviderFor(policy: ModelPolicy): string | null {
     if (policy.quota_provider) return policy.quota_provider;
     if (policy.provider.includes('*')) return null;
-    // A harness whose source someone set (Settings): an account source is spent from its account;
-    // a free, local or API source is not metered by a usage reading the provider happens to give
-    // (GitHub Copilot set free still reports its monthly window). Only a source still unknown is
-    // bound to the provider's reading by itself.
-    const src = sourceOf(policy.provider, null);
-    const set = src ? getSource(this.db, src) : undefined;
-    if (set?.kind === 'account' && set.quota_provider) return set.quota_provider;
-    if (set && set.kind !== 'account' && set.kind !== 'unknown') return null;
     const r = this.db.prepare(`SELECT observed_at FROM quota_state WHERE provider = ?`).get(policy.provider) as { observed_at: number } | undefined;
     if (r && r.observed_at > 0) return policy.provider;
     return this.db.prepare(`SELECT 1 FROM host_accounts WHERE provider = ?`).get(policy.provider) ? policy.provider : null;
@@ -2384,7 +2389,7 @@ export class GovernorCore {
       return { source: 'account', fallbackReason: null, utilization, peak, inflight, quota: q, paceMaxPriority: q.paceMaxPriority, paceReason: q.paceReason, quotaProvider: qp, exhausted };
     }
     const why = q.state === 'stale' ? `account usage last read ${Math.round((now - (q.observedAt ?? now)) / 60_000)} min ago` : `account usage unavailable (${q.error ?? 'unknown'})`;
-    return { source: 'tokens', fallbackReason: `${why}; new work follows the token budget and nothing running is stopped`, utilization: tokens, quota: q, paceMaxPriority: 3, paceReason: null, quotaProvider: qp };
+    return { source: 'tokens', fallbackReason: `${why}; nothing running is stopped, and new work follows ${tokenCapWords(policy, qp)}`, utilization: tokens, quota: q, paceMaxPriority: 3, paceReason: null, quotaProvider: qp };
   }
 
   load(policy: ModelPolicy, now = this.clock.now(), s = this.settings(), host: string | null = null): ModelLoad {

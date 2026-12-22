@@ -273,6 +273,8 @@ export function recordQuota(db: DB, provider: string, reading: QuotaReading, now
 
 /** A window of known length may reset at most its length and a day away, and never less than this. */
 const MAX_RESET_KNOWN_MIN = 8 * DAY;
+/** No window, whatever its label, may reset further away than this. */
+const MAX_RESET = 35 * DAY;
 /**
  * A window whose length its label doesn't give (GitHub Copilot's monthly "Chat messages") may
  * reset at most this far out: the longest calendar month is 31 days, and a reset on the 1st is
@@ -285,7 +287,7 @@ function usableWindow(w: { label: string; usedPercent: unknown; resetsAt: number
   if (typeof w.usedPercent !== 'number' || !Number.isFinite(w.usedPercent) || w.usedPercent < 0 || w.usedPercent > 100) return false;
   if (w.resetsAt === null) return true;
   const len = windowLengthMs(w.label);
-  const max = len === null ? MAX_RESET_UNKNOWN : Math.max(MAX_RESET_KNOWN_MIN, len + DAY);
+  const max = Math.min(MAX_RESET, len === null ? MAX_RESET_UNKNOWN : Math.max(MAX_RESET_KNOWN_MIN, len + DAY));
   return Number.isFinite(w.resetsAt) && w.resetsAt > now && w.resetsAt <= now + max;
 }
 

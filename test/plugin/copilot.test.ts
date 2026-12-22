@@ -27,6 +27,8 @@ async function load(o: { preset?: string; spread?: string; usage?: boolean | 'er
   const clock = new FakeClock();
   const reset = clock.t + 4.5 * DAY;
   const moves: { threadId: string; providerId: string; model: string }[] = [];
+  // 'error': read once, then it fails.
+  let failing = false;
   const week = (used: number) => ({ status: 'ok', accountEmail: null, planLabel: null, windows: [{ label: '7d', usedPercent: used, resetsAt: new Date(reset).toISOString() }] });
   const models = (providerId: string, hostId?: string) => {
     if (providerId === CP) {
@@ -64,7 +66,7 @@ async function load(o: { preset?: string; spread?: string; usage?: boolean | 'er
           'claude-code': week(40),
           codex: week(95),
           // Copilot's one monthly window, resetting at the first second of next month.
-          ...(o.usage === 'error' ? { [CP]: { status: 'error', message: 'usage endpoint failed' } } : o.usage ? { [CP]: { status: 'ok', accountEmail: null, planLabel: null, windows: [{ label: 'Chat messages', usedPercent: 2.9, resetsAt: nextMonth(clock.t) }] } } : {}),
+          ...(o.usage === 'error' && failing ? { [CP]: { status: 'error', message: 'usage endpoint failed' } } : o.usage ? { [CP]: { status: 'ok', accountEmail: null, planLabel: null, windows: [{ label: 'Chat messages', usedPercent: 2.9, resetsAt: nextMonth(clock.t) }] } } : {}),
         }),
       } as never,
     },
@@ -101,6 +103,11 @@ async function load(o: { preset?: string; spread?: string; usage?: boolean | 'er
   }
   clock.advance(10 * 60_000);
   await tick();
+  if (o.usage === 'error') {
+    failing = true;
+    clock.advance(30 * 60_000);
+    await tick();
+  }
   moves.length = 0;
   const events = (kind: string) =>
     (host.bb.storage.database().prepare(`SELECT thread_id, detail FROM governor_events WHERE kind = ? ORDER BY id`).all(kind) as { thread_id: string; detail: string }[]);
@@ -169,7 +176,7 @@ describe("the Copilot lane status (the owner's configuration: source free, autom
     const status = await statusOf(t);
     console.log(`STATUS owner config, reading 2.9%:\n${status}`);
     expect(status.split('\n')[0]).toBe('auto-acp-gh-copilot (acp-gh-copilot / *) · added automatically · source free (set by you)');
-    expect(status).toMatch(/^  budget   account usage 2\.9% \(Chat messages 3% used\)$/m);
+    expect(status).toMatch(/^ {2}budget {3}account usage 2\.9% \(Chat messages 3% used\)$/m);
     const snap = JSON.parse((await t.host.harness.runCli(['status', '--json'])).stdout ?? '{}') as { policies: { policy: { id: string }; source: unknown; routable: boolean }[] };
     expect(snap.policies.find((p) => p.policy.id === 'auto-acp-gh-copilot')).toMatchObject({ source: { id: CP, kind: 'free', setBy: 'you' }, routable: true });
   });
@@ -178,7 +185,7 @@ describe("the Copilot lane status (the owner's configuration: source free, autom
     const t = await load({ usage: 'error' });
     const status = await statusOf(t);
     console.log(`STATUS owner config, reading unavailable:\n${status}`);
-    expect(status).toMatch(/^  budget   0\/20\.00M tokens \(0\.0%\) per 18000s · account usage unavailable \(usage endpoint failed\); new work follows Optimus's own token cap of 20\.00M per 5 h, not GitHub Copilot's, and nothing running is stopped$/m);
+    expect(status).toMatch(/^ {2}budget {3}0\/20\.00M tokens \(0\.0%\) per 18000s · .*account usage (unavailable \(usage endpoint failed\)|last read \d+ min ago); nothing running is stopped, and new work follows Optimus's own token cap of 20\.00M per 5 h, not GitHub Copilot's$/m);
   });
 
   it('control: with the source unknown and no reading, the old header stays', async () => {

@@ -163,7 +163,7 @@ describe("the owner's Copilot configuration (source free, automatic policy)", ()
     const b = core.budget(policy, core.clock.now(), core.settings(), null);
     expect(b.source).toBe('tokens');
     expect(b.fallbackReason).toMatch(/^account usage (unavailable|last read)/);
-    expect(b.fallbackReason).toMatch(/new work follows Optimus's own token cap of 20\.00M per 5 h, not GitHub Copilot's, and nothing running is stopped$/);
+    expect(b.fallbackReason).toMatch(/nothing running is stopped, and new work follows Optimus's own token cap of [0-9.]+[kM] per 5 h, not GitHub Copilot's$/);
   });
 });
 

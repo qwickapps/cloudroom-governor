@@ -1133,7 +1133,7 @@ export function buildCli(bb: RoomPluginApi, core: GovernorCore, clock: Clock, ho
           for (const p of s.policies) {
             const pol = p.policy;
             lines.push(
-              `${pol.id} (${pol.provider} / ${pol.model_pattern})${pol.enabled ? '' : ' disabled'}${p.auto ? ' · added automatically' : ''}${p.poolKind === 'unverified' ? ' · account unknown: runs only when picked, never a fallback' : p.poolKind === 'local' ? ' · local' : ''}`,
+              `${pol.id} (${pol.provider} / ${pol.model_pattern})${pol.enabled ? '' : ' disabled'}${p.auto ? ' · added automatically' : ''}${!p.routable ? ' · account unknown: runs only when picked, never a fallback' : p.poolKind === 'local' ? ' · local' : ''}${p.source ? ` · source ${p.source.kind}${p.source.setBy ? ` (set by ${p.source.setBy})` : ''}` : ''}`,
               `  slots    ${p.active}/${pol.max_concurrent}  [P0 ${p.activeByPriority[0]} P1 ${p.activeByPriority[1]} P2 ${p.activeByPriority[2]} P3 ${p.activeByPriority[3]}]  ${pol.reserved_slots} kept for P0`,
               `  waiting  P0 ${p.waitingByPriority[0]}  P1 ${p.waitingByPriority[1]}  P2 ${p.waitingByPriority[2]}  P3 ${p.waitingByPriority[3]}`,
               p.budgetSource === 'account'
