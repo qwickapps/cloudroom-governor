@@ -8,7 +8,7 @@ export interface ItemEvent {
   type?: string;
   seq?: number;
   createdAt?: number;
-  data?: { item?: Record<string, unknown> };
+  data?: { item?: Record<string, unknown>; target?: { kind?: unknown } };
 }
 
 export interface ThreadLive {
@@ -53,13 +53,25 @@ export function commandWords(command: string, done = false): string {
   return k ? (done ? k.done : k.now) : done ? 'Ran a command' : 'Running a command';
 }
 
-/** "+30 -2" for an edit's added and removed lines, when Cloudroom counted them. */
-function diffWords(changes: { diffStats?: { added?: unknown; removed?: unknown } }[]): string {
-  const stats = changes.map((c) => c.diffStats).filter((d): d is { added?: unknown; removed?: unknown } => !!d);
+/** Added and removed lines of a unified diff, headers left out. */
+function diffCount(diff: string): { added: number; removed: number } {
+  let added = 0;
+  let removed = 0;
+  for (const line of diff.split('\n')) {
+    if (line.startsWith('+++') || line.startsWith('---')) continue;
+    if (line.startsWith('+')) added++;
+    else if (line.startsWith('-')) removed++;
+  }
+  return { added, removed };
+}
+
+/** "+30 -2" for an edit's added and removed lines: Cloudroom's counts, else counted from the edit's own diff. */
+function diffWords(changes: { diff?: unknown; diffStats?: { added?: unknown; removed?: unknown } }[]): string {
+  const stats = changes.map((c) => c.diffStats ?? (typeof c.diff === 'string' && c.diff ? diffCount(c.diff) : undefined)).filter((d): d is { added?: unknown; removed?: unknown } => !!d);
   if (!stats.length) return '';
   const added = stats.reduce((n, d) => n + (Number(d.added) || 0), 0);
   const removed = stats.reduce((n, d) => n + (Number(d.removed) || 0), 0);
-  return ` +${added}${removed || changes.some((c) => c.diffStats && (c as { kind?: unknown }).kind !== 'add') ? ` -${removed}` : ''}`;
+  return ` +${added}${removed || changes.some((c) => (c.diffStats || c.diff) && (c as { kind?: unknown }).kind !== 'add') ? ` -${removed}` : ''}`;
 }
 
 /** Whether an item has finished, by its own status (Cloudroom: pending, completed, failed, interrupted). */
@@ -82,7 +94,7 @@ function itemText(item: Record<string, unknown>, done: boolean): string | null {
     case 'commandExecution':
       return commandWords(String(item.command ?? ''), done);
     case 'fileChange': {
-      const changes = Array.isArray(item.changes) ? (item.changes as { path?: unknown; kind?: unknown; diffStats?: { added?: unknown; removed?: unknown } }[]) : [];
+      const changes = Array.isArray(item.changes) ? (item.changes as { path?: unknown; kind?: unknown; diff?: unknown; diffStats?: { added?: unknown; removed?: unknown } }[]) : [];
       if (!done) return changes.length === 1 ? `Editing ${base(changes[0]!.path)}` : changes.length ? `Editing ${changes.length} files` : 'Editing files';
       const verb = changes.length === 1 && changes[0]!.kind === 'add' ? 'Created' : changes.length === 1 && changes[0]!.kind === 'delete' ? 'Deleted' : 'Edited';
       const what = changes.length === 1 ? base(changes[0]!.path) : changes.length ? `${changes.length} files` : 'files';
@@ -133,7 +145,11 @@ function shortText(text: string, max = 90): string {
  * (turn/completed). A finished item is never said as still going.
  */
 export function liveFrom(events: ItemEvent[]): ThreadLive {
-  const turnEnd = events.filter((e) => e?.type === 'turn/completed').reduce((m, e) => Math.max(m, e.seq ?? 0), -Infinity);
+  // A turn ends when it completes or is interrupted, or when a newer turn is requested (a steer
+  // joins the running turn, so it doesn't end it).
+  const ends = (e: ItemEvent) =>
+    e?.type === 'turn/completed' || e?.type === 'system/thread/interrupted' || (e?.type === 'client/turn/requested' && (e.data as { target?: { kind?: unknown } } | undefined)?.target?.kind !== 'steer');
+  const turnEnd = events.filter(ends).reduce((m, e) => Math.max(m, e.seq ?? 0), -Infinity);
   const rows = events.filter((e) => e?.data?.item && typeof e.data.item.id === 'string').sort((a, b) => (b.seq ?? 0) - (a.seq ?? 0));
   // Each item's newest event: what it last said about itself.
   const newest = new Map<string, ItemEvent>();

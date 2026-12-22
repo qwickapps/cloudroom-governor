@@ -350,13 +350,22 @@ export function sdkPort(bb: RoomPluginApi, clock: Clock = systemClock): Cloudroo
         bb.sdk.threads.events.list({ threadId, types: ['system/provider-turn-watchdog'], order: 'desc', limit: '1' }),
         bb.sdk.threads.events.list({ threadId, types: ['item/started'], order: 'desc', limit: '1' }),
       ]);
-      // Is the newest item that started still open? Look for its completion after it.
-      const newest = started[0] as { seq?: unknown } | undefined;
-      const completed =
-        newest && typeof newest.seq === 'number'
-          ? await bb.sdk.threads.events.list({ threadId, types: ['item/completed'], afterSeq: String(newest.seq), order: 'asc', limit: '200' })
-          : [];
-      return { ...turnActivityFrom(progress[0], watchdog[0]), openItem: openItemFrom(started[0], completed) };
+      // Is the newest item that started still open? Read what came after it (its completion, or the
+      // end or replacement of its turn) in pages of at most 100, Cloudroom's limit.
+      const newest = started[0] as { seq?: unknown; data?: { item?: { id?: unknown } } } | undefined;
+      const after: unknown[] = [];
+      if (newest && typeof newest.seq === 'number') {
+        let from = newest.seq;
+        for (let page = 0; page < EVENT_PAGES; page++) {
+          const rows = (await bb.sdk.threads.events.list({ threadId, types: STEP_ENDS, afterSeq: String(from), order: 'asc', limit: String(EVENT_PAGE) })) as { seq?: unknown }[];
+          after.push(...rows);
+          if (rows.length < EVENT_PAGE || openItemFrom(started[0], after) === null) break;
+          const last = rows[rows.length - 1]?.seq;
+          if (typeof last !== 'number' || last <= from) break;
+          from = last;
+        }
+      }
+      return { ...turnActivityFrom(progress[0], watchdog[0]), openItem: openItemFrom(started[0], after) };
     },
     async latestTurnRequestId(threadId) {
       const rows = await bb.sdk.threads.events.list({ threadId, types: ['client/turn/requested'], order: 'desc', limit: '20' });
@@ -408,6 +417,12 @@ const PROGRESS_EVENTS = [
   'thread/compacted',
 ] as const;
 
+/** Cloudroom's most events per threads.events.list page, and how many pages a progress read may take. */
+const EVENT_PAGE = 100;
+const EVENT_PAGES = 50;
+/** What ends a step: its own completion, the end of its turn, or a newer turn that replaced it. */
+const STEP_ENDS = ['item/completed', 'turn/completed', 'system/thread/interrupted', 'client/turn/requested'] as const;
+
 const finite = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null);
 
 /** Read the newest progress event and the newest watchdog event of a thread into a `TurnActivity`. */
@@ -441,10 +456,14 @@ export function openItemFrom(started: unknown, completedAfter: unknown): OpenIte
   if (typeof id !== 'string' || id === '') return null;
   const kind = typeof s.data?.item?.type === 'string' ? s.data.item.type : null;
   if (kind !== null && MODEL_ITEMS.has(kind)) return null;
+  // Done when it completed, its turn ended (completed or interrupted), or a newer turn replaced it
+  // (a steer joins the running turn, so it doesn't).
   const done = Array.isArray(completedAfter)
     ? completedAfter.some((r) => {
-        const c = r as { type?: unknown; data?: { item?: { id?: unknown } } } | undefined;
-        return c?.type === 'item/completed' && c.data?.item?.id === id;
+        const c = r as { type?: unknown; data?: { item?: { id?: unknown }; target?: { kind?: unknown } } } | undefined;
+        if (c?.type === 'item/completed') return c.data?.item?.id === id;
+        if (c?.type === 'turn/completed' || c?.type === 'system/thread/interrupted') return true;
+        return c?.type === 'client/turn/requested' && c.data?.target?.kind !== 'steer';
       })
     : false;
   return done ? null : { id, kind, startedAt: finite(s.createdAt) };
@@ -1082,7 +1101,7 @@ export function createPlugin(options: PluginOptions = {}) {
         const live = await Promise.all(
           threadIds.map(async (threadId) => {
             try {
-              const rows = await bb.sdk.threads.events.list({ threadId, types: ['item/started', 'item/completed', 'turn/completed'], order: 'desc', limit: '40' });
+              const rows = await bb.sdk.threads.events.list({ threadId, types: ['item/started', 'item/completed', 'turn/completed', 'system/thread/interrupted', 'client/turn/requested'], order: 'desc', limit: '40' });
               return [threadId, liveFrom(rows as ItemEvent[])] as const;
             } catch {
               return [threadId, null] as const;

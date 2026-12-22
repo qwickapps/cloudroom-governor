@@ -242,12 +242,14 @@ export function Threads({ go, selected }: { go: Go; selected: string | null }) {
                       <span className="op-h3 op-ellipsis" style={{ display: 'block' }} title={t.title ?? undefined}>
                         {name}{t.parentThreadId && <span className="op-muted op-small"> · Subagent<span className="op-sr-only">{titles.get(t.parentThreadId) ? ' of ' + titles.get(t.parentThreadId) : ', parent outside this list'}</span></span>}
                       </span>
-                      {doing && word.text !== 'Idle' && t.governed !== 'waiting' ? (
+                      {/* A hold never hides a step that is still running: both show. */}
+                      {doing && (l?.active || (word.text !== 'Idle' && t.governed !== 'waiting')) && (
                         <span className="op-live op-ellipsis">
                           {l?.active && <span className="op-live-dot" aria-hidden="true" />}
                           {doing}
                         </span>
-                      ) : (
+                      )}
+                      {(!doing || t.governed === 'waiting' || (!l?.active && word.text === 'Idle')) && (
                         <span className="op-muted op-ellipsis" style={{ display: 'block' }}>
                           {heldLine(t, now) ?? (plain || 'No preset or priority yet')}
                         </span>
@@ -563,7 +565,10 @@ function FocusPanel({ row, parent, machine, live, now, focusOnMount, onOpen }: {
   const name = shortTitle(row.title) ?? 'Untitled thread';
   const word = stateWord(row);
   const waiting = row.governed === 'waiting';
-  const reason = heldLine(row, now) ?? liveLine(live, now) ?? (word.text === 'Idle' ? 'No turn is running or waiting.' : null);
+  // Held and still running a step: say both, the live step first.
+  const held = heldLine(row, now);
+  const doing = live?.active || !held ? liveLine(live, now) : null;
+  const reason = [doing, held].filter(Boolean).join(' · ') || (word.text === 'Idle' ? 'No turn is running or waiting.' : null);
   return (
     <section className="op-focus" aria-labelledby="op-focus-h">
       <div className="op-between">
