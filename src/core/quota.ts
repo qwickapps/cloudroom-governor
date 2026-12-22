@@ -1,4 +1,4 @@
-import { paceLine, windowLengthMs, type PaceLine } from './pace.js';
+import { paceLine, windowLength, windowLengthMs, type PaceLine } from './pace.js';
 import { globMatch } from './policies.js';
 import type { DB } from './schema.js';
 import type { GovernorSettings } from './settings.js';
@@ -276,8 +276,9 @@ const MAX_RESET_KNOWN_MIN = 8 * DAY;
 /** No window, whatever its label, may reset further away than this. */
 const MAX_RESET = 35 * DAY;
 /**
- * A window whose length its label doesn't give (GitHub Copilot's monthly "Chat messages") may
- * reset at most this far out: the longest calendar month is 31 days, and a reset on the 1st is
+ * A window whose length neither its label nor its reset gives may reset at most this far out (a
+ * monthly window that resets on the 1st, like GitHub Copilot's "Chat messages", gets its month from
+ * that reset: windowLength): the longest calendar month is 31 days, and a reset on the 1st is
  * never further away, with 4 days for time zones and billing days. It gets no pace line and no
  * daily cap (windowLengthMs is null); its policy's fixed budget thresholds apply.
  */
@@ -286,7 +287,7 @@ const MAX_RESET_UNKNOWN = 35 * DAY;
 function usableWindow(w: { label: string; usedPercent: unknown; resetsAt: number | null }, now: number): boolean {
   if (typeof w.usedPercent !== 'number' || !Number.isFinite(w.usedPercent) || w.usedPercent < 0 || w.usedPercent > 100) return false;
   if (w.resetsAt === null) return true;
-  const len = windowLengthMs(w.label);
+  const len = windowLength(w.label, w.resetsAt);
   const max = Math.min(MAX_RESET, len === null ? MAX_RESET_UNKNOWN : Math.max(MAX_RESET_KNOWN_MIN, len + DAY));
   return Number.isFinite(w.resetsAt) && w.resetsAt > now && w.resetsAt <= now + max;
 }
@@ -306,7 +307,7 @@ function dayWindowState(db: DB, provider: string): WindowState | null {
   for (const r of rows) {
     // Only a window of two days or more (the week) has days to cap; a 5-hour window or one of
     // unknown length has none.
-    const len = windowLengthMs(r.label) ?? 0;
+    const len = windowLength(r.label, r.accepted_resets_at) ?? 0;
     if (len < 2 * DAY) continue;
     if (len > bestLen) {
       best = r;
@@ -322,7 +323,7 @@ function dayWindowState(db: DB, provider: string): WindowState | null {
  */
 export function accountDay(db: DB, provider: string, now: number): AccountDay {
   const w = dayWindowState(db, provider);
-  const len = w ? windowLengthMs(w.label) : null;
+  const len = w ? windowLength(w.label, w.accepted_resets_at) : null;
   if (w && len !== null && len >= 2 * DAY && w.accepted_resets_at !== null && w.accepted_resets_at > now) {
     const start = w.accepted_resets_at - len;
     const dayStart = start + Math.max(0, Math.floor((now - start) / DAY)) * DAY;
@@ -382,7 +383,7 @@ export function quotaView(db: DB, provider: string, now: number, s: GovernorSett
     .map((r) => {
       const used = clamp01(r.accepted_pct! / 100);
       const perMs = r.rate_per_min !== null ? r.rate_per_min / 100 / 60_000 : null;
-      const lengthMs = windowLengthMs(r.label);
+      const lengthMs = windowLength(r.label, r.accepted_resets_at);
       return {
         lengthMs,
         pace: r.accepted_resets_at !== null ? paceLine(r.accepted_pct!, r.accepted_resets_at, lengthMs, now, s.pace_reserve_pct) : null,
