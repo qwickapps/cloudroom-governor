@@ -739,6 +739,23 @@
   border-radius: 50%;
   border: 1px solid var(--op-ink3);
 }
+.op-feed-mark {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+}
+.op-feed-done {
+  color: var(--op-ok, #1a7f4b);
+}
+.op-feed-failed {
+  color: var(--op-bad, #b42318);
+}
+.op-feed-stopped {
+  color: var(--op-ink2);
+}
 .op-sr-only {
   position: absolute;
   width: 1px;

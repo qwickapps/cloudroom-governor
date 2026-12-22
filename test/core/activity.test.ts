@@ -29,10 +29,10 @@ describe('what a thread is doing, in plain words', () => {
     expect(live).toMatchObject({ doing: 'Editing parse.ts', active: true, at: 1005, step: { n: 2, of: 2, text: 'B' }, said: 'Done with the parser.' });
     // The running feed, newest first: one line per item, whether it is still going, its reply in short.
     expect(live.feed).toEqual([
-      { id: 'f', text: 'Editing parse.ts', at: 1005, active: true },
-      { id: 'p', text: 'Planning', at: 1004, active: true },
-      { id: 'm', text: 'Said: Done with the parser.', at: 1003, active: false },
-      { id: 'r', text: 'Read x.ts', at: 1002, active: false },
+      { id: 'f', text: 'Editing parse.ts', at: 1005, active: true, outcome: 'running' },
+      { id: 'p', text: 'Planning', at: 1004, active: true, outcome: 'running' },
+      { id: 'm', text: 'Said: Done with the parser.', at: 1003, active: false, outcome: 'done' },
+      { id: 'r', text: 'Read x.ts', at: 1002, active: false, outcome: 'done' },
     ]);
     const idle = liveFrom([ev('item/started', 1, { type: 'commandExecution', id: 'c', command: 'npm test' }), ev('item/completed', 2, { type: 'commandExecution', id: 'c', command: 'npm test' })]);
     expect(idle).toMatchObject({ doing: 'Ran tests', active: false });
@@ -68,7 +68,7 @@ describe('live activity words (#36)', () => {
     expect(liveFrom([ev('item/started', 1, { ...vitest, status: 'pending' })])).toMatchObject({ doing: 'Running unit tests', active: true });
     const done = liveFrom([ev('item/started', 1, { ...vitest, status: 'pending' }), ev('item/completed', 2, { ...vitest, status: 'completed' })]);
     expect(done).toMatchObject({ doing: 'Ran unit tests', active: false });
-    expect(done.feed).toEqual([{ id: 'c', text: 'Ran unit tests', at: 1002, active: false }]);
+    expect(done.feed).toEqual([{ id: 'c', text: 'Ran unit tests', at: 1002, active: false, outcome: 'done' }]);
   });
 
   it("uses the item's own completion state when the completed event is not in the page", () => {
@@ -82,6 +82,17 @@ describe('live activity words (#36)', () => {
     expect(l.active).toBe(false);
     expect(l.doing).not.toMatch(/^Running/);
     expect(l.feed.every((f) => !f.active && !/^Running/.test(f.text))).toBe(true);
+  });
+
+  it('tells each feed line apart: running, done, failed or stopped (the page marks them differently)', () => {
+    const live = liveFrom([
+      ev('item/completed', 1, { type: 'commandExecution', id: 'a', command: 'npx vitest run', status: 'completed' }),
+      ev('item/completed', 2, { type: 'commandExecution', id: 'b', command: 'npm ci', status: 'failed' }),
+      ev('item/completed', 3, { type: 'commandExecution', id: 'c', command: 'git push', status: 'interrupted' }),
+      ev('item/started', 4, { type: 'commandExecution', id: 'd', command: 'npx tsc --noEmit', status: 'pending' }),
+    ]);
+    const by = Object.fromEntries(live.feed.map((f) => [f.id, f.outcome]));
+    expect(by).toEqual({ a: 'done', b: 'failed', c: 'stopped', d: 'running' });
   });
 
   it('says when a command failed or was stopped', () => {

@@ -23,8 +23,12 @@ export interface ThreadLive {
   /** The start of its newest reply, kept short. */
   said: string | null;
   /** Its newest items, newest first: what it did, in plain words, and whether each is still going. */
-  feed: { id: string; text: string; at: number | null; active: boolean }[];
+  feed: { id: string; text: string; at: number | null; active: boolean; outcome: 'running' | 'done' | 'failed' | 'stopped' }[];
 }
+
+/** How a feed line ended: still going, done, failed, or stopped (interrupted, or its turn ended on it). */
+const outcomeOf = (item: { status?: unknown }, done: boolean): 'running' | 'done' | 'failed' | 'stopped' =>
+  !done ? 'running' : item.status === 'failed' ? 'failed' : item.status === 'interrupted' || item.status === 'pending' ? 'stopped' : 'done';
 
 const base = (p: unknown): string => (typeof p === 'string' ? (p.split(/[\\/]/).pop() ?? p) : '');
 
@@ -181,7 +185,7 @@ export function liveFrom(events: ItemEvent[]): ThreadLive {
       continue;
     }
     if (feed.length >= 12) break;
-    feed.push({ id: String(item.id), text: said ?? itemWords(item, done)!, at: e.createdAt ?? null, active: !done, ...(item.type === 'fileRead' && done && item.status !== 'failed' ? { reads: 1 } : {}) });
+    feed.push({ id: String(item.id), text: said ?? itemWords(item, done)!, at: e.createdAt ?? null, active: !done, outcome: outcomeOf(item, done), ...(item.type === 'fileRead' && done && item.status !== 'failed' ? { reads: 1 } : {}) });
   }
   return {
     feed: feed.map(({ reads: _reads, ...f }) => f),
