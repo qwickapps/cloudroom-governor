@@ -498,8 +498,8 @@ try {
         check(`${where}: machines by name, offline marked, unknown said in words`, /Studio Mac/.test(panelText) && /Build Box \(offline\)/.test(panelText) && /an unknown machine/.test(panelText), panelText);
         check(`${where}: focus ring shows on the Details button`, await btn.evaluate((el) => getComputedStyle(el).outlineStyle !== 'none'));
         // The chevron turns over in 0.15 s: judged and photographed once it has settled (the first photos caught it mid-turn).
-        const turned = (el) => { const m = new DOMMatrix(getComputedStyle(el).transform); return Math.abs(m.a) < 0.01 && Math.abs(m.b - 1) < 0.01; };
-        await btn.locator('.op-details-chev').evaluate((el, src) => new Promise((ok) => { const t0 = Date.now(); const f = new Function('el', `return (${src})(el)`); const tick = () => (f(el) || Date.now() - t0 > 3000 ? ok(null) : requestAnimationFrame(tick)); tick(); }), turned.toString());
+        const turned = (el) => { const m = new window.DOMMatrix(getComputedStyle(el).transform); return Math.abs(m.a) < 0.01 && Math.abs(m.b - 1) < 0.01; };
+        await btn.locator('.op-details-chev').evaluate((el, src) => new Promise((ok) => { const t0 = Date.now(); const f = new Function('el', `return (${src})(el)`); const tick = () => (f(el) || Date.now() - t0 > 3000 ? ok(null) : window.requestAnimationFrame(tick)); tick(); }), turned.toString());
         const chev = await btn.locator('.op-details-chev').evaluate((el) => { const r = el.getBoundingClientRect(); return { t: getComputedStyle(el).transform, w: Math.round(r.width), h: Math.round(r.height) }; });
         check(`${where}: the open chevron has turned a full quarter and keeps its size`, await btn.locator('.op-details-chev').evaluate(turned) && chev.w >= 11 && chev.h >= 11, JSON.stringify(chev));
         if (renders) await page.screenshot({ path: `${renders}/36-${label.toLowerCase()}-${w}-${theme}.png`, fullPage: true });
