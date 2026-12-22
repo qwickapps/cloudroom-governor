@@ -23,7 +23,7 @@ const nextMonth = (t: number) => {
   return new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 1)).toISOString();
 };
 
-async function load(o: { preset?: string; spread?: string; usage?: boolean; policyQuota?: boolean } = {}) {
+async function load(o: { preset?: string; spread?: string; usage?: boolean | 'error'; policyQuota?: boolean; source?: 'free' | null } = {}) {
   const clock = new FakeClock();
   const reset = clock.t + 4.5 * DAY;
   const moves: { threadId: string; providerId: string; model: string }[] = [];
@@ -64,7 +64,7 @@ async function load(o: { preset?: string; spread?: string; usage?: boolean; poli
           'claude-code': week(40),
           codex: week(95),
           // Copilot's one monthly window, resetting at the first second of next month.
-          ...(o.usage ? { [CP]: { status: 'ok', accountEmail: null, planLabel: null, windows: [{ label: 'Chat messages', usedPercent: 2.9, resetsAt: nextMonth(clock.t) }] } } : {}),
+          ...(o.usage === 'error' ? { [CP]: { status: 'error', message: 'usage endpoint failed' } } : o.usage ? { [CP]: { status: 'ok', accountEmail: null, planLabel: null, windows: [{ label: 'Chat messages', usedPercent: 2.9, resetsAt: nextMonth(clock.t) }] } } : {}),
         }),
       } as never,
     },
@@ -72,7 +72,7 @@ async function load(o: { preset?: string; spread?: string; usage?: boolean; poli
   await createPlugin({ clock, complete: null, seedPolicies: TEST_POLICIES })(host.bb);
   const rpc = (m: string, input: unknown) => host.harness.callRpc(m, input) as Promise<Record<string, unknown>>;
   // The owner's setting: Copilot's models are free (change #24), left as it is.
-  expect(await rpc('changes.apply', { title: 'copilot free', ops: [{ kind: 'source', id: CP, sourceKind: 'free' }] })).toMatchObject({ ok: true });
+  if (o.source !== null) expect(await rpc('changes.apply', { title: 'copilot free', ops: [{ kind: 'source', id: CP, sourceKind: 'free' }] })).toMatchObject({ ok: true });
   if (o.spread) expect(await rpc('settings.update', { spread_lanes: o.spread })).toMatchObject({ ok: true });
   if (o.policyQuota) expect(await rpc('policies.upsert', { id: 'auto-acp-gh-copilot', provider: CP, model_pattern: '*', quota_provider: CP })).toMatchObject({ ok: true });
   if (o.preset) expect(await rpc('presets.upsert', { id: 'cp', name: 'Copilot first', lanes: o.preset })).toMatchObject({ ok: true });
@@ -160,21 +160,35 @@ describe('Copilot listed twice by Cloudroom', () => {
   });
 });
 
-describe('the Copilot lane status', () => {
+describe("the Copilot lane status (the owner's configuration: source free, automatic policy)", () => {
   const lane = (status: string) => status.slice(status.search(/^auto-acp-gh-copilot /m)).split(/\n(?=\S)/)[0]!;
+  const statusOf = async (t: Awaited<ReturnType<typeof load>>) => lane((await t.host.harness.runCli(['status'])).stdout ?? '');
 
-  it("free source (the owner's setting): no account metering and no 'account usage unavailable'", async () => {
+  it('with the monthly reading: metered by the account, the source shown, no claim it runs only when picked', async () => {
     const t = await load({ usage: true });
-    const status = lane((await t.host.harness.runCli(['status'])).stdout ?? '');
-    console.log(`STATUS free source:\n${status}`);
-    expect(status).not.toMatch(/account usage unavailable|refused reading/);
-    expect(status).toMatch(/budget +[\d.kM]+\/[\d.kM]+ tokens/);
+    const status = await statusOf(t);
+    console.log(`STATUS owner config, reading 2.9%:\n${status}`);
+    expect(status.split('\n')[0]).toBe('auto-acp-gh-copilot (acp-gh-copilot / *) · added automatically · source free (set by you)');
+    expect(status).toMatch(/^  budget   account usage 2\.9% \(Chat messages 3% used\)$/m);
+    const snap = JSON.parse((await t.host.harness.runCli(['status', '--json'])).stdout ?? '{}') as { policies: { policy: { id: string }; source: unknown; routable: boolean }[] };
+    expect(snap.policies.find((p) => p.policy.id === 'auto-acp-gh-copilot')).toMatchObject({ source: { id: CP, kind: 'free', setBy: 'you' }, routable: true });
+  });
+
+  it("when the reading can't be read: the fallback names Optimus's own token cap, its size and window", async () => {
+    const t = await load({ usage: 'error' });
+    const status = await statusOf(t);
+    console.log(`STATUS owner config, reading unavailable:\n${status}`);
+    expect(status).toMatch(/^  budget   0\/20\.00M tokens \(0\.0%\) per 18000s · account usage unavailable \(usage endpoint failed\); new work follows Optimus's own token cap of 20\.00M per 5 h, not GitHub Copilot's, and nothing running is stopped$/m);
+  });
+
+  it('control: with the source unknown and no reading, the old header stays', async () => {
+    const t = await load({ source: null });
+    expect((await statusOf(t)).split('\n')[0]).toBe('auto-acp-gh-copilot (acp-gh-copilot / *) · added automatically · account unknown: runs only when picked, never a fallback');
   });
 
   it('policy quota_provider set: metered by the real monthly reading', async () => {
     const t = await load({ usage: true, policyQuota: true });
-    const status = lane((await t.host.harness.runCli(['status'])).stdout ?? '');
-    console.log(`STATUS quota_provider set:\n${status}`);
+    const status = await statusOf(t);
     expect(status).toMatch(/budget +account usage 2\.9%/);
     expect(status).not.toMatch(/refused reading/);
   });

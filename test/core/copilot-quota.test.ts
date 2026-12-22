@@ -9,6 +9,7 @@
 // 4 days for time zones and billing days. A window of unknown length gets no pace line and no daily
 // cap (the existing rule); the fixed budget thresholds of its policy apply.
 import { describe, expect, it } from 'vitest';
+import { windowLengthMs } from '../../src/core/pace.js';
 import { quotaView, recordQuota, type QuotaReading } from '../../src/core/quota.js';
 import { upsertPolicy } from '../../src/core/policies.js';
 import { getSettings } from '../../src/core/settings.js';
@@ -47,12 +48,27 @@ describe('a monthly window (Copilot)', () => {
     ['a reset at the epoch', chat(2.9, 0)],
     ['a reset beyond a month (36 days)', chat(2.9, T + 36 * DAY)],
     ['a 7-day window resetting in 9 days', chat(2.9, T + 9 * DAY, '7d')],
+    // A hard maximum: no label reaches past 35 days (Copilot's review of 3e4dec8).
+    ['a 999999-hour label resetting in 90 days', chat(2.9, T + 90 * DAY, '999999 hour limit')],
+    ['an annual label resetting in 90 days', chat(2.9, T + 90 * DAY, 'Annual limit')],
+    ['an annual label resetting in 400 days', chat(2.9, T + 400 * DAY, 'Annual limit')],
   ] as const)
     it(`is still refused with ${label}`, () => {
       const q = read(reading);
       expect(q.state).toBe('unavailable');
       expect(q.error).toMatch(/^refused reading for /);
     });
+
+  it('reads a weekly window resetting a week and a day out', () => {
+    expect(read(chat(10, T + 8 * DAY, 'Weekly limit')).state).toBe('ok');
+  });
+
+  it('gives a label longer than 31 days no length (no pace line, no daily cap)', () => {
+    expect(windowLengthMs('999999 hour limit')).toBeNull();
+    expect(windowLengthMs('90d')).toBeNull();
+    expect(windowLengthMs('30d')).toBe(30 * DAY);
+    expect(windowLengthMs('Weekly limit')).toBe(7 * DAY);
+  });
 
   it('keeps the 8 days a short window always had', () => {
     expect(read(chat(10, T + 3 * DAY, '5h')).state).toBe('ok');
@@ -89,46 +105,88 @@ describe('a Copilot lane on its monthly reading', () => {
   });
 });
 
-// The owner set Copilot's source to 'free' (change #24). A real reading must not override that: the
-// lane is not metered against the account unless its policy names the account (quota_provider) or
-// the source is set to an account.
-describe('a Copilot reading and the source kind the owner set', () => {
-  async function lane(o: { source?: 'free' | 'account'; policyQuota?: boolean; used?: number }) {
+// The owner's configuration: Copilot's source set 'free' (change #24), its policy the automatic one.
+// An account with a reading wins over a source label (docs/DEVIATIONS: a 'free' lane is one with no
+// account limit), so the real monthly reading meters the lane; the token cap is only the fallback.
+describe("the owner's Copilot configuration (source free, automatic policy)", () => {
+  const HOST = 'host_45ibckqjb6';
+  async function lane(used: number | 'error') {
     const ctx = setup();
     const { core, cloud, clock, db } = ctx;
     cloud.ready = ['claude-code', 'codex', 'acp-gh-copilot'];
     cloud.catalog.set('acp-gh-copilot', [{ model: 'auto', isDefault: true }]);
-    upsertPolicy(db, { id: 'auto-acp-gh-copilot', provider: 'acp-gh-copilot', model_pattern: '*', max_concurrent: 4, min_launch_interval_ms: 0, ...(o.policyQuota ? { quota_provider: 'acp-gh-copilot' } : {}) }, clock.t);
-    if (o.source === 'free') setSource(db, { id: 'acp-gh-copilot', kind: 'free' }, clock.t);
-    if (o.source === 'account') setSource(db, { id: 'acp-gh-copilot', kind: 'account', quota_provider: 'acp-gh-copilot' }, clock.t);
-    cloud.quota.set('acp-gh-copilot', chat(o.used ?? 75, clock.t + 10 * DAY));
-    // A machine reading too, as live (it records the account on that machine).
-    cloud.hostQuota.set('host_45ibckqjb6', new Map([['acp-gh-copilot', chat(o.used ?? 75, clock.t + 10 * DAY)]]));
-    await core.decide(input('seen', { providerId: 'claude-code', model: 'claude-x', hostId: 'host_45ibckqjb6' }));
+    upsertPolicy(db, { id: 'auto-acp-gh-copilot', provider: 'acp-gh-copilot', model_pattern: '*', max_concurrent: 4, min_launch_interval_ms: 0 }, clock.t);
+    setSource(db, { id: 'acp-gh-copilot', kind: 'free' }, clock.t);
+    const reading = (u: number): QuotaReading => chat(u, clock.t + 10 * DAY);
+    cloud.quota.set('acp-gh-copilot', reading(used === 'error' ? 2.9 : used));
+    cloud.hostQuota.set(HOST, new Map([['acp-gh-copilot', reading(used === 'error' ? 2.9 : used)]]));
+    await core.decide(input('seen', { providerId: 'claude-code', model: 'claude-x', hostId: HOST }));
     await core.threadEnded('seen', 'thread idle');
     await core.pollQuotas(clock.t, undefined, true);
+    if (used === 'error') {
+      // Read once, then it fails for longer than a reading is trusted.
+      const fail: QuotaReading = { status: 'unavailable', error: 'usage endpoint failed' };
+      cloud.quota.set('acp-gh-copilot', fail);
+      cloud.hostQuota.set(HOST, new Map([['acp-gh-copilot', fail]]));
+      clock.advance(core.settings().quota_stale_ms + 60_000);
+      await core.pollQuotas(clock.t, undefined, true);
+    }
     const policy = core.policiesFor('acp-gh-copilot', 'auto').find((p) => p.id === 'auto-acp-gh-copilot')!;
     return { ...ctx, policy };
   }
-  const p2 = (id: string) => input(id, { providerId: 'acp-gh-copilot', model: 'auto', initiator: 'agent', parentThreadId: 'lead', hostId: 'host_45ibckqjb6' });
+  const start = (id: string, o = {}) => input(id, { providerId: 'acp-gh-copilot', model: 'auto', initiator: 'agent', parentThreadId: 'lead', hostId: HOST, ...o });
 
-  it('free source: the lane stays free (local), is not metered by the reading, and has no unavailable-account note', async () => {
-    const { core, policy } = await lane({ source: 'free' });
-    expect(core.laneKind({ provider: 'acp-gh-copilot', model: 'auto' }, 'host_45ibckqjb6')).toBe('local');
-    expect(core.accountOf(policy, 'host_45ibckqjb6')).toBeNull();
-    expect(core.budget(policy, core.clock.now(), core.settings(), 'host_45ibckqjb6')).toMatchObject({ source: 'tokens', fallbackReason: null });
-    // 75% used on the account, but the lane isn't metered against it.
-    expect((await core.decide(p2('a'))).action).toBe('proceed');
+  it('is metered by the real reading (2.9%), and is an account lane for routing', async () => {
+    const { core, policy } = await lane(2.9);
+    expect(core.accountOf(policy, null)).toBe('acp-gh-copilot');
+    expect(core.laneKind({ provider: 'acp-gh-copilot', model: 'auto' }, HOST)).toBe('account');
+    const b = core.budget(policy, core.clock.now(), core.settings(), null);
+    expect(b).toMatchObject({ source: 'account', fallbackReason: null });
+    expect(b.utilization).toBeCloseTo(0.029);
+    expect(core.laneCapacity({ provider: 'acp-gh-copilot', model: 'auto' }, 'x', 2, core.clock.now(), core.settings(), HOST).ok).toBe(true);
+    expect((await core.decide(start('a'))).action).toBe('proceed');
   });
 
-  it("free source with the policy's quota_provider set: the reading drives admission", async () => {
-    const { core } = await lane({ source: 'free', policyQuota: true });
-    expect(await core.decide(p2('a'))).toMatchObject({ action: 'wait', reason: expect.stringMatching(/P2 and P3 held at 75/) });
+  it('holds P2 and P3 at 75%', async () => {
+    const { core } = await lane(75);
+    expect(await core.decide(start('a'))).toMatchObject({ action: 'wait', reason: expect.stringMatching(/P2 and P3 held at 75/) });
   });
 
-  it('account source with its quota_provider: the reading drives admission', async () => {
-    const { core } = await lane({ source: 'account' });
-    expect(core.laneKind({ provider: 'acp-gh-copilot', model: 'auto' }, 'host_45ibckqjb6')).toBe('account');
-    expect(await core.decide(p2('a'))).toMatchObject({ action: 'wait', reason: expect.stringMatching(/P2 and P3 held at 75/) });
+  it('holds new work when used up, like any account', async () => {
+    const { core } = await lane(100);
+    expect(await core.decide(start('a'))).toMatchObject({ action: 'wait', reason: expect.stringMatching(/Chat messages window is used up/) });
+    expect(await core.decide(start('u', { fromComposer: true, initiator: 'user' }))).toMatchObject({ action: 'wait' });
+  });
+
+  it("falls back to Optimus's own token cap only when the reading is unavailable, and says so", async () => {
+    const { core, policy } = await lane('error');
+    const b = core.budget(policy, core.clock.now(), core.settings(), null);
+    expect(b.source).toBe('tokens');
+    expect(b.fallbackReason).toMatch(/^account usage (unavailable|last read)/);
+    expect(b.fallbackReason).toMatch(/new work follows Optimus's own token cap of 20\.00M per 5 h, not GitHub Copilot's, and nothing running is stopped$/);
+  });
+});
+
+describe('controls: unchanged from main', () => {
+  it('another ACP provider with a source set free and a valid reading stays metered', async () => {
+    const { core, cloud, clock, db } = setup();
+    cloud.ready = ['claude-code', 'acp-antigravity'];
+    upsertPolicy(db, { id: 'auto-acp-antigravity', provider: 'acp-antigravity', model_pattern: '*', max_concurrent: 4 }, clock.t);
+    setSource(db, { id: 'acp-antigravity', kind: 'free' }, clock.t);
+    cloud.quota.set('acp-antigravity', chat(75, clock.t + 3 * DAY, '7d'));
+    await core.pollQuotas(clock.t, undefined, true);
+    const policy = core.policiesFor('acp-antigravity', 'gemini-helium').find((p) => p.id === 'auto-acp-antigravity')!;
+    expect(core.accountOf(policy, null)).toBe('acp-antigravity');
+    expect(core.budget(policy, clock.t, core.settings(), null).source).toBe('account');
+  });
+
+  it('a model-specific source stays local and unmetered', async () => {
+    const { core, clock, db } = setup();
+    upsertPolicy(db, { id: 'auto-acp-hermes-agent', provider: 'acp-hermes-agent', model_pattern: '*', max_concurrent: 4 }, clock.t);
+    setSource(db, { id: 'custom:qwen4-think', kind: 'local' }, clock.t);
+    setSource(db, { id: 'opencode-free', kind: 'free' }, clock.t);
+    expect(core.laneKind({ provider: 'acp-hermes-agent', model: 'custom:qwen4-think:default_model' }, null)).toBe('local');
+    expect(core.laneKind({ provider: 'acp-opencode', model: 'opencode/deepseek-v4.1-flash-free' }, null)).toBe('local');
+    expect(core.accountOf(core.policiesFor('acp-hermes-agent', 'custom:qwen4-think:default_model').find((p) => p.id === 'auto-acp-hermes-agent')!, null)).toBeNull();
   });
 });
