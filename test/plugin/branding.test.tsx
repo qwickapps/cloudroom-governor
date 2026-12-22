@@ -76,17 +76,15 @@ describe('store listing and branding', () => {
     for (const m of overview.matchAll(/\b(\w+):\/\/\S+/g)) expect(m[1]).toBe('https');
   });
 
-  it('ships closed source under a private licence, with no link to the code', () => {
-    const raw = pkg as unknown as Record<string, unknown>;
-    expect(raw.license).toBe('SEE LICENSE IN LICENSE');
-    expect(raw.repository).toBeUndefined();
-    expect(raw.bugs).toBeUndefined();
-    expect(String(raw.homepage)).toBe('https://qwickapps.com');
-    expect(read('LICENSE')).toMatch(/All rights reserved/);
-    expect(read('PLUGIN_OVERVIEW.md')).not.toMatch(/github/i);
-    // Tests, docs and build scripts stay out of the published package.
+  it('keeps tests, docs and build scripts out of the published package, and ships both licence files', () => {
+    // The licence itself is checked in brand-licence.test.tsx (#33).
     const ignored = read('.npmignore').split('\n');
     for (const dir of ['test/', 'docs/', 'scripts/', '.github/']) expect(ignored).toContain(dir);
+    for (const f of ['LICENSE', 'LICENSE-POLYFORM-SHIELD.txt']) {
+      expect(existsSync(join(root, f))).toBe(true);
+      expect(ignored).not.toContain(f);
+    }
+    expect(read('PLUGIN_OVERVIEW.md')).not.toMatch(/github/i);
   });
 });
 

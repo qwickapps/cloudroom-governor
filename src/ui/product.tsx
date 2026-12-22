@@ -25,7 +25,7 @@ export function OptimusMark({ size = 28, label }: { size?: number; label?: strin
 /** What Optimus's terms and privacy policy say about it (drawn by the shared LegalPage). */
 export const OPTIMUS_LEGAL: LegalFacts = {
   product: OPTIMUS,
-  updated: 'December 19, 2026',
+  updated: 'December 22, 2026',
   does: 'Optimus decides when agent threads start and which model they use, and it may stop, restart or move threads to manage usage.',
   stores: `- Thread details it needs to pace work: thread ids and titles, which agent and model each thread uses, its priority and preset, and token counts.
 - Usage readings for each provider account Cloudroom reports, including the account's sign-in email where the provider gives one, so accounts on different machines are kept apart.

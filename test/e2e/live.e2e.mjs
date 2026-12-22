@@ -405,6 +405,39 @@ try {
       check(`${where}: no page errors`, errors.length === 0, errors.join(' | '));
       await page.close();
     }
+
+  // #33: the footer's QwickApps icon and the Terms page with the PolyForm Shield licence.
+  for (const [w, h] of [
+    [1280, 900],
+    [390, 844],
+  ])
+    for (const theme of ['light', 'dark']) {
+      const where = `#33 Terms ${w}px ${theme}`;
+      current = await backend();
+      const page = await browser.newPage({ viewport: { width: w, height: h } });
+      const errors = [];
+      page.on('pageerror', (e) => errors.push(e.message));
+      await page.goto(`http://127.0.0.1:${port}/test/e2e/live/index.html?path=terms&theme=${theme}`);
+      await page.getByRole('heading', { name: 'Terms of Use' }).first().waitFor();
+      const text = await page.locator('.op').first().innerText();
+      check(`${where}: the Terms grant PolyForm Shield 1.0.0`, /PolyForm Shield License 1\.0\.0/.test(text) && /PolyForm-Shield-1\.0\.0/.test(text), text.slice(0, 200));
+      check(`${where}: no proprietary or closed-source wording`, !/proprietary|closed source|all rights reserved/i.test(text));
+      const footer = page.getByRole('contentinfo', { name: 'About Optimus' });
+      const icon = footer.getByRole('img', { name: 'QwickApps' });
+      check(`${where}: the footer marks the company with the QwickApps icon`, (await icon.count()) === 1);
+      const tile = await icon.evaluate((el) => getComputedStyle(el.querySelector('.qa-qwick-tile')).fill);
+      check(`${where}: the icon's tile follows the theme`, theme === 'dark' ? tile === 'rgb(24, 35, 53)' : tile === 'rgb(15, 23, 42)', tile);
+      if (renders) {
+        await page.screenshot({ path: `${renders}/33-terms-${w}-${theme}.png` });
+        await footer.screenshot({ path: `${renders}/33-footer-${w}-${theme}.png` });
+      }
+      await page.addScriptTag({ path: axePath });
+      const violations = await page.evaluate(async () => (await window.axe.run(document.querySelector('.op'), { runOnly: { type: 'tag', values: ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa'] } })).violations.map((v) => `${v.id}:${v.nodes.map((n) => n.target.join(' ')).join('|')}`));
+      check(`${where}: axe WCAG A/AA on the page`, violations.length === 0, violations.join(','));
+      check(`${where}: no horizontal overflow`, await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+      check(`${where}: no page errors`, errors.length === 0, errors.join(' | '));
+      await page.close();
+    }
 } finally {
   await browser.close();
   await server.close();

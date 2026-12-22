@@ -1,14 +1,46 @@
-Optimus, a Cloudroom plugin
-Copyright (c) 2026 Raajkumar Enterprises, LLC, doing business as QwickApps. All rights reserved.
+# Optimus License
 
-This software is proprietary and confidential. It is licensed, not sold. You may install and use
-it only as allowed by the Optimus Terms of Use, which come with it (Terms, in the footer of every
-Optimus page).
+Optimus, a Cloudroom plugin, is made by Raajkumar Enterprises, LLC, doing business as QwickApps.
+It is licensed under the **PolyForm Shield License 1.0.0** (SPDX: `PolyForm-Shield-1.0.0`).
 
-Unless those terms or a separate written agreement with QwickApps say otherwise, you may not
-copy, modify, distribute, sublicense, sell, or create derivative works of this software, and you
-may not reverse engineer it except to the extent applicable law expressly permits.
+## Summary
 
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED. IN NO EVENT
-SHALL QWICKAPPS OR RAAJKUMAR ENTERPRISES, LLC BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY
-ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR ITS USE, EXCEPT AS THOSE TERMS PROVIDE.
+- **Free to use** for any purpose that does not compete with QwickApps
+- **Source code available** to read, learn from and change for your own use
+- **Cannot be used** to build or offer a product that competes with Optimus or QwickApps
+- **Cannot be redistributed** in a competing product
+- **Pass it on with its notices:** anyone you give a copy to also gets the licence text, the
+  contributor names and the source code
+- **Cannot be revoked** by a contributor; it ends only as the licence says (Excuse, Defensive
+  Termination)
+
+## Full License Text
+
+See [LICENSE-POLYFORM-SHIELD.txt](./LICENSE-POLYFORM-SHIELD.txt) for the complete terms, with
+QwickApps's notes on what competing means. The Optimus Terms of Use and Privacy Policy come with
+the plugin too (Terms and Privacy, in the footer of every Optimus page).
+
+## What This Means
+
+### Permitted uses
+- Running Optimus on your own Cloudroom, for your own or your organisation's work
+- Internal business use, learning and teaching, academic research
+- Non-competitive commercial use
+
+### Prohibited uses
+- Building or offering a competing usage governor, scheduler or capacity manager for AI agents
+- Reselling or redistributing Optimus, or a product made from it, as a competing product
+
+## Commercial Licensing
+
+If your use might compete with QwickApps, or you need different terms, write to
+**legal@qwickapps.com**.
+
+## Questions?
+
+- Email: legal@qwickapps.com
+- Website: https://qwickapps.com
+
+---
+
+Copyright (c) 2026 Raajkumar Enterprises, LLC, doing business as QwickApps.
