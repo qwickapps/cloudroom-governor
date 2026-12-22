@@ -83,7 +83,8 @@ describe('readings are never guessed (pacing.py _reading)', () => {
       windows: [
         { label: '5h', usedPercent: 150, resetsAt: clock.t + HOUR },
         { label: 'weird', usedPercent: Number.NaN, resetsAt: clock.t + HOUR },
-        { label: 'far', usedPercent: 10, resetsAt: clock.t + 9 * DAY },
+        { label: 'far', usedPercent: 10, resetsAt: clock.t + 36 * DAY },
+        { label: '7d late', usedPercent: 10, resetsAt: clock.t + 9 * DAY },
         { label: 'past', usedPercent: 10, resetsAt: clock.t - 1 },
         { label: '7d', usedPercent: 20, resetsAt: clock.t + 3 * DAY },
       ],
