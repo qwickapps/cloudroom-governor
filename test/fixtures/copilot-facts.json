@@ -5,8 +5,8 @@
     "capabilities": { "permissionModes": ["accept-edits", "full"], "supportsServiceTier": true, "modelCatalogScope": "host" }
   },
   "machines": {
-    "rupa": { "hostId": "host_45ibckqjb6", "models": [{ "model": "auto" }, { "model": "auto" }], "error": null },
-    "macmini": { "hostId": "host_pba9zrc52x", "models": [], "error": { "code": "missing_executable", "detail": "spawn /usr/local/bin/copilot ENOENT" } }
+    "rupa": { "hostId": "host_sample0002", "models": [{ "model": "auto" }, { "model": "auto" }], "error": null },
+    "minibox": { "hostId": "host_sample0001", "models": [], "error": { "code": "missing_executable", "detail": "spawn /usr/local/bin/copilot ENOENT" } }
   },
   "usage": { "label": "Chat messages", "usedPercent": 2.9, "resetsAt": "first second of next month (UTC)" }
 }

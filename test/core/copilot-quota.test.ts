@@ -109,7 +109,7 @@ describe('a Copilot lane on its monthly reading', () => {
 // An account with a reading wins over a source label (docs/DEVIATIONS: a 'free' lane is one with no
 // account limit), so the real monthly reading meters the lane; the token cap is only the fallback.
 describe("the owner's Copilot configuration (source free, automatic policy)", () => {
-  const HOST = 'host_45ibckqjb6';
+  const HOST = 'host_sample0002';
   async function lane(used: number | 'error') {
     const ctx = setup();
     const { core, cloud, clock, db } = ctx;

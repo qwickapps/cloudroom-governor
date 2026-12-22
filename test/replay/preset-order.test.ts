@@ -1,7 +1,7 @@
 // Replay only (compat/21-24-roster): Roster-assigned starts (cloudroom-roster 139ba52 fixtures)
 // routed by the four presets, the live order (agent-scratch/optimus-e2e/live-presets.json, read
 // only) against a minimal change that puts local Qwen4 on acp-hermes-agent first where capable and
-// Antigravity next. One day, on macmini (host_pba9zrc52x), through the real GovernorCore.
+// Antigravity next. One day, on minibox (host_sample0001), through the real GovernorCore.
 //
 // Roster's SpawnRequest sets no provider, model or permission mode, so each case runs with the
 // thread at auto, accept-edits and full; a thread starts on the project's default lane
@@ -19,7 +19,7 @@ import { updateSettings } from '../../src/core/settings.js';
 import { setSource } from '../../src/core/upstreams.js';
 import type { TurnActivity } from '../../src/core/stall.js';
 
-const HOST = 'host_pba9zrc52x';
+const HOST = 'host_sample0001';
 const STEP = 5 * 60_000;
 const DAY = 86_400_000;
 const ALL = ['accept-edits', 'auto', 'full'];
@@ -33,7 +33,7 @@ const MODES: Record<string, string[]> = {
   'acp-opencode-rupa': ['accept-edits', 'full'],
 };
 const FREE = ['deepseek-v4.1-flash-free', 'iceman-free', 'hy4-flash-free', 'muse-ember-1.1-free', 'nemotron-3.5-lightning-free', 'mimo-v2.6-flash-free'].map((m) => `opencode/${m}`);
-/** macmini's lists. acp-hermes-lead is not ready, so it lists nothing. */
+/** minibox's lists. acp-hermes-lead is not ready, so it lists nothing. */
 const MACMINI: Record<string, string[]> = {
   'claude-code': ['claude-sonnet-5-5', 'claude-fable-5-2', 'claude-opus-5-5', 'claude-haiku-5-5'],
   codex: ['gpt-6.3-astra', 'gpt-6.2-sol', 'gpt-6.1-terra', 'gpt-6-luna'],

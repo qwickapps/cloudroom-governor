@@ -225,13 +225,13 @@ describe('accounts: the same account through Hermes, separate accounts kept apar
     updateSettings(db, { reroute_enabled: false });
     const reset = clock.t + 2 * HOUR;
     cloud.quota.set('claude-code', week(10, reset, 'raaj@server', '5h')); // the server's own account
-    cloud.hostQuota.set('macmini', new Map([['claude-code', week(99.5, reset, 'other@mac', '5h')]]));
+    cloud.hostQuota.set('minibox', new Map([['claude-code', week(99.5, reset, 'other@mac', '5h')]]));
     // A thread on the Mac: its machine is read on the next tick.
-    expect((await core.decide(cl('mac-1', { hostId: 'macmini' }))).action).toBe('proceed'); // not read yet: token budget
+    expect((await core.decide(cl('mac-1', { hostId: 'minibox' }))).action).toBe('proceed'); // not read yet: token budget
     await core.tick();
-    expect(cloud.quotaReads).toContain('macmini');
+    expect(cloud.quotaReads).toContain('minibox');
     await core.threadEnded('mac-1', 'idle');
-    expect(await core.decide(cl('mac-1', { hostId: 'macmini' }))).toMatchObject({ action: 'wait', reason: expect.stringContaining('claude-code:other@mac 5h window is used up') });
+    expect(await core.decide(cl('mac-1', { hostId: 'minibox' }))).toMatchObject({ action: 'wait', reason: expect.stringContaining('claude-code:other@mac 5h window is used up') });
     clock.advance(6000);
     expect((await core.decide(cl('server-1'))).action).toBe('proceed');
   });
@@ -241,11 +241,11 @@ describe('accounts: the same account through Hermes, separate accounts kept apar
     updateSettings(db, { reroute_enabled: false });
     const reset = clock.t + 2 * HOUR;
     cloud.quota.set('claude-code', week(99.5, reset, 'raaj@x', '5h'));
-    cloud.hostQuota.set('macmini', new Map([['claude-code', week(99.5, reset, 'raaj@x', '5h')]]));
-    await core.decide(cl('mac-1', { hostId: 'macmini' }));
+    cloud.hostQuota.set('minibox', new Map([['claude-code', week(99.5, reset, 'raaj@x', '5h')]]));
+    await core.decide(cl('mac-1', { hostId: 'minibox' }));
     await core.tick();
-    expect(db.prepare(`SELECT account FROM host_accounts WHERE host = 'macmini'`).get()).toEqual({ account: 'claude-code' });
+    expect(db.prepare(`SELECT account FROM host_accounts WHERE host = 'minibox'`).get()).toEqual({ account: 'claude-code' });
     await core.threadEnded('mac-1', 'idle');
-    expect(await core.decide(cl('mac-1', { hostId: 'macmini' }))).toMatchObject({ reason: expect.stringContaining('claude-code 5h window is used up') });
+    expect(await core.decide(cl('mac-1', { hostId: 'minibox' }))).toMatchObject({ reason: expect.stringContaining('claude-code 5h window is used up') });
   });
 });

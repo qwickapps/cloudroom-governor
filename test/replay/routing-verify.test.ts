@@ -23,7 +23,7 @@ import { updateSettings } from '../../src/core/settings.js';
 import type { TurnActivity } from '../../src/core/stall.js';
 import { setSource } from '../../src/core/upstreams.js';
 
-type Machine = 'macmini' | 'rupa' | 'macstudio';
+type Machine = 'minibox' | 'rupa' | 'macstudio';
 const OBS = (JSON.parse(readFileSync(new URL('../fixtures/observed-catalogs.json', import.meta.url), 'utf8')) as {
   machines: Record<Machine, { hostId: string; providers: Record<string, { count: number; error: string | null; models: string[] }> }>;
 }).machines;
@@ -177,7 +177,7 @@ const SCENARIOS: Scenario[] = [
 const laneKey = (l: { provider: string; model: string | null }) => `${l.provider}:${l.model}`;
 
 async function run(config: Config, pressure: boolean, sc: Scenario) {
-  const machine = sc.machine ?? 'macmini';
+  const machine = sc.machine ?? 'minibox';
   const host = OBS[machine].hostId;
   const mode = sc.mode ?? 'accept-edits';
   const clock = { t: Date.UTC(2026, 11, 17, 12) };
@@ -271,7 +271,7 @@ describe('routing verification: new dispatches, configs A/B/C, observed catalogs
         for (const sc of SCENARIOS) {
           const r = await run(config, pressure, sc);
           out[`${config}|${pressure ? 'P' : 'N'}|${sc.name}`] = r;
-          lines.push(`${sc.name} [P${r.priority}${r.preset ? `, ${r.preset}` : ''}, ${sc.mode ?? 'accept-edits'}, ${sc.machine ?? 'macmini'}]: ${r.result} :: ${r.kind}${r.why ? ` :: ${r.why}` : ''}`);
+          lines.push(`${sc.name} [P${r.priority}${r.preset ? `, ${r.preset}` : ''}, ${sc.mode ?? 'accept-edits'}, ${sc.machine ?? 'minibox'}]: ${r.result} :: ${r.kind}${r.why ? ` :: ${r.why}` : ''}`);
         }
       }
     }
@@ -296,7 +296,7 @@ describe('Average only, full catalogs: A (current) vs B (hermes-lead -> hermes-a
   it('reports lane order, each skip, first choice or fallback, per machine, capacity and mode', async () => {
     const lines: string[] = [];
     const got: Record<string, Awaited<ReturnType<typeof run>>> = {};
-    for (const machine of ['macmini', 'rupa', 'macstudio'] as Machine[])
+    for (const machine of ['minibox', 'rupa', 'macstudio'] as Machine[])
       for (const config of ['A', 'B'] as Config[])
         for (const pressure of [false, true])
           for (const mode of ['accept-edits', 'full']) {
@@ -307,11 +307,11 @@ describe('Average only, full catalogs: A (current) vs B (hermes-lead -> hermes-a
     console.log(lines.join('\n'));
     const lane = (k: string) => (got[k]!.moved ? laneKey(got[k]!.moved!) : null);
     // acp-opencode is full only: in full mode its free model is the first choice where listed.
-    for (const m of ['macmini', 'rupa', 'macstudio']) for (const c of ['A', 'B']) for (const p of ['N', 'P']) expect(lane(`${m}|${c}|${p}|full`)).toBe('acp-opencode:opencode/deepseek-v4.1-flash-free');
-    // accept-edits on macmini: A falls to codex terra, B to Qwen on hermes-agent.
+    for (const m of ['minibox', 'rupa', 'macstudio']) for (const c of ['A', 'B']) for (const p of ['N', 'P']) expect(lane(`${m}|${c}|${p}|full`)).toBe('acp-opencode:opencode/deepseek-v4.1-flash-free');
+    // accept-edits on minibox: A falls to codex terra, B to Qwen on hermes-agent.
     for (const p of ['N', 'P']) {
-      expect(lane(`macmini|A|${p}|accept-edits`)).toBe('codex:gpt-6.1-terra');
-      expect(lane(`macmini|B|${p}|accept-edits`)).toBe(QWEN);
+      expect(lane(`minibox|A|${p}|accept-edits`)).toBe('codex:gpt-6.1-terra');
+      expect(lane(`minibox|B|${p}|accept-edits`)).toBe(QWEN);
     }
   }, 120_000);
 });

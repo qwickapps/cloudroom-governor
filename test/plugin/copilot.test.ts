@@ -1,6 +1,6 @@
 // GitHub Copilot ACP through the real message.dispatch hook, from the sanitized facts in
 // test/fixtures/copilot-facts.json: listed on rupa (model 'auto', which Cloudroom lists twice) and
-// not on macmini (its CLI isn't installed: 'Could not verify', never 'absent'); permission modes
+// not on minibox (its CLI isn't installed: 'Could not verify', never 'absent'); permission modes
 // accept-edits and full only, so an auto-mode thread is never routed to it.
 import { createFakePluginHost, makeHostResponse, makeMessageDispatchHookContext, makeThreadResponse } from '@cloudroom-dev/plugin-sdk/testing';
 import { readFileSync } from 'node:fs';
@@ -11,10 +11,10 @@ import { TEST_POLICIES } from '../fixtures/example-policies.js';
 
 const FACTS = JSON.parse(readFileSync(new URL('../fixtures/copilot-facts.json', import.meta.url), 'utf8')) as {
   provider: { id: string; capabilities: Record<string, unknown> };
-  machines: Record<'rupa' | 'macmini', { hostId: string; models: { model: string }[]; error: { code: string; detail: string } | null }>;
+  machines: Record<'rupa' | 'minibox', { hostId: string; models: { model: string }[]; error: { code: string; detail: string } | null }>;
 };
 const RUPA = FACTS.machines.rupa.hostId;
-const MACMINI = FACTS.machines.macmini.hostId;
+const MACMINI = FACTS.machines.minibox.hostId;
 const DAY = 86_400_000;
 const ALL = ['accept-edits', 'auto', 'full'];
 const CP = FACTS.provider.id;
@@ -54,7 +54,7 @@ async function load(o: { preset?: string; spread?: string; usage?: boolean | 'er
         list: () => [],
         events: { list: () => [] },
       } as never,
-      hosts: { list: async () => [makeHostResponse({ id: RUPA, name: 'rupa' }), makeHostResponse({ id: MACMINI, name: 'macmini' })] } as never,
+      hosts: { list: async () => [makeHostResponse({ id: RUPA, name: 'rupa' }), makeHostResponse({ id: MACMINI, name: 'minibox' })] } as never,
       providers: {
         models: ({ providerId, hostId }: { providerId: string; hostId?: string }) => models(providerId, hostId),
         list: () => [{ id: 'claude-code', displayName: 'Claude Code' }, { id: 'codex', displayName: 'Codex' }, { id: CP, displayName: 'GitHub Copilot' }],
@@ -123,7 +123,7 @@ describe('Copilot as a preset lane', () => {
     expect(t.moves).toEqual([{ threadId: 'r', providerId: CP, model: 'auto' }]);
   });
 
-  it("is 'Could not verify' on macmini, where its CLI isn't installed, and the thread goes to the next lane", async () => {
+  it("is 'Could not verify' on minibox, where its CLI isn't installed, and the thread goes to the next lane", async () => {
     const t = await load({ preset: lanes });
     await t.rpc('threads.setPreset', { threadId: 'm', preset: 'cp' });
     await t.dispatch('m', MACMINI, 'accept-edits');
@@ -143,7 +143,7 @@ describe('Copilot as a preset lane', () => {
 });
 
 describe('Copilot as a spread lane', () => {
-  it('takes held accept-edits work on rupa, is unverified on macmini, and never takes auto', async () => {
+  it('takes held accept-edits work on rupa, is unverified on minibox, and never takes auto', async () => {
     const t = await load({ spread: `${CP}:auto` });
     await t.dispatch('r', RUPA, 'accept-edits');
     expect(t.moves).toEqual([{ threadId: 'r', providerId: CP, model: 'auto' }]);
