@@ -301,3 +301,12 @@ describe('the rest of the #29 preview (#35)', () => {
     for (const n of ['Standing settings', 'Where it runs', 'Model', 'Clean up']) expect(within(actions).getByRole('region', { name: n })).toBeTruthy();
   });
 });
+
+describe('families (#35)', () => {
+  it('a family shows the parent and every subagent', async () => {
+    await open('threads', await fleet());
+    const fam = await screen.findByRole('button', { name: /^Family: Release work/ });
+    const ul = document.getElementById(fam.getAttribute('aria-controls')!)!;
+    await waitFor(() => expect(within(ul).getAllByRole('button', { name: /^Open / }).map((x) => x.getAttribute('aria-label')).sort()).toEqual(['Open Release work', 'Open Subagent a', 'Open Subagent b', 'Open Subagent c', 'Open Subagent d']));
+  });
+});

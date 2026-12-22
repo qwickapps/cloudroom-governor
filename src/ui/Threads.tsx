@@ -381,7 +381,7 @@ export function Threads({ go, selected }: { go: Go; selected: string | null }) {
                       onClick={() => setCollapsed((c) => (c.includes(g.root.id) ? c.filter((x) => x !== g.root.id) : [...c, g.root.id]))}
                     >
                       <span aria-hidden="true">{open ? '▾' : '▸'}</span>
-                      <span className="op-grow op-ellipsis">Family: {rootName}</span>
+                      <span className="op-grow op-wrap">Family: {rootName}</span>
                       <span className="op-muted op-small">
                         {kids} {kids === 1 ? 'subagent' : 'subagents'}
                         {g.waiting ? `, ${g.waiting} waiting` : ''}
@@ -400,8 +400,13 @@ export function Threads({ go, selected }: { go: Go; selected: string | null }) {
                 <li key={t.id} className="op-thread-row" style={{ marginInlineStart: Math.min(depth, 3) * 12 }} aria-current={t.id === current ? 'true' : undefined}>
                   <button type="button" className="op-thread-btn" data-thread-row={t.id} onClick={() => choose(t.id)}>
                     <span className="op-grow" style={{ minWidth: 0 }}>
-                      <span className="op-h3 op-clamp2" title={t.title ?? undefined}>
+                      {/* The title gets the row's full width and up to three lines; its state goes under it. */}
+                      <span className="op-h3 op-clamp3" title={t.title ?? undefined}>
                         {name}{t.parentThreadId && <span className="op-muted op-small"> · Subagent<span className="op-sr-only">{titles.get(t.parentThreadId) ? ' of ' + titles.get(t.parentThreadId) : ', parent outside this list'}</span></span>}
+                      </span>
+                      <span className="op-row-state">
+                        {t.priority === 0 && <Pill tone="warn">Urgent</Pill>}
+                        <Pill tone={word.tone}>{word.text}</Pill>
                       </span>
                       {doing && word.text !== 'Idle' && t.governed !== 'waiting' ? (
                         <span className="op-live op-ellipsis">
@@ -419,8 +424,6 @@ export function Threads({ go, selected }: { go: Go; selected: string | null }) {
                         </span>
                       )}
                     </span>
-                    {t.priority === 0 && <Pill tone="warn">Urgent</Pill>}
-                    <Pill tone={word.tone}>{word.text}</Pill>
                   </button>
                   <button type="button" className="op-btn op-btn-sm" aria-label={`Open ${name}`} title="Open this thread in Cloudroom" onClick={() => nav.toThread(t.id)}>
                     Open

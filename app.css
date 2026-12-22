@@ -1703,10 +1703,7 @@
 .op[data-layout='phone'] .op-focus-title {
   font-size: 24px;
 }
-.op-queue-list {
-  max-height: 560px;
-  overflow: auto;
-}
+/* The list scrolls in .op-thread-scroll (#35): one scroller, not one inside another. */
 
 /* ---------------------------------------------------------------- header Ask, phone navigation */
 .op-ask-btn {
@@ -1943,11 +1940,11 @@
 }
 
 /* #35 review: readable titles, filter chips, priority radios, activity beside actions when wide. */
-.op-clamp2 {
+.op-clamp3 {
   display: -webkit-box;
   -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-  line-clamp: 2;
+  -webkit-line-clamp: 3;
+  line-clamp: 3;
   overflow: hidden;
   overflow-wrap: anywhere;
 }
@@ -1995,4 +1992,17 @@
 }
 .op[data-layout='desktop'] .op-detail-cols {
   grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr);
+}
+
+.op-row-state {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin: 4px 0 2px;
+}
+
+.op-wrap {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  text-align: left;
 }

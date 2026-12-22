@@ -412,9 +412,10 @@ try {
   const failp = (id, code) => ({ providers: [], models: [], selectedOnlyModels: [], modelLoadError: { providerId: id, code } });
   const gaps = async (actions) => {
     const listed = [
-      { ...makeThreadResponse({ id: 'ask', title: 'Migrate the auth tokens', status: 'idle' }), hasPendingInteraction: true, environmentHostId: 'host-a', lastActivityAt: 50 },
-      { ...makeThreadResponse({ id: 'notes', title: 'Draft the release notes', status: 'idle' }), providerId: 'codex', model: 'gpt-6-astra', environmentHostId: 'host-b', lastActivityAt: 40 },
-      { ...makeThreadResponse({ id: 'lead', title: 'Release work', status: 'idle' }), environmentHostId: 'host-a', lastActivityAt: 30 },
+      { ...makeThreadResponse({ id: 'ask', title: 'Migrate the auth tokens', status: 'idle' }), hasPendingInteraction: true, environmentHostId: 'host-a', lastActivityAt: Date.now() - 18 * 60_000 },
+      { ...makeThreadResponse({ id: 'notes', title: 'Draft the release notes for the billing sync and the docs site', status: 'idle' }), providerId: 'codex', model: 'gpt-6-astra', environmentHostId: 'host-b', lastActivityAt: Date.now() - 40 * 60_000 },
+      { ...makeThreadResponse({ id: 'lead', title: 'Release work', status: 'idle' }), environmentHostId: 'host-a', lastActivityAt: Date.now() - 3 * 3_600_000 },
+      { ...makeThreadResponse({ id: 'broken', title: 'Profile the checkout service', status: 'error' }), environmentHostId: 'host-a', lastActivityAt: Date.now() - 5 * 60_000 },
     ];
     const b = await backend({
       listed,
@@ -453,6 +454,8 @@ try {
       await page.getByRole('region', { name: 'Needs attention' }).waitFor();
       check(`${where}: Needs attention lists what needs you first`, /Migrate the auth tokens/.test(await page.getByRole('region', { name: 'Needs attention' }).getByRole('listitem').first().innerText()));
       await page.getByRole('list', { name: 'Machines for this thread' }).getByRole('listitem').first().waitFor();
+      const fam = await page.locator('#op-family-lead > li').evaluateAll((els) => els.map((e) => ({ t: e.querySelector('.op-h3')?.textContent, h: Math.round(e.getBoundingClientRect().height), vis: getComputedStyle(e).display !== 'none' && getComputedStyle(e).visibility !== 'hidden' })));
+      check(`${where}: the family shows the parent and all four subagents`, fam.length === 5 && fam.every((r) => r.h > 20 && r.vis), JSON.stringify(fam));
       if (renders) await page.screenshot({ path: `${renders}/35-threads-${w}-${theme}.png`, fullPage: true });
       // Keyboard: the Waiting count filters; All restores.
       const waitingBtn = counts.getByRole('button', { name: /^Waiting \d+$/ });
@@ -486,6 +489,29 @@ try {
         check(`${where}: Back to the list returns focus to the row`, (await page.evaluate(() => document.activeElement?.getAttribute('data-thread-row'))) === 'lead');
       }
       check(`${where}: Clean up names its scope`, /this thread and its 4 subagents/.test(await page.getByRole('region', { name: 'Clean up' }).innerText()));
+      // Counts add up to All, and a failed thread is counted as Failed.
+      const nums = await counts.getByRole('button').evaluateAll((els) => els.map((e) => [e.textContent.replace(/\s*\d+$/, '').trim(), Number(/(\d+)$/.exec(e.textContent)?.[1])]));
+      const total = nums.find(([k]) => k === 'All')?.[1];
+      check(`${where}: the counts add up to All, Failed counted apart`, nums.filter(([k]) => k !== 'All').reduce((n, [, v]) => n + v, 0) === total && nums.some(([k, v]) => k === 'Failed' && v === 1), JSON.stringify(nums));
+      // Filter chips by keyboard: Space toggles Subagents; Group by parent off lists every thread flat.
+      const chips = page.getByRole('group', { name: 'Filter threads' });
+      await chips.getByRole('button', { name: 'Subagents' }).focus();
+      await page.keyboard.press('Space');
+      check(`${where}: Space on Subagents filters to subagents`, (await chips.getByRole('button', { name: 'Subagents' }).getAttribute('aria-pressed')) === 'true' && (await page.getByRole('list', { name: 'Threads, live' }).getByRole('button', { name: /^Open / }).count()) === 4);
+      await page.keyboard.press('Space');
+      await chips.getByRole('button', { name: 'Group by parent' }).click();
+      check(`${where}: Group by parent off shows no families`, (await page.getByRole('button', { name: /^Family: / }).count()) === 0);
+      await chips.getByRole('button', { name: 'Group by parent' }).click();
+      // Priority radios by keyboard.
+      const prio = page.getByRole('radiogroup', { name: 'Priority' });
+      check(`${where}: priority is a radio group of four`, (await prio.getByRole('radio').count()) === 4);
+      // Titles are not cut to one line.
+      const clipped = await page.locator('.op-thread-btn .op-clamp3').evaluateAll((els) => els.filter((e) => e.scrollHeight > e.clientHeight + 1).map((e) => e.textContent));
+      check(`${where}: thread titles are readable (none clipped)`, clipped.length === 0, clipped.join(' | '));
+      if (w > 1100) {
+        const boxes = await page.getByTestId('thread-detail-columns').evaluate((el) => [...el.children].map((c) => { const r = c.getBoundingClientRect(); return { x: Math.round(r.x), y: Math.round(r.y) }; }));
+        check(`${where}: Activity and Actions sit side by side`, boxes.length === 2 && boxes[1].x > boxes[0].x && Math.abs(boxes[1].y - boxes[0].y) < 4, JSON.stringify(boxes));
+      }
       let violations = await axeOn(page, '[data-testid="optimus-threads"]');
       check(`${where}: axe WCAG A/AA on the page`, violations.length === 0, violations.join(','));
       check(`${where}: no horizontal overflow`, await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
