@@ -125,6 +125,7 @@ export const PRIORITY_HELP: Record<Priority, string> = {
 };
 
 const PROVIDER_NAMES: Record<string, string> = {
+  'acp-gh-copilot': 'GitHub Copilot',
   'claude-code': 'Claude Code',
   codex: 'Codex',
   opencode: 'OpenCode',

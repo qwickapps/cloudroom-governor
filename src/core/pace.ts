@@ -7,15 +7,17 @@ const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
 
 /** Window length from its label: "5h", "7d", "7d fable", "Weekly limit", "Current session"... Null when unknown. */
+/** The longest window length a label may give; a longer one ('999999 hour limit') is unknown. */
+const MAX_LABEL_LENGTH = 31 * DAY;
+
 export function windowLengthMs(label: string): number | null {
   const l = label.toLowerCase();
   const m = /(\d+(?:\.\d+)?)\s*(h|hr|hour|hours|d|day|days|w|week|weeks)\b/.exec(l);
   if (m) {
     const n = Number(m[1]);
     const unit = m[2]!;
-    if (unit.startsWith('h')) return n * HOUR;
-    if (unit.startsWith('d')) return n * DAY;
-    return n * 7 * DAY;
+    const len = unit.startsWith('h') ? n * HOUR : unit.startsWith('d') ? n * DAY : n * 7 * DAY;
+    return len > 0 && len <= MAX_LABEL_LENGTH ? len : null;
   }
   if (/week/.test(l)) return 7 * DAY;
   if (/five.?hour|session/.test(l)) return 5 * HOUR;

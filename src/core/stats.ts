@@ -3,6 +3,8 @@ import type { GovernorCore } from './governor.js';
 import { governsProvider, listPolicies } from './policies.js';
 import { accountDayBurn, type QuotaView } from './quota.js';
 import { getSettings } from './settings.js';
+import type { DB } from './schema.js';
+import { getSource, sourceOf } from './upstreams.js';
 import type { GovernorEvent, ModelPolicy, Priority } from './types.js';
 import type { HoldKind } from './admission.js';
 
@@ -41,6 +43,10 @@ export interface PolicyStats {
   today: { pct: number; cap: number; endsAt: number } | null;
   /** Added by the governor for a provider nothing covered. */
   auto: boolean;
+  /** The source its models are spent from, when someone set one (Settings, Ask, a change), and who. */
+  source: { id: string; kind: string; setBy: string | null } | null;
+  /** What routing does with it: false only when its account is unknown (runs only when picked). */
+  routable: boolean;
   /** What the policy's work is spent from: an account, a local machine, its own token budget, or an unknown upstream. */
   poolKind: 'account' | 'local' | 'tokens' | 'unverified';
   /** How many slots are busy with non-P0 work (the shared pool minus P0 holds). */
@@ -144,8 +150,16 @@ export function snapshot(gov: GovernorCore, opts: { eventsLimit?: number; hostPr
       .all(start, bucketMs, policy.id, start) as { b: number; t: number }[])
       usageSeries[Math.min(Math.max(s.b, 0), nBuckets - 1)]!.tokens += s.t;
 
+    // The source of its models as routing sees it (laneKind), and who set it.
+    const laneModel = policy.model_pattern === '*' ? null : policy.model_pattern;
+    const srcId = sourceOf(policy.provider, laneModel);
+    const srcRow = srcId ? getSource(db, srcId) : undefined;
+    const source = srcRow && srcRow.kind !== 'unknown' ? { id: srcRow.id, kind: srcRow.kind, setBy: sourceSetBy(db, srcRow.id) } : null;
+    const routable = gov.laneKind({ provider: policy.provider, model: laneModel }, null) !== 'unverified';
     policies.push({
       policy,
+      source,
+      routable,
       active: load.active,
       activeByPriority,
       preempting,
@@ -265,4 +279,17 @@ export function snapshot(gov: GovernorCore, opts: { eventsLimit?: number; hostPr
       rateLimited24h: sum((p) => p.rateLimited24h),
     },
   };
+}
+
+/** Who last set a source by a change (Settings, Ask, an agent), or null when none did. */
+function sourceSetBy(db: DB, id: string): string | null {
+  const rows = db.prepare(`SELECT who, ops FROM changes WHERE status = 'applied' AND ops LIKE ? ORDER BY id DESC`).all(`%${JSON.stringify(id)}%`) as { who: string; ops: string }[];
+  for (const r of rows) {
+    try {
+      if ((JSON.parse(r.ops) as { kind?: string; id?: string }[]).some((o) => o.kind === 'source' && o.id === id)) return r.who;
+    } catch {
+      // not a change this can read
+    }
+  }
+  return null;
 }
