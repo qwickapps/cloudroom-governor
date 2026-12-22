@@ -7,3 +7,4 @@ coverage/
 *.db-shm
 .e2e-tmp/
 .a11y/
+node_modules
