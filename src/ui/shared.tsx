@@ -244,22 +244,27 @@ export function useMachineRefs(): readonly MachineRef[] | null {
 
 /**
  * A row's Details button and the panel it shows: closed at first, a native button (Enter and Space
- * work), aria-expanded says whether it is open and aria-controls names the panel.
+ * work), aria-expanded says whether it is open and aria-controls names the panel. The button and
+ * the panel are placed apart (the panel takes its own line under the row).
  */
-export function Details({ about, children }: { about: string; children: ReactNode }) {
+export function useDetails(about: string, lines: string[]): { button: ReactNode; panel: ReactNode } {
   const [open, setOpen] = useState(false);
   const id = useId();
-  return (
-    <>
+  return {
+    button: (
       <button type="button" className="op-link op-details-btn" aria-expanded={open} aria-controls={id} onClick={() => setOpen((o) => !o)}>
         <svg className="op-details-chev" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
           <path d="M9 6l6 6-6 6" />
         </svg>
         Details<span className="op-sr-only"> about {about}</span>
       </button>
+    ),
+    panel: (
       <div id={id} className="op-details" hidden={!open}>
-        {children}
+        {lines.map((l) => (
+          <p key={l}>{l}</p>
+        ))}
       </div>
-    </>
-  );
+    ),
+  };
 }

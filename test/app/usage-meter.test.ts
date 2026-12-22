@@ -27,7 +27,7 @@ describe('usage meter rows (#22)', () => {
   it('shows account, machine, window, reset, read time and source', () => {
     const r = rows(policy())[0]!;
     expect(r.name).toMatch(/this week/);
-    expect(r.sub).toMatch(/work@example\.com/);
+    expect(r.who).toMatch(/work@example\.com/);
     expect(r.sub).toMatch(/Cloudroom server and mac-1/);
     expect(r.sub).toMatch(/read 5m ago/);
     expect(r.sub).toMatch(/reported by Cloudroom/);

@@ -6,7 +6,7 @@ import { useAsk } from './OptimusAsk.js';
 import { ago, at, count, usedPct, when } from './format.js';
 import { isRoute } from '../core/upstreams.js';
 import { accountWords, machineNames, type MachineRef } from '../core/machines.js';
-import { Card, Details, ErrorNote, Loading, UsageBar, useGov, useLive, useMachineRefs, type Go } from './shared.js';
+import { Card, ErrorNote, Loading, UsageBar, useDetails, useGov, useLive, useMachineRefs, type Go } from './shared.js';
 
 type Tone = 'ok' | 'warn' | 'bad' | 'quiet';
 
@@ -19,6 +19,8 @@ export interface AccountRow {
   /** The window in words ("this week"), or null for a lane with no account. */
   window: string | null;
   name: string;
+  /** The secondary lines, shown under Details; `sub` is them in one line. */
+  lines: string[];
   sub: string;
   kind: 'window' | 'slots' | 'tokens' | 'unverified';
   used: number;
@@ -45,17 +47,12 @@ function windowName(label: string): { name: string; weekly: boolean; order: numb
   return { name: `${label} window`, weekly: false, order: 2 };
 }
 
-/** Which account a reading is, where it is read (machines by name), when, and from where. */
-function accountWhere(q: NonNullable<PolicyStats['quota']>, machines: readonly MachineRef[]): string {
+/** Where a reading comes from, in short lines: what it is and when it was read, and on which machines (by name). */
+function accountWhere(q: NonNullable<PolicyStats['quota']>, machines: readonly MachineRef[]): string[] {
   return [
-    'Account quota',
-    q.email ?? accountWords(q.provider, machines),
-    q.machines.length ? `on ${machineNames(q.machines, machines)}` : null,
-    q.observedAt ? `read ${ago(Date.now() - q.observedAt)} ago` : 'not read yet',
-    'reported by Cloudroom',
-  ]
-    .filter(Boolean)
-    .join(' · ');
+    `Account quota, ${q.observedAt ? `read ${ago(Date.now() - q.observedAt)} ago` : 'not read yet'}, reported by Cloudroom`,
+    q.machines.length ? `Read on ${machineNames(q.machines, machines)}` : null,
+  ].filter((x): x is string => !!x);
 }
 
 /** One row per account window (counted once however many lanes spend it), then local and token lanes. */
@@ -113,7 +110,8 @@ export function accountRows(snap: StatusSnapshot, machines: readonly MachineRef[
           who: q.email && !who.includes(q.email) ? `${who} · ${q.email}` : who,
           window: `${w.model ? `${modelLabel(w.model)}, ` : ''}${wn.name}`,
           name: `${who}${w.model ? ` ${modelLabel(w.model)}` : ''} ${wn.name}`,
-          sub: `${accountWhere(q, machines)}${q.state === 'stale' ? ' · using the token budget meanwhile' : q.throttled ? ' · the provider paused usage checks' : ''}`,
+          lines: [...accountWhere(q, machines), ...(q.state === 'stale' ? ['Using the token budget meanwhile'] : q.throttled ? ['The provider paused usage checks'] : [])],
+          sub: '',
           kind: 'window',
           used: known ? w.used : 0,
           forecast: known ? projected : null,
@@ -134,7 +132,7 @@ export function accountRows(snap: StatusSnapshot, machines: readonly MachineRef[
   for (const r of rows) {
     const provider = r.key.split('|')[0]!;
     const lanes = lanesOf.get(provider) ?? [];
-    if (lanes.length) r.sub += ` · used by ${lanes.length > 3 ? `${lanes.slice(0, 3).join(', ')} and ${lanes.length - 3} more` : lanes.join(', ')}`;
+    if (lanes.length) r.lines.push(`Used by ${lanes.length > 3 ? `${lanes.slice(0, 3).join(', ')} and ${lanes.length - 3} more` : lanes.join(', ')}`);
   }
   rows.sort((a, b) => a.key.split('|')[0]!.localeCompare(b.key.split('|')[0]!) || a.order - b.order);
   for (const p of snap.policies) {
@@ -143,6 +141,7 @@ export function accountRows(snap: StatusSnapshot, machines: readonly MachineRef[
     if (p.poolKind === 'unverified' && isRoute(p.policy)) continue;
     rows.push(laneRow(p, machines));
   }
+  for (const r of rows) r.sub = r.lines.join(' · ');
   return rows;
 }
 
@@ -171,7 +170,8 @@ function laneRow(p: PolicyStats, machines: readonly MachineRef[]): AccountRow {
   if (p.poolKind === 'account' && p.quota)
     return {
       ...base,
-      sub: accountWhere(p.quota, machines),
+      lines: accountWhere(p.quota, machines),
+      sub: '',
       kind: 'window',
       used: 0,
       known: false,
@@ -181,15 +181,16 @@ function laneRow(p: PolicyStats, machines: readonly MachineRef[]): AccountRow {
       tone: 'warn',
     };
   if (p.poolKind === 'unverified')
-    return { ...base, sub: "Account unknown · runs only when someone picks it", kind: 'unverified', used: max ? busy / max : 0, left: `${busy} of ${max} slots busy`, reset: 'Never used as a fallback', state: 'Say which account in Settings', tone: 'warn', slots: { busy, max } };
+    return { ...base, lines: ['Account unknown, so it runs only when someone picks it'], sub: '', kind: 'unverified', used: max ? busy / max : 0, left: `${busy} of ${max} slots busy`, reset: 'Never used as a fallback', state: 'Say which account in Settings', tone: 'warn', slots: { busy, max } };
   const cap = slotCapacity(p);
   if (p.poolKind === 'local')
-    return { ...base, sub: 'Your own machine · starts counted by Optimus, not account quota', kind: 'slots', used: max ? busy / max : 0, left: cap.left, reset: 'Always available', state: cap.state, tone: cap.tone, slots: { busy, max, kept: p.urgentOnlySlots } };
+    return { ...base, lines: ['Your own machine · starts counted by Optimus, not account quota'], sub: '', kind: 'slots', used: max ? busy / max : 0, left: cap.left, reset: 'Always available', state: cap.state, tone: cap.tone, slots: { busy, max, kept: p.urgentOnlySlots } };
   return {
     ...base,
     // The bar shows the budget; the slot sentence goes under the name, so a budget with room is not
     // read as a slot open to every tier.
-    sub: `${p.budgetNote ?? 'Its own token budget'} · ${cap.left}`,
+    lines: [p.budgetNote ?? 'Its own token budget', cap.left],
+    sub: '',
     kind: 'tokens',
     used: p.utilization,
     left: `${usedPct(p.utilization)} of its budget`,
@@ -222,13 +223,14 @@ export function accountCards(rows: AccountRow[]): AccountCard[] {
   return [...groups.entries()].map(([key, rs]) => {
     const main = [...rs].sort((a, b) => TONE_RANK[b.tone] - TONE_RANK[a.tone] || Number(b.known) - Number(a.known) || b.used - a.used)[0]!;
     const usage = rs.length === 1 || !rs[0]!.window ? main.left : rs.map((r) => `${r.window!.charAt(0).toUpperCase()}${r.window!.slice(1)}: ${r === main || !r.known ? r.left : `${usedPct(r.used)} used`}`).join(' · ');
-    const details = [...new Set(rs.map((r) => r.sub))];
+    const details = [...new Set(rs.flatMap((r) => r.lines))];
     return { key, who: main.who, main, usage, reset: main.reset, state: main.state, tone: main.tone, details };
   });
 }
 
 function AccountCardRow({ c }: { c: AccountCard }) {
   const r = c.main;
+  const details = useDetails(c.who, c.details);
   return (
     <li className="op-pool">
       <div className="op-pool-name">
@@ -253,12 +255,9 @@ function AccountCardRow({ c }: { c: AccountCard }) {
       </div>
       <div className="op-pool-side">
         <div className={`op-pool-state op-tone-${c.tone}`}>{c.state}</div>
-        <Details about={c.who}>
-          {c.details.map((d) => (
-            <p key={d}>{d}</p>
-          ))}
-        </Details>
+        {details.button}
       </div>
+      {details.panel}
     </li>
   );
 }
@@ -266,7 +265,8 @@ function AccountCardRow({ c }: { c: AccountCard }) {
 export function headline(snap: StatusSnapshot, rows: AccountRow[], pending: number): { status: string; tone: Tone; title: string; lead: string } {
   const { running, waiting } = snap.totals;
   const bad = rows.find((r) => r.tone === 'bad');
-  const warn = rows.find((r) => r.tone === 'warn' && r.kind === 'window');
+  // An account it couldn't read isn't ahead of pace: only measured use is.
+  const warn = rows.find((r) => r.tone === 'warn' && r.kind === 'window' && r.known);
   const status = bad ? `${bad.name}: ${bad.state.charAt(0).toLowerCase()}${bad.state.slice(1)}` : warn ? `Ahead of pace on ${warn.name}` : 'On pace';
   const tone: Tone = bad ? 'bad' : warn ? 'warn' : 'ok';
   const title =

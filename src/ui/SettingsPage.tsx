@@ -10,7 +10,8 @@ import type { ModelPolicy } from '../core/types.js';
 import { poolName } from './ChangeCard.js';
 import { machineNames } from '../core/machines.js';
 import { at, usedPct } from './format.js';
-import { Card, Details, ErrorNote, Loading, Pill, useGov, useLive, useMachineRefs } from './shared.js';
+import { Card, ErrorNote, Loading, Pill, useDetails, useGov, useLive, useMachineRefs } from './shared.js';
+import type { MachineRef } from '../core/machines.js';
 import { SettingsView } from './Settings.js';
 
 const TARGETS = [
@@ -100,60 +101,9 @@ export function SettingsPage({ embedded = false, onLegal, onOpen }: { embedded?:
           <p className="op-empty">No accounts yet. They appear once a thread runs.</p>
         ) : (
           <ul className="op-acc-list" aria-labelledby="op-acc2-h">
-            {accounts.map((p) => {
-              const who = p.kind === 'account' ? `${poolName(p.key, machines)}${p.email && !p.key.includes(p.email) ? ` · ${p.email}` : ''}` : (p.lanes[0]?.name ?? p.key);
-              const r = p.reading;
-              const usage =
-                p.kind === 'account'
-                  ? r?.utilization != null
-                    ? `${usedPct(r.utilization)} used`
-                    : r?.state === 'stale'
-                      ? 'Use now unknown: the reading is old'
-                      : r?.state === 'ok'
-                        ? 'No use recorded'
-                        : 'Usage unknown'
-                  : p.kind === 'local'
-                    ? 'Limited by slots, not by quota'
-                    : 'Its own token budget';
-              const reset = p.kind === 'account' ? (r?.resetsAt ? `Resets ${at(r.resetsAt)}` : 'Reset time unknown') : null;
-              const where = p.hosts.length ? `On ${machineNames(p.hosts, machines)}.` : null;
-              const lanes =
-                p.kind === 'account'
-                  ? `Used by ${p.lanes.map((l) => l.name).join(', ')}${p.lanes.length > 1 ? '. Counted once.' : '.'}`
-                  : p.kind === 'local'
-                    ? `${p.lanes.map((l) => laneLabel({ provider: l.provider, model: l.model })).join(', ')}.`
-                    : `${p.lanes.map((l) => l.name).join(', ')}.`;
-              return (
-                <li key={p.key} className="op-pool">
-                  <div className="op-pool-name">
-                    <div className="op-h3 op-acc-who">{who}</div>
-                  </div>
-                  <div className="op-pool-bar op-small">
-                    <span>{usage}</span>
-                    {reset && <span className="op-muted"> · {reset}</span>}
-                  </div>
-                  <div className="op-pool-side">
-                    {p.kind === 'account' ? (
-                      r?.state === 'ok' ? (
-                        <Pill tone="ok">Read live</Pill>
-                      ) : r?.state === 'stale' ? (
-                        <Pill tone="warn">Reading is old</Pill>
-                      ) : (
-                        <Pill tone="bad">Can't read yet</Pill>
-                      )
-                    ) : p.kind === 'local' ? (
-                      <Pill tone="accent">No quota</Pill>
-                    ) : (
-                      <Pill>Token budget</Pill>
-                    )}
-                    <Details about={who}>
-                      <p>{lanes}</p>
-                      {where && p.kind === 'account' && <p>{where}</p>}
-                    </Details>
-                  </div>
-                </li>
-              );
-            })}
+            {accounts.map((p) => (
+              <AccountRow key={p.key} p={p} machines={machines} />
+            ))}
           </ul>
         )}
       </Card>
@@ -360,5 +310,61 @@ function Sources({ accountProviders, onSet }: { accountProviders: string[]; onSe
         ))}
       </div>
     </Card>
+  );
+}
+
+/** One account (or lane) on Settings: who it is, its use once, its reset and state; the rest under Details. */
+function AccountRow({ p, machines }: { p: PoolInfo; machines: readonly MachineRef[] }) {
+  const who = p.kind === 'account' ? `${poolName(p.key, machines)}${p.email && !p.key.includes(p.email) ? ` · ${p.email}` : ''}` : (p.lanes[0]?.name ?? p.key);
+  const r = p.reading;
+  const usage =
+    p.kind === 'account'
+      ? r?.utilization != null
+        ? `${usedPct(r.utilization)} used`
+        : r?.state === 'stale'
+          ? 'Use now unknown: the reading is old'
+          : r?.state === 'ok'
+            ? 'No use recorded'
+            : 'Usage unknown'
+      : p.kind === 'local'
+        ? 'Limited by slots, not by quota'
+        : 'Its own token budget';
+  const reset = p.kind === 'account' ? (r?.resetsAt ? `Resets ${at(r.resetsAt)}` : 'Reset time unknown') : null;
+  const lines = [
+    p.kind === 'account'
+      ? `Used by ${p.lanes.map((l) => l.name).join(', ')}${p.lanes.length > 1 ? '. Counted once.' : '.'}`
+      : p.kind === 'local'
+        ? `${p.lanes.map((l) => laneLabel({ provider: l.provider, model: l.model })).join(', ')}.`
+        : `${p.lanes.map((l) => l.name).join(', ')}.`,
+    ...(p.kind === 'account' && p.hosts.length ? [`Read on ${machineNames(p.hosts, machines)}.`] : []),
+  ];
+  const details = useDetails(who, lines);
+  return (
+    <li className="op-pool">
+      <div className="op-pool-name">
+        <div className="op-h3 op-acc-who">{who}</div>
+      </div>
+      <div className="op-pool-bar op-small">
+        <span>{usage}</span>
+        {reset && <span className="op-muted"> · {reset}</span>}
+      </div>
+      <div className="op-pool-side">
+        {p.kind === 'account' ? (
+          r?.state === 'ok' ? (
+            <Pill tone="ok">Read live</Pill>
+          ) : r?.state === 'stale' ? (
+            <Pill tone="warn">Reading is old</Pill>
+          ) : (
+            <Pill tone="bad">Can't read yet</Pill>
+          )
+        ) : p.kind === 'local' ? (
+          <Pill tone="accent">No quota</Pill>
+        ) : (
+          <Pill>Token budget</Pill>
+        )}
+        {details.button}
+      </div>
+      {details.panel}
+    </li>
   );
 }

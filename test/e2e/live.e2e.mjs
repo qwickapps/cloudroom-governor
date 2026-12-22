@@ -47,7 +47,7 @@ const server = await createViteServer({
 });
 await server.listen();
 const port = server.httpServer.address().port;
-const { backend } = await server.ssrLoadModule('/test/app/fake-backend.ts');
+const { backend, readQuota } = await server.ssrLoadModule('/test/app/fake-backend.ts');
 const { makeThreadResponse, makeHostResponse } = await import('@cloudroom-dev/plugin-sdk/testing');
 
 /** A lead with four subagents, and one other thread. Anonymized. */
@@ -402,6 +402,97 @@ try {
       await page.getByRole('button', { name: 'Clear filters' }).click();
       check(`${where}: Clear filters restores every group`, (await page.getByRole('list', { name: /on Machine A$/ }).count()) === 3);
       check(`${where}: nothing ran by itself`, actions.length === 0, JSON.stringify(actions));
+      check(`${where}: no page errors`, errors.length === 0, errors.join(' | '));
+      await page.close();
+    }
+
+  // #36: machines by name, one row per account with Details, honest live activity. Sanitized:
+  // made-up host ids, names and email.
+  const t0 = Date.now();
+  const item = (type, seq, data) => ({ type, seq, createdAt: t0 - 60_000 + seq * 1000, data: { item: data } });
+  const named = async () => {
+    const b = await backend({
+      accountEmail: 'dev@example.test',
+      hosts: { s: makeHostResponse({ id: 'host_9f2c41', name: 'Studio Mac' }), b: makeHostResponse({ id: 'host_77ab02', name: 'Build Box', status: 'disconnected' }) },
+      events: {
+        work: [
+          item('item/started', 1, { type: 'fileRead', id: 'r1', path: 'src/a.ts' }),
+          item('item/completed', 2, { type: 'fileRead', id: 'r1', path: 'src/a.ts', status: 'completed' }),
+          item('item/completed', 3, { type: 'fileRead', id: 'r2', path: 'src/b.ts', status: 'completed' }),
+          item('item/completed', 4, { type: 'fileRead', id: 'r3', path: 'src/c.ts', status: 'completed' }),
+          item('item/started', 5, { type: 'fileChange', id: 'f1', status: 'pending', changes: [{ path: 'README.md', kind: 'update' }] }),
+          item('item/completed', 6, { type: 'fileChange', id: 'f1', status: 'completed', changes: [{ path: 'README.md', kind: 'update', diffStats: { added: 30, removed: 2 } }] }),
+          item('item/started', 7, { type: 'commandExecution', id: 'c1', status: 'pending', command: 'npx vitest run' }),
+          item('item/completed', 8, { type: 'commandExecution', id: 'c1', status: 'completed', command: 'npx vitest run' }),
+        ],
+      },
+    });
+    await b.dispatch('work', { title: 'Tidy the README', host: 'host_9f2c41' });
+    await b.dispatch('off', { title: 'Build the docs', host: 'host_77ab02' });
+    await b.dispatch('gone', { title: 'Old experiment', host: 'host_dead00' });
+    await readQuota(b.host);
+    return b;
+  };
+  const noIds = async (page) => !/host_/.test(await page.evaluate(() => document.body.innerText + document.body.textContent));
+  for (const [w, h] of [
+    [1280, 900],
+    [390, 844],
+  ])
+    for (const theme of ['light', 'dark']) {
+      current = await named();
+      for (const [label, path, testId] of [
+        ['Overview', '', 'optimus-overview'],
+        ['Settings', 'settings', 'optimus-settings'],
+      ]) {
+        const where = `#36 ${label} accounts ${w}px ${theme}`;
+        const page = await browser.newPage({ viewport: { width: w, height: h } });
+        const errors = [];
+        page.on('pageerror', (e) => errors.push(e.message));
+        await page.goto(`http://127.0.0.1:${port}/test/e2e/live/index.html?path=${path}&theme=${theme}`);
+        const list = page.getByRole('list', { name: 'Accounts' });
+        await list.waitFor();
+        const row = list.getByRole('listitem').filter({ hasText: 'Codex' }).first();
+        await row.waitFor();
+        const btn = row.getByRole('button', { name: /^Details about Codex/ });
+        check(`${where}: Details starts closed`, (await btn.getAttribute('aria-expanded')) === 'false');
+        const panelId = await btn.getAttribute('aria-controls');
+        check(`${where}: the panel it controls exists and is hidden`, await page.evaluate((id) => { const p = document.getElementById(id); return !!p && p.hidden && p.offsetHeight === 0; }, panelId));
+        check(`${where}: the row says its use once`, ((await row.innerText()).match(/\d+% used/g) ?? []).length === (label === 'Overview' ? 2 : 1), await row.innerText());
+        await btn.focus();
+        await page.keyboard.press('Enter');
+        check(`${where}: Enter opens it`, (await btn.getAttribute('aria-expanded')) === 'true' && (await page.evaluate((id) => !document.getElementById(id).hidden, panelId)));
+        const panelText = await page.evaluate((id) => document.getElementById(id).innerText, panelId);
+        check(`${where}: machines by name, offline marked, unknown said in words`, /Studio Mac/.test(panelText) && /Build Box \(offline\)/.test(panelText) && /an unknown machine/.test(panelText), panelText);
+        check(`${where}: focus ring shows on the Details button`, await btn.evaluate((el) => getComputedStyle(el).outlineStyle !== 'none'));
+        if (renders) await page.screenshot({ path: `${renders}/36-${label.toLowerCase()}-${w}-${theme}.png`, fullPage: true });
+        await page.keyboard.press('Space');
+        check(`${where}: Space closes it`, (await btn.getAttribute('aria-expanded')) === 'false');
+        check(`${where}: no Cloudroom host id on the page`, await noIds(page));
+        await page.addScriptTag({ path: axePath });
+        const violations = await page.evaluate(async (tid) => (await window.axe.run(document.querySelector(`[data-testid="${tid}"]`), { runOnly: { type: 'tag', values: ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa'] } })).violations.map((v) => `${v.id}:${v.nodes.length}`), testId);
+        check(`${where}: axe WCAG A/AA on the page`, violations.length === 0, violations.join(','));
+        check(`${where}: no horizontal overflow`, await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+        check(`${where}: no page errors`, errors.length === 0, errors.join(' | '));
+        await page.close();
+      }
+      const where = `#36 live activity ${w}px ${theme}`;
+      const page = await browser.newPage({ viewport: { width: w, height: h } });
+      const errors = [];
+      page.on('pageerror', (e) => errors.push(e.message));
+      await page.goto(`http://127.0.0.1:${port}/test/e2e/live/index.html?path=threads/work&theme=${theme}`);
+      const feed = page.getByRole('list', { name: 'Its newest activity' });
+      await feed.waitFor();
+      await feed.getByText('Ran unit tests').waitFor();
+      const lines = await feed.getByRole('listitem').allInnerTexts();
+      check(`${where}: finished work in the past, with the edit summed`, lines.some((l) => l.startsWith('Ran unit tests')) && lines.some((l) => l.startsWith('Edited README.md +30 -2')) && lines.some((l) => l.startsWith('Read 3 files')), lines.join(' | '));
+      check(`${where}: nothing finished reads as running`, !lines.some((l) => /^Running/.test(l)), lines.join(' | '));
+      check(`${where}: the thread's machine by name`, /On Studio Mac/.test(await page.locator('.op-focus').innerText()));
+      if (renders) await page.screenshot({ path: `${renders}/36-activity-${w}-${theme}.png`, fullPage: true });
+      check(`${where}: no Cloudroom host id on the page`, await noIds(page));
+      await page.addScriptTag({ path: axePath });
+      const violations = await page.evaluate(async () => (await window.axe.run(document.querySelector('[data-testid="optimus-threads"]'), { runOnly: { type: 'tag', values: ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa'] } })).violations.map((v) => `${v.id}:${v.nodes.length}`));
+      check(`${where}: axe WCAG A/AA on the page`, violations.length === 0, violations.join(','));
+      check(`${where}: no horizontal overflow`, await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
       check(`${where}: no page errors`, errors.length === 0, errors.join(' | '));
       await page.close();
     }
