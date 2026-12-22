@@ -23,7 +23,7 @@ const failed = (id: string, code: string) => ({ providers: [], models: [], selec
 async function fleet(actions: unknown[] = []) {
   const listed = [
     { ...makeThreadResponse({ id: 'ask', title: 'Migrate the auth tokens', status: 'idle' }), hasPendingInteraction: true, environmentHostId: 'host-a', lastActivityAt: 50 },
-    { ...makeThreadResponse({ id: 'notes', title: 'Draft the release notes', status: 'idle', providerId: 'codex' }), model: 'gpt-6-astra', environmentHostId: 'host-b', lastActivityAt: 40 },
+    { ...makeThreadResponse({ id: 'notes', title: 'Draft the release notes', status: 'idle' }), providerId: 'codex', model: 'gpt-6-astra', environmentHostId: 'host-b', lastActivityAt: 40 },
     { ...makeThreadResponse({ id: 'lead', title: 'Release work', status: 'idle' }), environmentHostId: 'host-a', lastActivityAt: 30 },
   ];
   const b = await backend({
@@ -96,6 +96,9 @@ describe('Threads: browse, search and select (#35)', () => {
   it('selecting keeps the list where it is: same order, same scroll, focus stays on the row', async () => {
     await open('threads', await fleet());
     await waitFor(async () => expect((await rowNames()).length).toBeGreaterThan(3));
+    // A wide screen: the thread shows beside the list, so focus stays on the list. (Busy threads
+    // still move up as their state changes, as before (#19); selecting never moves the list.)
+    (document.querySelector('.op') as HTMLElement).dataset.layout = 'desktop';
     const before = await rowNames();
     const scroller = screen.getByTestId('thread-list-scroll');
     scroller.scrollTop = 120;
@@ -153,7 +156,8 @@ describe('Threads: one place for state, activity and actions (#35)', () => {
   it("says why it can't start on a machine where its harness is missing", async () => {
     await open('threads/a', await fleet());
     const where = await screen.findByRole('list', { name: 'Machines for this thread' });
-    await waitFor(() => expect(within(where).getAllByRole('listitem').find((li) => li.textContent?.includes('Machine B'))?.textContent).toMatch(/Can't start here.*isn't installed/));
+    await waitFor(() => expect(within(where).getAllByRole('listitem').find((li) => li.textContent?.includes('Machine B'))?.textContent).toMatch(/Can't start here/));
+    expect(within(where).getAllByRole('listitem').find((li) => li.textContent?.includes('Machine B'))?.textContent).toMatch(/isn't installed/);
   });
 
   it('offers Choose model on demand, not only while it waits', async () => {
@@ -180,16 +184,17 @@ describe('Machines: find capacity and diagnose (#35)', () => {
     const form = await screen.findByRole('region', { name: 'Find capacity for a task' });
     fireEvent.change(within(form).getByLabelText('Machine'), { target: { value: 'host-b' } });
     fireEvent.change(within(form).getByLabelText('Permission mode'), { target: { value: 'auto' } });
-    const results = await within(form).findByRole('list', { name: 'Harnesses on Machine B' });
+    const results = await within(form).findByRole('list', { name: 'Machine B: who can take it' });
     await waitFor(() => expect(within(results).getAllByRole('listitem')).toHaveLength(2));
-    const item = (n: string) => within(results).getAllByRole('listitem').find((li) => li.textContent?.includes(n))!;
+    // The list is drawn again for each question: look it up each time.
+    const item = (n: string) => within(within(form).getByRole('list', { name: 'Machine B: who can take it' })).getAllByRole('listitem').find((li) => li.textContent?.includes(n))!;
     expect(item('Codex').textContent).toMatch(/Can't take it/);
     expect(item('Codex').textContent).toMatch(/auto/);
     expect(item('OpenCode').textContent).toMatch(/isn't installed/);
     fireEvent.change(within(form).getByLabelText('Permission mode'), { target: { value: 'full' } });
     await waitFor(() => expect(item('Codex').textContent).toMatch(/Can take it/));
     fireEvent.change(within(form).getByLabelText('Machine'), { target: { value: 'host-a' } });
-    const a = await within(form).findByRole('list', { name: 'Harnesses on Machine A' });
+    const a = await within(form).findByRole('list', { name: 'Machine A: who can take it' });
     await waitFor(() => expect(within(a).getAllByText(/Can take it/).length).toBe(2));
     expect(actions).toEqual([]);
   });

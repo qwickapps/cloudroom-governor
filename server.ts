@@ -128,7 +128,7 @@ export const rpcContract = defineRpcContract({
   /** Read only: each Cloudroom machine, its providers and their models, from Cloudroom's own catalog. */
   'machines.catalog': { input: z.object({ refresh: z.boolean().optional() }).strict(), output: z.any() },
   /** Read only: each machine for one thread, whether its model and permission mode could start there, and why not. Moves nothing. */
-  'threads.machines': { input: z.object({ threadId: z.string().min(1) }).strict(), output: z.any() },
+  'threads.machines': { input: z.object({ threadId: z.string().min(1), hostId: z.string().min(1).nullable().optional(), provider: z.string().min(1).nullable().optional(), model: z.string().min(1).nullable().optional() }).strict(), output: z.any() },
   /** Read only: which harnesses on one machine can take a task in a permission mode, with needs, now; why not for the rest. */
   'machines.findCapacity': { input: z.object({ hostId: z.string().min(1), mode: z.enum(['accept-edits', 'auto', 'full']), needs: z.array(z.enum(['vision', 'long_context'])).max(2) }).strict(), output: z.any() },
   // The change log: apply now, or preview, propose, apply a proposal, discard, undo.
@@ -1024,12 +1024,16 @@ export function createPlugin(options: PluginOptions = {}) {
         return { threads: [...listed.map((t) => row(t.id, t)), ...extra], more };
       },
       'machines.catalog': ({ refresh }) => readMachines(refresh === true),
-      'threads.machines': async ({ threadId }) => {
+      'threads.machines': async ({ threadId, hostId: listedHost, provider, model }) => {
         const c = db.prepare(`SELECT provider, model, host_id FROM thread_class WHERE thread_id = ?`).get(threadId) as { provider: string | null; model: string | null; host_id: string | null } | undefined;
-        let lane = c?.provider ? { provider: c.provider, model: c.model } : null;
-        let hostId = c?.host_id ?? null;
+        // Its model: Optimus's record, else the one the thread list gave the page, else Cloudroom's thread.
+        let lane = c?.provider ? { provider: c.provider, model: c.model } : provider ? { provider, model: model ?? null } : null;
+        // Its machine: Optimus's record, else the one the thread list gave the page, else Cloudroom's thread.
+        let hostId = c?.host_id ?? listedHost ?? null;
         if (!lane || !hostId) {
-          const t = (await bb.sdk.threads.get({ threadId }).catch(() => null)) as { providerId?: string | null; model?: string | null; environmentHostId?: string | null } | null;
+          const t = (await Promise.resolve()
+            .then(() => bb.sdk.threads.get({ threadId }))
+            .catch(() => null)) as { providerId?: string | null; model?: string | null; environmentHostId?: string | null } | null;
           if (!lane && t?.providerId) lane = { provider: t.providerId, model: t.model ?? null };
           hostId ??= t?.environmentHostId ?? null;
         }
