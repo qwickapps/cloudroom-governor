@@ -14,3 +14,4 @@ docs/
 scripts/
 eslint.config.js
 vitest.config.ts
+.a11y/

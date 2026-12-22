@@ -6,16 +6,16 @@ source-available and public (PolyForm Shield 1.0.0); publishing is a deliberate 
 ## Licence
 
 PolyForm Shield 1.0.0 (SPDX `PolyForm-Shield-1.0.0`), as QwickApps's public packages are
-(qwickapps/cms, qwickapps/server, qwickapps/react-framework). `LICENSE` sums it up and names
+(qwickapps/cms, qwickapps/server and qwickapps/react-framework use the same licence name). `LICENSE` sums it up and names
 Optimus and Raajkumar Enterprises, LLC, doing business as QwickApps; `LICENSE-POLYFORM-SHIELD.txt`
-is the canonical text of qwickapps/cms, unchanged; `LICENSE-NOTES.md` holds the notes on what competing with Optimus means (notes, not part of the licence). Both ship
+is the unmodified PolyForm Shield 1.0.0 text plus a Required Notice line; `LICENSE-NOTES.md` holds the notes on what competing with Optimus means (notes, not part of the licence). Both ship
 in the package. `package.json` names the licence, the author (`QwickApps <legal@qwickapps.com>`),
 the repository and its issues. It stays `private: true` on purpose: that only stops an accidental
 `npm publish` (Optimus is not an npm package), and does not affect the repository or Cloudroom's
 listing.
 
 The plugin runs on the user's own Cloudroom, and its code is public. The licence allows use and
-changes for any purpose that does not compete with QwickApps.
+changes for any purpose that does not compete with Optimus.
 
 ## What is already set
 

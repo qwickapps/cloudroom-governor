@@ -90,11 +90,6 @@ Work is 5-minute steps of finished turns. With pacing no window ever reaches its
 leads (P2) get twice the work they get with no governor, where the loops flood Codex and Claude
 is shut for three days. See [docs/TESTING.md](docs/TESTING.md).
 
-## Install
-
-See [docs/INSTALL.md](docs/INSTALL.md). In short: Cloudroom → Plugins → Add plugin →
-`https://github.com/qwickapps/cloudroom-governor`, then approve.
-
 ## Docs
 
 - [docs/INSTALL.md](docs/INSTALL.md): install, first setup, live check, uninstall
@@ -125,4 +120,4 @@ explains how it decides, and [CHANGELOG.md](CHANGELOG.md) lists what changed.
 
 Optimus is made by [QwickApps](https://qwickapps.com) and licensed under the
 [PolyForm Shield License 1.0.0](LICENSE-POLYFORM-SHIELD.txt): use it and change it for any purpose that does not
-compete with QwickApps or Optimus. © 2026 QwickApps · Raajkumar Enterprises, LLC.
+compete with Optimus. © 2026 QwickApps · Raajkumar Enterprises, LLC.

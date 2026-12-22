@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.0.1
+
+- **Licence corrected.** 1.0.0 shipped `LICENSE-POLYFORM-SHIELD.txt` with text copied from another
+  QwickApps package, which is not the PolyForm Shield License 1.0.0 the package metadata names. The
+  file is now the unmodified PolyForm Shield 1.0.0 text (License 1.0.0), followed by a Required Notice line, and
+  the summary in `LICENSE` and the in-app Terms match its real terms. QwickApps's notes on what
+  competing means stay in `LICENSE-NOTES.md`, apart from the licence. A test pins the text.
+- An account that reports a week and a monthly window is capped per day by the week, not the month.
+- `.a11y/` is left out of a published package; the README has one install section.
+
 ## 1.0.0
 
 First public release: Optimus is source-available under the PolyForm Shield License 1.0.0 and listed on
@@ -17,7 +27,7 @@ Cloudroom's Plugins page. It brings together everything in 0.6.x below, and adds
 - **Ask finds idle threads by name,** asks which one when a name fits several, and shows the
   change as before and after (#34).
 - **QwickApps branding and licence:** the company icon and the PolyForm Shield 1.0.0 licence (#33).
-- Machine ids and names in the current files are samples; the repository's earlier commits still hold a few real Cloudroom host ids.
+- Cloudroom host ids in the current files are samples. A few test fixtures still use the maintainers' machine nicknames, and the repository's earlier commits still hold a few real host ids.
 
 ## 0.6.11
 

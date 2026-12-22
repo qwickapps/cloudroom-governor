@@ -245,3 +245,20 @@ describe('the monthly window and the daily cap (#42)', () => {
     expect(accountDay(db, 'acp-gh-copilot', T).key).toMatch(/^utc@/);
   });
 });
+
+describe('an account that reports a week and a monthly window together (review of 1.0.0)', () => {
+  it('is capped by the week, not by the month read from a reset on the 1st', async () => {
+    const { accountDay } = await import('../../src/core/quota.js');
+    const db = memoryDb();
+    const s = getSettings(db);
+    const FIRST = Date.UTC(2027, 0, 1);
+    recordQuota(
+      db,
+      'claude-code',
+      { status: 'ok', windows: [{ label: 'Weekly limit', usedPercent: 40, resetsAt: T + 3 * DAY }, { label: 'Extra usage', usedPercent: 5, resetsAt: FIRST }] },
+      T,
+      s,
+    );
+    expect(accountDay(db, 'claude-code', T).key).toMatch(/^Weekly limit@/);
+  });
+});

@@ -218,6 +218,6 @@ check passed.
 - `test/plugin/branding.test.tsx`: store listing rules, package contents, the footer's links and
   version.
 - `test/plugin/brand-licence.test.tsx`: the PolyForm Shield 1.0.0 licence agrees across
-  `package.json`, `LICENSE`, `LICENSE-POLYFORM-SHIELD.txt` (the canonical text of qwickapps/cms),
+  `package.json`, `LICENSE`, `LICENSE-POLYFORM-SHIELD.txt` (the unmodified PolyForm Shield 1.0.0 text plus a Required Notice),
   the in-app Terms and the docs; the QwickApps icon is the genuine one, with 3:1 contrast on its
   tile in both themes.
