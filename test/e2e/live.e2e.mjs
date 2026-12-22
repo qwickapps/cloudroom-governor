@@ -464,6 +464,11 @@ try {
         const panelText = await page.evaluate((id) => document.getElementById(id).innerText, panelId);
         check(`${where}: machines by name, offline marked, unknown said in words`, /Studio Mac/.test(panelText) && /Build Box \(offline\)/.test(panelText) && /an unknown machine/.test(panelText), panelText);
         check(`${where}: focus ring shows on the Details button`, await btn.evaluate((el) => getComputedStyle(el).outlineStyle !== 'none'));
+        // The chevron turns over in 0.15 s: judged and photographed once it has settled (the first photos caught it mid-turn).
+        const turned = (el) => { const m = new DOMMatrix(getComputedStyle(el).transform); return Math.abs(m.a) < 0.01 && Math.abs(m.b - 1) < 0.01; };
+        await btn.locator('.op-details-chev').evaluate((el, src) => new Promise((ok) => { const t0 = Date.now(); const f = new Function('el', `return (${src})(el)`); const tick = () => (f(el) || Date.now() - t0 > 3000 ? ok(null) : requestAnimationFrame(tick)); tick(); }), turned.toString());
+        const chev = await btn.locator('.op-details-chev').evaluate((el) => { const r = el.getBoundingClientRect(); return { t: getComputedStyle(el).transform, w: Math.round(r.width), h: Math.round(r.height) }; });
+        check(`${where}: the open chevron has turned a full quarter and keeps its size`, await btn.locator('.op-details-chev').evaluate(turned) && chev.w >= 11 && chev.h >= 11, JSON.stringify(chev));
         if (renders) await page.screenshot({ path: `${renders}/36-${label.toLowerCase()}-${w}-${theme}.png`, fullPage: true });
         await page.keyboard.press('Space');
         check(`${where}: Space closes it`, (await btn.getAttribute('aria-expanded')) === 'false');
@@ -483,8 +488,12 @@ try {
       const feed = page.getByRole('list', { name: 'Its newest activity' });
       await feed.waitFor();
       await feed.getByText('Ran unit tests').waitFor();
-      const lines = await feed.getByRole('listitem').allInnerTexts();
+      // Each line starts with its screen-reader label ("Done: "); the words are what follows.
+      const lines = (await feed.getByRole('listitem').allInnerTexts()).map((l) => l.replace(/^(Running|Done|Failed|Stopped):\s*/, ''));
       check(`${where}: finished work in the past, with the edit summed`, lines.some((l) => l.startsWith('Ran unit tests')) && lines.some((l) => l.startsWith('Edited README.md +30 -2')) && lines.some((l) => l.startsWith('Read 3 files')), lines.join(' | '));
+      const marks = await feed.getByRole('listitem').evaluateAll((els) => els.map((el) => el.querySelector('.op-feed-mark')?.className ?? ''));
+      check(`${where}: every finished line carries a done mark, not a running dot`, marks.length > 0 && marks.every((m) => /op-feed-done/.test(m)), marks.join(' | '));
+      check(`${where}: a screen reader hears Done on each finished line`, (await feed.innerText()).split('Done: ').length - 1 === marks.length || (await feed.getByRole('listitem').allTextContents()).every((t) => /^Done: /.test(t.trim())));
       check(`${where}: nothing finished reads as running`, !lines.some((l) => /^Running/.test(l)), lines.join(' | '));
       check(`${where}: the thread's machine by name`, /On Studio Mac/.test(await page.locator('.op-focus').innerText()));
       if (renders) await page.screenshot({ path: `${renders}/36-activity-${w}-${theme}.png`, fullPage: true });

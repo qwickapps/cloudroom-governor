@@ -20,6 +20,24 @@ function whereWords(t: { provider: string | null; model: string | null }): strin
 }
 
 /** One plain line for a thread Optimus holds: how long it has waited for room, or worked. */
+/** Running steps pulse; finished ones carry a mark you can tell apart: a tick, a cross or a stop (and say it to a screen reader). */
+function FeedMark({ outcome }: { outcome: 'running' | 'done' | 'failed' | 'stopped' }) {
+  const label = { running: 'Running', done: 'Done', failed: 'Failed', stopped: 'Stopped' }[outcome];
+  const glyph = { done: 'M5 12l5 5 9-10', failed: 'M6 6l12 12M18 6L6 18', stopped: 'M7 7h10v10H7z', running: '' }[outcome];
+  return (
+    <span className={`op-feed-mark op-feed-${outcome}`}>
+      {outcome === 'running' ? (
+        <span className="op-live-dot" aria-hidden="true" />
+      ) : (
+        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <path d={glyph} />
+        </svg>
+      )}
+      <span className="op-sr-only">{label}: </span>
+    </span>
+  );
+}
+
 export function heldLine(t: { governed: string | null; since: number | null; provider: string | null; model: string | null }, now: number): string | null {
   if (!t.governed || t.since === null) return null;
   const span = forWords(now - t.since);
@@ -309,7 +327,7 @@ function LiveFeed({ threadId }: { threadId: string }) {
         <ol className="op-feed" aria-label="Its newest activity" aria-live="polite" tabIndex={0}>
           {l.feed.map((f) => (
             <li key={f.id} className="op-feed-row">
-              {f.active ? <span className="op-live-dot" aria-hidden="true" /> : <span className="op-feed-dot" aria-hidden="true" />}
+              <FeedMark outcome={f.outcome} />
               <span className="op-grow">{f.text}</span>
               {f.at && <span className="op-muted op-small">{f.active ? forWords(now - f.at) : `${forWords(now - f.at)} ago`}</span>}
             </li>

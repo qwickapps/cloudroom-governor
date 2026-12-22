@@ -608,7 +608,8 @@ describe('live threads (Raaj, Dec 19: "a live view of the thread\'s activity, wi
     events.w.push(item('item/completed', 6, { type: 'fileChange', id: 'f1', status: 'completed', changes: [{ path: 'src/parser.ts', kind: 'update', diffStats: { added: 30, removed: 2 } }] }));
     await within(feed).findByText('Edited parser.ts +30 -2', {}, { timeout: 8000 });
     expect(within(feed).getByText('Ran unit tests')).toBeTruthy();
-    expect(within(feed).queryByText(/^Running/)).toBeNull();
+    // The words of a line, not the screen-reader label of a step that is still open ("Running: ").
+    expect(within(feed).queryByText(/^Running [a-z]/)).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Open thread' }));
     fireEvent.click(within(list).getByRole('button', { name: 'Open Fix the flaky delivery test' }));
     expect(view.inspection.navigateCalls.filter((c) => c.method === 'toThread')).toEqual([
