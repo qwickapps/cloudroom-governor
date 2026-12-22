@@ -149,9 +149,9 @@ function stepLatch(on: number, count: number, projected: number | null, usedPct:
  */
 export function recordQuota(db: DB, provider: string, reading: QuotaReading, now: number, s: GovernorSettings): { burn: number; day: AccountDay | null } {
   // One definition of a usable window (pacing.py `_reading`): a finite percentage in 0..100 and a
-  // reset time in the future but no more than a week and a day away. A window that fails is
-  // dropped, never coerced, so a bad number can't look like an unspent budget. A reading with no
-  // usable window counts as unavailable.
+  // reset time in the future, but not further than the window can reach (MAX_RESET_*). A window
+  // that fails is dropped, never coerced, so a bad number can't look like an unspent budget. A
+  // reading with no usable window counts as unavailable.
   if (reading.status === 'ok') {
     const good = reading.windows.filter((w) => usableWindow(w, now));
     if (good.length === 0) {
@@ -271,9 +271,24 @@ export function recordQuota(db: DB, provider: string, reading: QuotaReading, now
   return { burn, day: reading.status === 'ok' ? accountDay(db, provider, now) : null };
 }
 
-function usableWindow(w: { usedPercent: unknown; resetsAt: number | null }, now: number): boolean {
+/** A window of known length may reset at most its length and a day away, and never less than this. */
+const MAX_RESET_KNOWN_MIN = 8 * DAY;
+/** No window, whatever its label, may reset further away than this. */
+const MAX_RESET = 35 * DAY;
+/**
+ * A window whose length its label doesn't give (GitHub Copilot's monthly "Chat messages") may
+ * reset at most this far out: the longest calendar month is 31 days, and a reset on the 1st is
+ * never further away, with 4 days for time zones and billing days. It gets no pace line and no
+ * daily cap (windowLengthMs is null); its policy's fixed budget thresholds apply.
+ */
+const MAX_RESET_UNKNOWN = 35 * DAY;
+
+function usableWindow(w: { label: string; usedPercent: unknown; resetsAt: number | null }, now: number): boolean {
   if (typeof w.usedPercent !== 'number' || !Number.isFinite(w.usedPercent) || w.usedPercent < 0 || w.usedPercent > 100) return false;
-  return w.resetsAt === null || (Number.isFinite(w.resetsAt) && w.resetsAt > now && w.resetsAt <= now + 8 * DAY);
+  if (w.resetsAt === null) return true;
+  const len = windowLengthMs(w.label);
+  const max = Math.min(MAX_RESET, len === null ? MAX_RESET_UNKNOWN : Math.max(MAX_RESET_KNOWN_MIN, len + DAY));
+  return Number.isFinite(w.resetsAt) && w.resetsAt > now && w.resetsAt <= now + max;
 }
 
 /** One day of an account, for the daily caps. */
