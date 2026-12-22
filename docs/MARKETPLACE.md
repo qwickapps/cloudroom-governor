@@ -5,13 +5,16 @@ deliberate act by the owner.
 
 ## Licence
 
-Closed source under a private licence (`LICENSE`, `package.json` `license: SEE LICENSE IN
-LICENSE`). No repository, issue tracker or source link appears in the package, the store listing
-or the page. `.npmignore` keeps tests, docs, build scripts and CI out of the published package.
+PolyForm Shield 1.0.0 (SPDX `PolyForm-Shield-1.0.0`), as QwickApps's public packages are
+(qwickapps/cms, qwickapps/server, qwickapps/react-framework). `LICENSE` sums it up and names
+Optimus and Raajkumar Enterprises, LLC, doing business as QwickApps; `LICENSE-POLYFORM-SHIELD.txt`
+is the canonical text of qwickapps/cms, unchanged; `LICENSE-NOTES.md` holds the notes on what competing with Optimus means (notes, not part of the licence). Both ship
+in the package. `package.json` names the licence, the author (`QwickApps <legal@qwickapps.com>`),
+the repository and its issues, and stays `private: true`: the repository is private, so those
+links open only for people with access, and nothing is published from here.
 
-The plugin still runs on the user's own Cloudroom, so the code that runs (TypeScript for the
-server, a built bundle for the page) is on their machine and readable by them. The licence, not
-secrecy, is what protects it.
+The plugin runs on the user's own Cloudroom, so its code is on their machine and readable. The
+licence allows use and changes for any purpose that does not compete with QwickApps.
 
 ## What is already set
 
@@ -22,6 +25,7 @@ secrecy, is what protects it.
 | Short description (store card, under 140 characters) | `room.description` | Keep every agent busy without hitting your usage limits… |
 | Long description (detail page) | `PLUGIN_OVERVIEW.md` | under 4000 characters, no title, https links only |
 | Compact icon (sidebar, menus; drawn as a mask in the text color) | `room.branding.icon` | `assets/icon.svg` |
+| QwickApps company icon (declared, for attribution) | `room.branding.experimental_icons.qwickapps` | `assets/qwickapps-icon.svg` (dark theme: `assets/qwickapps-icon-dark.svg`) |
 | Store tile, light and dark | `room.branding.logo` | `assets/logo.svg`, `assets/logo-dark.svg` |
 | Banner / first screenshot | `assets/banner.png` (1280×640) | made by `python3 scripts/make-banner.py` |
 | Store category | `roomMarketplace.category` | `token-usage-and-limits` |

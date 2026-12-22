@@ -42,6 +42,8 @@
   -webkit-font-smoothing: antialiased;
 }
 .op[data-op-theme='dark'] {
+  --brand-qwick-tile: #182335;
+  --brand-qwick-outline: #64748b;
   --op-bg: #101721;
   --op-surface: #192332;
   --op-border: #2f3b50;

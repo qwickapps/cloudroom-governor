@@ -2,6 +2,13 @@
 
 ## 0.6.11 (test build, unreleased)
 
+- **Licence:** Optimus is now licensed under PolyForm Shield 1.0.0 (SPDX `PolyForm-Shield-1.0.0`),
+  as QwickApps's public packages are: `LICENSE` sums it up and `LICENSE-POLYFORM-SHIELD.txt` holds
+  the full text. The Terms of Use say the same. Earlier builds below shipped under a private
+  licence. `package.json` now names the author, the repository and its issues (still private).
+- **QwickApps icon:** the company is marked with its genuine icon in the footer of every page, on a
+  tile that keeps both brand colours readable in light and dark.
+
 - **Machines:** a new page, between Threads and Presets, shows what each of your Cloudroom
   machines can run, read from Cloudroom's own lists (a registered gateway is a provider like
   any other). A model reads Available, Only on <machine>, Only for threads already using it, or

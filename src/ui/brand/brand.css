@@ -175,3 +175,18 @@
   font-size: 13px;
   color: var(--brand-ink3, var(--op-ink3, #5b5b63));
 }
+
+/* The QwickApps company icon: its brand colours need a dark tile for 3:1 in both themes. */
+.qa-footer-copy {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.qa-qwick {
+  flex: none;
+}
+.qa-qwick-tile {
+  fill: var(--brand-qwick-tile, #0f172a);
+  stroke: var(--brand-qwick-outline, none);
+  stroke-width: 6;
+}

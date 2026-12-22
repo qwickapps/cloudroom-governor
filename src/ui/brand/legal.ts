@@ -32,9 +32,9 @@ These terms are an agreement between you and ${QWICKAPPS.legalName}, doing busin
 
 ## 1. Licence
 
-The Plugins are proprietary and closed source. ${QWICKAPPS.name} grants you a personal, non-exclusive, non-transferable, revocable licence to install and use each Plugin in Cloudroom instances you operate, for your own or your organisation's internal use.
+${n} is licensed under the **PolyForm Shield License 1.0.0** (SPDX: PolyForm-Shield-1.0.0). Its full text comes with ${n} in LICENSE-POLYFORM-SHIELD.txt, ${QWICKAPPS.name}'s notes on what competing means for ${n} (notes, not part of the licence) in LICENSE-NOTES.md, and LICENSE sums it up. In short: you may use, copy and change ${n} for any purpose except to provide a product that competes with ${QWICKAPPS.name} or ${n}, and anyone you give a copy to must also get the licence text, the contributor names and the source code. No contributor can revoke the licence. Each other Plugin comes with its own licence.
 
-You may not copy, modify, distribute, sell, rent or sublicense a Plugin; publish its code or a derivative of it; reverse engineer it except where the law expressly allows; or remove its copyright notices. ${QWICKAPPS.name} keeps all rights not granted here.
+If your use might compete, or you need other terms, write to legal@qwickapps.com. Where these terms and a Plugin's licence differ about what you may do with its code, the licence decides; these terms cover the rest: how the Plugins work for you, your part, and our liability.
 
 ## 2. Price
 
@@ -72,7 +72,7 @@ TO THE EXTENT THE LAW ALLOWS, ${QWICKAPPS.name.toUpperCase()} WILL NOT BE LIABLE
 
 ## 9. Ending these terms
 
-You can stop at any time by removing the Plugins. We may end your licence if you break these terms. Sections 1 (the limits on use), 7, 8 and 10 continue after the licence ends.
+You can stop at any time by removing the Plugins. A Plugin's licence ends only as that licence says (for ${n}, its Excuse and Defensive Termination sections). Sections 7, 8 and 10 continue after you stop.
 
 ## 10. General
 

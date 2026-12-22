@@ -5,6 +5,7 @@
 
 import type { ReactNode } from 'react';
 import { brandLinks, copyright, QWICKAPPS, type LegalDoc, type ProductInfo } from './brand-info.js';
+import { QWICK_ICON } from './qwick-icon.js';
 
 /** The rounded product tile. Pass the glyph (paths on a 24×24 grid, drawn in white). */
 export function ProductMark({ size = 28, children, label }: { size?: number; children: ReactNode; label?: string }) {
@@ -29,6 +30,30 @@ export function ProductMark({ size = 28, children, label }: { size?: number; chi
         {children}
       </svg>
     </span>
+  );
+}
+
+/**
+ * The QwickApps company icon (the genuine one, from qwickapps/react-framework): its two brand paths
+ * on a dark tile, which --brand-qwick-tile and --brand-qwick-outline set per theme.
+ */
+export function QwickAppsIcon({ size = 16, label = QWICKAPPS.name }: { size?: number; label?: string | null }) {
+  return (
+    <svg
+      className="qa-qwick"
+      width={size}
+      height={size}
+      viewBox={QWICK_ICON.viewBox}
+      role={label ? 'img' : undefined}
+      aria-label={label ?? undefined}
+      aria-hidden={label ? undefined : true}
+      focusable="false"
+    >
+      <rect className="qa-qwick-tile" x="3" y="3" width="219" height="219" rx={QWICK_ICON.radius} />
+      {QWICK_ICON.paths.map((p) => (
+        <path key={p.fill} fill={p.fill} d={p.d} />
+      ))}
+    </svg>
   );
 }
 
@@ -79,7 +104,10 @@ export function BrandFooter({ product, compact = false, onLegal }: { product: Pr
         </nav>
       </div>
       <div className="qa-footer-row qa-footer-legal">
-        <span>{copyright()}</span>
+        <span className="qa-footer-copy">
+          <QwickAppsIcon size={16} />
+          {copyright()}
+        </span>
         <a className="qa-footer-made" href={QWICKAPPS.site} target="_blank" rel="noopener noreferrer">
           Made by {QWICKAPPS.name}, {QWICKAPPS.tagline.charAt(0).toLowerCase() + QWICKAPPS.tagline.slice(1)}
         </a>
