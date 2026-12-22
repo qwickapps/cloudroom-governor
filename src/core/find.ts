@@ -88,5 +88,5 @@ export function resolveThreads(text: string, visible: SeenThread[], archived: Se
 
 /** Archived threads whose name holds the phrase: said, never offered. */
 function archivedLike(archived: SeenThread[], phrase: string): string[] {
-  return archived.filter((t) => t.title && normName(t.title).includes(phrase)).map((t) => t.title!);
+  return archived.filter((t) => t.title && within(normName(t.title), phrase)).map((t) => t.title!);
 }
