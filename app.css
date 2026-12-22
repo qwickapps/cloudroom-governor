@@ -1856,3 +1856,42 @@
   cursor: pointer;
   padding: 6px 0;
 }
+
+/* #34: Ask's "which thread?" choices and the comparison for the thread a change is for. */
+.op-ask-choices {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.op-ask-choice {
+  justify-content: flex-start;
+  text-align: left;
+  min-height: 40px;
+  height: auto;
+  white-space: normal;
+}
+.op-ask-target table {
+  border-collapse: collapse;
+  width: 100%;
+  font-size: 13px;
+}
+.op-ask-target caption {
+  text-align: left;
+  padding-bottom: 4px;
+}
+.op-ask-target th,
+.op-ask-target td {
+  padding: 4px 6px;
+  border-top: 1px solid var(--op-rule);
+  text-align: left;
+  vertical-align: top;
+  overflow-wrap: anywhere;
+}
+.op-ask-warnings {
+  margin: 6px 0 0;
+  padding-left: 18px;
+  color: var(--op-ink2);
+}

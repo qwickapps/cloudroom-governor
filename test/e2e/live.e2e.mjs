@@ -434,6 +434,8 @@ try {
     return b;
   };
   const noIds = async (page) => !/host_/.test(await page.evaluate(() => document.body.innerText + document.body.textContent));
+  // #34: Ask names threads. A name that fits two asks which one (by keyboard), the pick asks again,
+  // the change shows the thread it is for, and Apply reads back what was saved. Sanitized fixture.
   for (const [w, h] of [
     [1280, 900],
     [390, 844],
@@ -492,6 +494,60 @@ try {
       await page.addScriptTag({ path: axePath });
       const violations = await page.evaluate(async () => (await window.axe.run(document.querySelector('[data-testid="optimus-threads"]'), { runOnly: { type: 'tag', values: ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa'] } })).violations.map((v) => `${v.id}:${v.nodes.length}`));
       check(`${where}: axe WCAG A/AA on the page`, violations.length === 0, violations.join(','));
+      check(`${where}: no horizontal overflow`, await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+      check(`${where}: no page errors`, errors.length === 0, errors.join(' | '));
+      await page.close();
+    }
+  for (const [w, h] of [
+    [1280, 900],
+    [390, 844],
+  ])
+    for (const theme of ['light', 'dark']) {
+      const where = `#34 Ask ${w}px ${theme}`;
+      const prompts = [];
+      const complete = async (a) => {
+        prompts.push(a.prompt);
+        const id = /Threads the person named \(found[^\n]*\n- (\S+)/.exec(a.prompt)?.[1] ?? null;
+        return {
+          reply: 'Smart and Normal, in one change.',
+          threadId: id,
+          change: id ? { title: 'Smart, Normal', tradeoff: 'It leaves its model.', ops: [{ kind: 'threadPriority', json: JSON.stringify({ threadId: id, priority: 1, reason: 'Ask' }) }, { kind: 'threadPreset', json: JSON.stringify({ threadId: id, preset: 'smart' }) }] } : null,
+        };
+      };
+      current = await backend({
+        complete,
+        listed: [
+          { ...makeThreadResponse({ id: 'lead', title: 'Wall E Lead', status: 'idle' }), providerId: 'opencode', model: 'qwen3-coder-30b' },
+          { ...makeThreadResponse({ id: 'sweep', title: 'Wall-E review sweep', status: 'idle' }), providerId: 'codex', model: 'gpt-6-astra' },
+        ],
+      });
+      const page = await browser.newPage({ viewport: { width: w, height: h } });
+      const errors = [];
+      page.on('pageerror', (e) => errors.push(e.message));
+      await page.goto(`http://127.0.0.1:${port}/test/e2e/live/index.html?path=presets&theme=${theme}`);
+      await page.getByRole('button', { name: 'Ask Optimus' }).click();
+      // A side panel when there is room, a modal sheet on a phone.
+      const dock = page.locator('aside.ask-dock');
+      await dock.getByLabel('Message Optimus').fill('Set Wall E to Smart and Normal');
+      await dock.getByRole('button', { name: 'Send' }).click();
+      await dock.getByText(/Which one\?/).waitFor();
+      check(`${where}: a name that fits two asks which one, without a model call`, prompts.length === 0);
+      const choice = dock.getByRole('button', { name: /^Wall E Lead/ });
+      await choice.focus();
+      await page.keyboard.press('Enter');
+      await dock.getByText('This change is for Wall E Lead').waitFor();
+      check(`${where}: the pick asks again with that thread`, /- lead "Wall E Lead"/.test(prompts[0] ?? ''));
+      const table = await dock.getByRole('table').innerText();
+      check(`${where}: the comparison says runs on, priority and preset now and asked`, /opencode:qwen3-coder-30b/.test(table) && /Normal/.test(table) && /Smart/.test(table), table);
+      if (renders) await page.screenshot({ path: `${renders}/34-ask-${w}-${theme}.png` });
+      await page.addScriptTag({ path: axePath });
+      const violations = await page.evaluate(async () => (await window.axe.run(document.querySelector('aside.ask-dock'), { runOnly: { type: 'tag', values: ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa'] } })).violations.map((v) => `${v.id}:${v.nodes.map((n) => n.target.join(' ')).join('|')}`));
+      check(`${where}: axe WCAG A/AA on Ask`, violations.length === 0, violations.join(','));
+      await dock.getByRole('button', { name: 'Apply change' }).click();
+      await dock.getByTestId('change-readback').waitFor();
+      const saved = await dock.getByTestId('change-readback').innerText();
+      check(`${where}: Apply reads back what was saved`, /Saved: Wall E Lead is Normal priority, preset Smart\./.test(saved), saved);
+      if (renders) await page.screenshot({ path: `${renders}/34-ask-applied-${w}-${theme}.png` });
       check(`${where}: no horizontal overflow`, await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
       check(`${where}: no page errors`, errors.length === 0, errors.join(' | '));
       await page.close();

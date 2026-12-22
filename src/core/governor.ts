@@ -1145,6 +1145,8 @@ export class GovernorCore {
   providerInfoList: ProviderInfo[] | null = null;
   /** Threads Cloudroom listed at the last read: you can give any of them a preset or priority. */
   listedThreads = new Set<string>();
+  /** Titles as Cloudroom's list last gave them, for threads Optimus never saw start. */
+  listedTitles = new Map<string, string>();
 
   readyProviderList(): string[] | null {
     return this.readyProviders ? [...this.readyProviders] : null;

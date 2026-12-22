@@ -12,6 +12,7 @@ import {
 import { z } from 'zod';
 import { clipReason, GovernorCore, msg, systemClock, type Clock, type CloudroomPort, type DispatchInput, type ListedThread } from './src/core/governor.js';
 import { ask, type AskTurn, type Complete } from './src/core/ask.js';
+import type { SeenThread } from './src/core/find.js';
 import { liveFrom, type ItemEvent } from './src/core/activity.js';
 import { applyNew, applyProposed, ChangeError, describe, discard, forecast, listChanges, propose, undo, validateOps, type ChangeOp, type ChangeStatus, type NewChange } from './src/core/changes.js';
 import { explainThread, laneOpen, modelChoices, pools, simulate, type Change } from './src/core/insight.js';
@@ -165,6 +166,10 @@ export const rpcContract = defineRpcContract({
         looking: z.string().max(300).optional(),
         /** A machine (Cloudroom host id) the question is about: Ask reads its catalog. */
         machineId: z.string().max(100).optional(),
+        /** The thread on screen, if any: wins only a tie between threads of the same name. */
+        selectedId: z.string().max(100).optional(),
+        /** The thread the person picked when Ask asked which one. */
+        pickedId: z.string().max(100).optional(),
       })
       .strict(),
     output: z.any(),
@@ -775,6 +780,30 @@ export function createPlugin(options: PluginOptions = {}) {
       });
       return value;
     };
+    /** Every thread Cloudroom lists (pages of 200, up to 2000), by id: a row that moved up mid-read appears once. */
+    const readThreads = async (archived: boolean, cap = 2000) => {
+      const PAGE = 200;
+      const byId = new Map<string, ListedThread>();
+      let full = true;
+      for (let offset = 0; offset < cap && full; offset += PAGE) {
+        const page = (await bb.sdk.threads.list({ archived, sort: 'updated', limit: PAGE, offset } as Parameters<typeof bb.sdk.threads.list>[0])) as unknown as ListedThread[];
+        for (const t of page) if (!byId.has(t.id)) byId.set(t.id, t);
+        full = page.length === PAGE;
+      }
+      for (const t of byId.values()) if (t.title ?? t.titleFallback) core.listedTitles.set(t.id, (t.title ?? t.titleFallback)!);
+      return [...byId.values()];
+    };
+
+    const seenOf = (t: ListedThread): SeenThread => ({ id: t.id, title: t.title ?? t.titleFallback ?? null, status: t.status, providerId: t.providerId, model: t.model ?? null, parentThreadId: t.parentThreadId ?? null });
+    /** What a change saved for each thread it set the priority or preset of, read back from the record. */
+    const readback = (change: { ops: unknown[] } | null) => {
+      if (!change) return [];
+      const ids = [...new Set((change.ops as { kind: string; threadId?: string }[]).filter((o) => (o.kind === 'threadPriority' || o.kind === 'threadPreset') && o.threadId).map((o) => o.threadId!))];
+      return ids.map((id) => {
+        const c = db.prepare(`SELECT title, priority, preset FROM thread_class WHERE thread_id = ?`).get(id) as { title: string | null; priority: number; preset: string | null } | undefined;
+        return { threadId: id, title: c?.title ?? core.listedTitles.get(id) ?? 'A thread', priority: c ? PRIORITY_NAMES[c.priority as Priority] : null, preset: c?.preset ? (getPreset(db, c.preset)?.name ?? c.preset) : null };
+      });
+    };
     const threadTitle = (id: string) => (db.prepare(`SELECT title FROM thread_class WHERE thread_id = ?`).get(id) as { title: string | null } | undefined)?.title ?? 'A thread';
     const changeResult = async <T>(f: () => Promise<T> | T) => {
       try {
@@ -1029,6 +1058,7 @@ export function createPlugin(options: PluginOptions = {}) {
         type C = { title: string | null; provider: string | null; model: string | null; priority: number; preset: string | null; host_id: string | null };
         const row = (id: string, t: Partial<ListedThread> | null) => {
           core.listedThreads.add(id);
+          if (t?.title ?? t?.titleFallback) core.listedTitles.set(id, (t.title ?? t.titleFallback)!);
           const c = classOf.get(id) as C | undefined;
           const h = held.get(id);
           return {
@@ -1120,17 +1150,28 @@ export function createPlugin(options: PluginOptions = {}) {
           throw err;
         }
       },
-      'changes.apply': (input) =>
-        changeResult(() =>
+      'changes.apply': async (input) => {
+        const r = await changeResult(() =>
           'id' in input ? applyProposed(core, input.id) : applyNew(core, { title: input.title, ops: input.ops as ChangeOp[], note: input.note ?? null, who: 'you', source: 'page' } satisfies NewChange),
-        ),
+        );
+        // What was saved, read back: the page says it from the record, not from what was asked.
+        return { ...r, readback: r.ok ? readback(r.change as { ops: unknown[] } | null) : [] };
+      },
       'changes.discard': ({ id }) => changeResult(() => discard(core, id)),
       'changes.undo': ({ id }) => changeResult(() => undo(core, id)),
       'logs.query': (q) => ({ ...namedLogs(queryLogs(db, q), core.machines), groups: Object.entries(LOG_GROUPS).map(([id, g]) => ({ id, name: g.name })) }),
-      ask: async ({ text, history, looking, machineId }) => {
+      ask: async ({ text, history, looking, machineId, selectedId, pickedId }) => {
         // An unknown machine, or a catalog that can't be read, just gives Ask no note.
         const m = machineId ? (await readMachines(false).catch(() => null))?.machines.find((x) => x.id === machineId) : undefined;
-        const answer = await ask(core, complete, text, (history ?? []) as AskTurn[], { by: 'you' }, looking ?? null, m ? machineSummary(m) : null);
+        // Every thread the person can see, idle ones too, so a name is found wherever it is; archived ones only to say so.
+        const [visible, archived] = await Promise.all([readThreads(false).catch(() => [] as ListedThread[]), readThreads(true, 200).catch(() => [] as ListedThread[])]);
+        for (const t of visible) core.listedThreads.add(t.id);
+        const answer = await ask(core, complete, text, (history ?? []) as AskTurn[], { by: 'you' }, looking ?? null, m ? machineSummary(m) : null, {
+          visible: visible.map(seenOf),
+          archived: archived.map(seenOf),
+          selected: selectedId ?? null,
+          picked: pickedId ?? null,
+        });
         if (answer.change) changed();
         return answer;
       },
