@@ -120,10 +120,10 @@ describe('review of 26869d8 (PR #20)', () => {
     const listed = [makeThreadResponse({ id: 'nowhere', title: 'Unplaced work', status: 'idle' })];
     await open('threads/nowhere', await backend({ listed, ...machineFleet() }));
     const focus = (await screen.findByRole('heading', { level: 2, name: 'Unplaced work' })).closest('section')!;
-    await waitFor(() => expect(focus.textContent).toContain('Machine unknown'));
-    // #23: the compact status names no machine as its own.
+    await waitFor(() => expect(focus.textContent).toContain('On an unknown machine'));
+    // #23: the compact status names no machine as its own (#36: in the same words).
     const status = await screen.findByTestId('thread-machine-status');
-    expect(status.textContent).toContain("This thread's machine isn't known.");
+    expect(status.textContent).toContain('It runs on an unknown machine.');
     for (const name of ['Machine A', 'Machine B', 'Machine C']) expect(status.textContent).not.toContain(name);
   });
 
@@ -484,10 +484,11 @@ describe('overview', () => {
     const view = await open('', b);
     await screen.findByTestId('optimus-overview');
     expect(screen.getByRole('heading', { level: 1 }).textContent).toMatch(/4 threads running\. 1 is waiting\./);
-    // Codex's account windows, read live, with a bar each.
-    await waitFor(() => expect(screen.getByText('Codex this week')).toBeTruthy());
-    expect(screen.getByText('Codex 5-hour window')).toBeTruthy();
+    // Codex's account, read live: one row (#36), its fuller window drawn, each window's use said once.
+    const accounts = await screen.findByRole('list', { name: 'Accounts' });
+    await waitFor(() => expect(within(accounts).getByText('Codex')).toBeTruthy());
     expect(screen.getAllByRole('img', { name: /Codex this week: 40% used/ }).length).toBe(1);
+    expect(within(accounts).getByText(/This week: 40% used.* · 5-hour window: 20% used/)).toBeTruthy();
     // The local lane shows its slots, all four busy.
     expect(screen.getByRole('img', { name: '4 of 4 slots busy' })).toBeTruthy();
     // pi had no policy and got one by itself; nothing listed as not governed for it.

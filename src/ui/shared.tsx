@@ -1,6 +1,7 @@
 import { useRealtime, useRpc } from '@cloudroom-dev/plugin-sdk/app';
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
 import type { rpcContract } from '../../server.js';
+import type { MachineRef } from '../core/machines.js';
 
 export type Rpc = ReturnType<typeof useRpc<typeof rpcContract>>;
 
@@ -234,3 +235,31 @@ export function openCloudroomPage(path: string): void {
 
 /** Cloudroom's Settings → Agents, where agents (harnesses) are connected and their models set up. */
 export const CLOUDROOM_AGENTS_SETTINGS = '/settings/providers';
+
+/** Cloudroom's machines by name, for machineName(): ids stay internal. Read once a minute; null until read. */
+export function useMachineRefs(): readonly MachineRef[] | null {
+  const rpc = useGov();
+  return useLive(async () => ((await rpc.call('machines.names', null)) as { machines: MachineRef[] }).machines, [rpc], 60_000).data;
+}
+
+/**
+ * A row's Details button and the panel it shows: closed at first, a native button (Enter and Space
+ * work), aria-expanded says whether it is open and aria-controls names the panel.
+ */
+export function Details({ about, children }: { about: string; children: ReactNode }) {
+  const [open, setOpen] = useState(false);
+  const id = useId();
+  return (
+    <>
+      <button type="button" className="op-link op-details-btn" aria-expanded={open} aria-controls={id} onClick={() => setOpen((o) => !o)}>
+        <svg className="op-details-chev" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <path d="M9 6l6 6-6 6" />
+        </svg>
+        Details<span className="op-sr-only"> about {about}</span>
+      </button>
+      <div id={id} className="op-details" hidden={!open}>
+        {children}
+      </div>
+    </>
+  );
+}

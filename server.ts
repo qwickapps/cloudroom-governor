@@ -18,7 +18,7 @@ import { explainThread, laneOpen, modelChoices, pools, simulate, type Change } f
 import { PRIORITY_NAMES, shortTitle } from './src/core/labels.js';
 import { listSources, SOURCE_KINDS, sourceLabel, sourceOf } from './src/core/upstreams.js';
 import { LOG_GROUPS, queryLogs } from './src/core/logs.js';
-import { fixForCode, loadErrorWords, machineSummary, type MachineCatalog, type MachineProvider } from './src/core/machines.js';
+import { fixForCode, loadErrorWords, machineNames, machineSummary, nameMachines, poolWords, type MachineCatalog, type MachineProvider, type MachineRef } from './src/core/machines.js';
 import { deletePreset, EFFORTS, getPreset, knownContext, listPresets, presetLanes, PresetError, tagModel, upsertPreset, type CatalogModel } from './src/core/presets.js';
 import { windowWords } from './src/core/quota.js';
 import { STORE_MAX_AGE_MS, STORE_METHOD, STORE_PLUGIN, UsageSource } from './src/core/cloudroom-usage.js';
@@ -127,6 +127,8 @@ export const rpcContract = defineRpcContract({
   'threads.all': { input: z.null(), output: z.any() },
   /** Read only: each Cloudroom machine, its providers and their models, from Cloudroom's own catalog. */
   'machines.catalog': { input: z.object({ refresh: z.boolean().optional() }).strict(), output: z.any() },
+  /** Read only: each machine's name and whether it is online, so pages name machines (ids stay internal). */
+  'machines.names': { input: z.null(), output: z.any() },
   // The change log: apply now, or preview, propose, apply a proposal, discard, undo.
   'changes.list': {
     input: z.object({ status: z.array(z.enum(['proposed', 'applied', 'undone', 'discarded'])).optional(), before: z.number().int().optional(), limit: z.number().int().optional() }).strict(),
@@ -545,7 +547,7 @@ export async function machineCatalogs(bb: RoomPluginApi): Promise<MachineCatalog
   }
   return Promise.all(
     hosts.map(async (h): Promise<MachineCatalog> => {
-      const base = { id: h.id, name: h.name?.trim() || h.id };
+      const base = { id: h.id, name: h.name?.trim() || 'Unnamed machine' };
       const phase = h.lifecycle?.phase ?? 'active';
       if (h.status !== 'connected') return { ...base, online: false, reason: `${base.name} is disconnected`, providers: [] };
       if (phase !== 'active') return { ...base, online: false, reason: `${base.name} is ${phase}`, providers: [] };
@@ -634,6 +636,55 @@ export function refusePluginCaller(ctx: { readonly experimental_caller?: { reado
 
 type AnyHandler = (input: unknown, ctx?: { readonly experimental_caller?: { readonly kind: string } }) => unknown;
 
+/** A Cloudroom machine as messages need it: its name and whether it is online. Never woken. */
+function machineRef(h: { id: string; name?: string | null; status?: string; lifecycle?: { phase?: string } | null }): MachineRef {
+  return { id: h.id, name: h.name?.trim() ?? '', online: h.status === 'connected' && (h.lifecycle?.phase ?? 'active') === 'active' };
+}
+
+/** The first list of machine names being read, per governor: callers wait for it, once. */
+const firstMachines = new WeakMap<GovernorCore, Promise<void>>();
+
+/**
+ * Cloudroom's machine names, so every message names a machine and never shows its id. Listed at
+ * most once a minute (hosts.list asks no machine anything). Only the first list is waited for (at
+ * most 3 s); later ones refresh in the background. A failed list keeps the last one.
+ */
+export async function knowMachines(bb: RoomPluginApi, core: GovernorCore, maxAgeMs = 60_000): Promise<void> {
+  const now = core.clock.now();
+  if (now - core.machinesReadAt >= maxAgeMs) {
+    core.machinesReadAt = now;
+    const read = Promise.race([(async () => bb.sdk.hosts.list())(), new Promise<never>((_, no) => setTimeout(() => no(new Error('timed out')), 3000).unref?.())])
+      .then((hosts) => {
+        core.machines = hosts.map(machineRef);
+      })
+      .catch(() => undefined);
+    if (!firstMachines.has(core)) firstMachines.set(core, read);
+  }
+  await firstMachines.get(core);
+}
+
+/** A page of the log with each machine named: details written before a name was known show no id. */
+function namedLogs<P extends { events: { detail: string | null }[] }>(page: P, machines: readonly MachineRef[]): P {
+  return { ...page, events: page.events.map((e) => (e.detail ? { ...e, detail: nameMachines(e.detail, machines) } : e)) };
+}
+
+/** Every handler or command first makes sure the machine names are fresh. */
+function withMachineNames<H extends object>(know: () => Promise<void>, handlers: H): H {
+  const out: Record<string, unknown> = {};
+  for (const [name, h] of Object.entries(handlers as Record<string, unknown>)) {
+    if (typeof h === 'function')
+      out[name] = async (...args: unknown[]) => {
+        await know();
+        return (h as (...a: unknown[]) => unknown)(...args);
+      };
+    else if (h && typeof h === 'object' && typeof (h as { run?: unknown }).run === 'function') {
+      const run = (h as { run: (...a: unknown[]) => unknown }).run;
+      out[name] = { ...h, run: async (...args: unknown[]) => (await know(), run(...args)) };
+    } else out[name] = h;
+  }
+  return out as H;
+}
+
 function guardWrites<H extends object>(handlers: H): H {
   const all = handlers as unknown as Record<string, AnyHandler>;
   const out: Record<string, AnyHandler> = { ...all };
@@ -694,7 +745,11 @@ export function createPlugin(options: PluginOptions = {}) {
     const readMachines = (refresh: boolean) => {
       const now = clock.now();
       if (!refresh && machinesRead && now - machinesRead.at < 60_000) return machinesRead.value;
-      const value = machineCatalogs(bb).then((machines) => ({ readAt: clock.now(), machines }));
+      const value = machineCatalogs(bb).then((machines) => {
+        core.machines = machines.map((m) => ({ id: m.id, name: m.name, online: m.online }));
+        core.machinesReadAt = clock.now();
+        return { readAt: clock.now(), machines };
+      });
       machinesRead = { at: now, value };
       value.catch(() => {
         if (machinesRead?.value === value) machinesRead = null;
@@ -794,6 +849,7 @@ export function createPlugin(options: PluginOptions = {}) {
       async start(signal) {
         while (!signal.aborted) {
           try {
+            await knowMachines(bb, core, 5 * 60_000);
             await core.tick();
             changed();
           } catch (err) {
@@ -989,6 +1045,7 @@ export function createPlugin(options: PluginOptions = {}) {
         return { threads: [...listed.map((t) => row(t.id, t)), ...extra], more };
       },
       'machines.catalog': ({ refresh }) => readMachines(refresh === true),
+      'machines.names': () => ({ machines: core.machines }),
       'threads.modelChoices': ({ threadId }) => modelChoices(core, threadId),
       'threads.chooseModel': async ({ threadId, provider, model }) => {
         // Checked again now: the machine, its list, the room and the permission mode may have changed.
@@ -1025,7 +1082,7 @@ export function createPlugin(options: PluginOptions = {}) {
         const live = await Promise.all(
           threadIds.map(async (threadId) => {
             try {
-              const rows = await bb.sdk.threads.events.list({ threadId, types: ['item/started', 'item/completed'], order: 'desc', limit: '40' });
+              const rows = await bb.sdk.threads.events.list({ threadId, types: ['item/started', 'item/completed', 'turn/completed'], order: 'desc', limit: '40' });
               return [threadId, liveFrom(rows as ItemEvent[])] as const;
             } catch {
               return [threadId, null] as const;
@@ -1050,7 +1107,7 @@ export function createPlugin(options: PluginOptions = {}) {
         ),
       'changes.discard': ({ id }) => changeResult(() => discard(core, id)),
       'changes.undo': ({ id }) => changeResult(() => undo(core, id)),
-      'logs.query': (q) => ({ ...queryLogs(db, q), groups: Object.entries(LOG_GROUPS).map(([id, g]) => ({ id, name: g.name })) }),
+      'logs.query': (q) => ({ ...namedLogs(queryLogs(db, q), core.machines), groups: Object.entries(LOG_GROUPS).map(([id, g]) => ({ id, name: g.name })) }),
       ask: async ({ text, history, looking, machineId }) => {
         // An unknown machine, or a catalog that can't be read, just gives Ask no note.
         const m = machineId ? (await readMachines(false).catch(() => null))?.machines.find((x) => x.id === machineId) : undefined;
@@ -1060,7 +1117,7 @@ export function createPlugin(options: PluginOptions = {}) {
       },
       simulate: (change) => simulate(core, change as Change),
     };
-    bb.rpc.register(rpcContract, guardWrites(handlers));
+    bb.rpc.register(rpcContract, guardWrites(withMachineNames(() => knowMachines(bb, core), handlers)));
 
     bb.cli.register(buildCli(bb, core, clock, hostProviders, complete));
   };
@@ -1122,7 +1179,7 @@ export function buildCli(bb: RoomPluginApi, core: GovernorCore, clock: Clock, ho
     summary: 'Per-model thread caps, pacing, budgets and P0 reserve',
     description:
       'Every thread start passes through the governor automatically. Use these commands to see capacity, set a thread\'s tier, or start a thread at a chosen tier.',
-    commands: {
+    commands: withMachineNames(() => knowMachines(bb, core), {
       status: cliCommand({
         summary: 'Slots, waiting threads and budget use per model',
         options: { json: { type: 'boolean', description: 'Print JSON' } },
@@ -1257,10 +1314,10 @@ export function buildCli(bb: RoomPluginApi, core: GovernorCore, clock: Clock, ho
           for (const p of ps) {
             const used = p.reading?.utilization != null ? ` · ${(p.reading.utilization * 100).toFixed(1)}% used` : p.reading ? ` · ${p.reading.words}` : '';
             lines.push(
-              `${p.key}${p.email ? ` (${p.email})` : ''} · ${p.kind}${used} · ${p.running} running`,
+              `${p.kind === 'account' ? poolWords(p.key, core.machines) : p.key}${p.email ? ` (${p.email})` : ''} · ${p.kind}${used} · ${p.running} running`,
               `  ${p.note}`,
               `  lanes: ${p.lanes.map((l) => `${l.id} (${l.provider}/${l.model})`).join(', ')}`,
-              ...(p.hosts.some((h) => h !== '') ? [`  machines: ${p.hosts.map((h) => h || 'this server').join(', ')}`] : []),
+              ...(p.hosts.some((h) => h !== '') ? [`  machines: ${machineNames(p.hosts, core.machines)}`] : []),
             );
           }
           return { exitCode: 0, stdout: `${lines.join('\n')}\n` };
@@ -1279,14 +1336,14 @@ export function buildCli(bb: RoomPluginApi, core: GovernorCore, clock: Clock, ho
         },
         run({ options }, ctx) {
           const threadId = options.thread === 'self' ? ctx.threadId : options.thread;
-          const page = queryLogs(db, {
+          const page = namedLogs(queryLogs(db, {
             groups: options.group ? options.group.split(',').map((x) => x.trim()).filter(Boolean) : undefined,
             threadId: threadId || undefined,
             policyId: options.lane || undefined,
             text: options.find || undefined,
             before: options.before ? Number(options.before) : undefined,
             limit: options.limit ? Number(options.limit) : 30,
-          });
+          }), core.machines);
           if (options.json) return json(page);
           const lines = page.events.map((e) => `#${e.id} ${new Date(e.at).toISOString()} ${e.kind}${e.title ? ` "${e.title}"` : e.thread_id ? ` ${e.thread_id}` : ''}${e.detail ? `: ${e.detail}` : ''}`);
           lines.push(`${page.total} match${page.nextBefore ? `; next page: --before ${page.nextBefore}` : ''}`);
@@ -1404,7 +1461,7 @@ export function buildCli(bb: RoomPluginApi, core: GovernorCore, clock: Clock, ho
           const e = await explainThread(core, threadId);
           if (options.json) return json(e);
           const lines = [e.summary];
-          for (const p of e.policies) lines.push(`  ${p.admits ? 'ok  ' : 'held'} ${p.name} (${p.kind}: ${p.pool})${p.reason ? `: ${p.reason}` : ''}`);
+          for (const p of e.policies) lines.push(`  ${p.admits ? 'ok  ' : 'held'} ${p.name} (${p.kind}: ${nameMachines(p.kind === 'account' ? poolWords(p.pool, core.machines) : p.pool, core.machines)})${p.reason ? `: ${p.reason}` : ''}`);
           for (const a of e.alternatives) lines.push(`  ${a.ok ? 'could move to' : 'not'} ${a.lane.model ? `${a.lane.provider}:${a.lane.model}` : a.lane.provider}: ${a.why}`);
           return { exitCode: 0, stdout: `${lines.join('\n')}\n` };
         },
@@ -1665,7 +1722,7 @@ export function buildCli(bb: RoomPluginApi, core: GovernorCore, clock: Clock, ho
           return { exitCode: 0, stdout: `stopped and archived ${done.length} threads${done.length ? `: ${done.join(' ')}` : ''}\n` };
         },
       }),
-    },
+    }),
   });
 }
 

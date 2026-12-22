@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { ThreadLive } from '../core/activity.js';
 import type { ChangeOp, ChangeRecord } from '../core/changes.js';
 import type { Explanation } from '../core/insight.js';
+import { machineName as machineNameOf } from '../core/machines.js';
 import { laneLabel, PRIORITY_HELP, PRIORITY_NAMES, shortTitle } from '../core/labels.js';
 import type { Preset } from '../core/presets.js';
 import type { Priority } from '../core/types.js';
@@ -167,9 +168,8 @@ export function Threads({ go, selected }: { go: Go; selected: string | null }) {
   const now = Date.now();
   const busy = rows.filter((t) => stateWord(t).text !== 'Idle').length;
   const machineOf = (hostId: string | null) => {
-    if (!hostId) return 'Machine unknown';
-    if (!machines.data) return machines.error ? "Couldn't read the machines" : 'Checking its machine…';
-    return machines.data.machines.find((m) => m.id === hostId)?.name ?? 'Machine not reported by Cloudroom';
+    if (hostId && !machines.data) return machines.error ? "Couldn't read the machines" : 'Checking its machine…';
+    return `On ${machineNameOf(hostId, machines.data?.machines)}`;
   };
   const presetName = (id: string | null) => (id ? (presets.data?.find((p) => p.id === id)?.name ?? id) : null);
   return (
@@ -325,7 +325,7 @@ function WhyPanel({ threadId, listed, presets, titles, go, onOpen, onRemoved }: 
   // Each preset checked against this thread's own machine; reading it changes nothing.
   const fit = useLive(async () => (await rpc.call('presets.forThread', { threadId })) as { hostId: string | null; scoped: boolean; presets: { id: string; usable: number; unknown: number; total: number }[] }, [rpc, threadId], 0);
   const machines = useMachines();
-  const machineName = machines.data?.machines.find((m) => m.id === fit.data?.hostId)?.name ?? "this thread's machine";
+  const machineName = fit.data?.hostId && machines.data ? machineNameOf(fit.data.hostId, machines.data.machines) : "this thread's machine";
   const [busy, setBusy] = useState<string | null>(null);
   const [done, setDone] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -605,13 +605,11 @@ function ThreadMachine({ hostId, go }: { hostId: string | null; go: Go }) {
       <div data-testid="thread-machine-status" className="op-between">
         <div>
           <h2 id="op-thread-machine-h" className="op-h3">
-            {m ? `Machine: ${m.name}` : 'Machine'}
+            {m ? `Machine: ${machineNameOf(m.id, read.data.machines)}` : 'Machine'}
           </h2>
           <p className="op-small op-muted">
             {!m
-              ? hostId
-                ? "Cloudroom doesn't report this thread's machine."
-                : "This thread's machine isn't known."
+              ? 'It runs on an unknown machine.'
               : !m.online
                 ? `Offline${m.reason ? `: ${m.reason}` : ''}`
                 : `Online · ${listed.length} ${listed.length === 1 ? 'harness lists' : 'harnesses list'} models${failed.length ? ` · couldn't read ${failed.map((p) => p.name).join(', ')}` : ''}`}

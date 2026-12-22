@@ -8,7 +8,9 @@ import { laneLabel, providerLabel } from '../core/labels.js';
 import type { GovernorSettings } from '../core/settings.js';
 import type { ModelPolicy } from '../core/types.js';
 import { poolName } from './ChangeCard.js';
-import { Card, ErrorNote, Loading, Pill, useGov, useLive } from './shared.js';
+import { machineNames } from '../core/machines.js';
+import { at, usedPct } from './format.js';
+import { Card, Details, ErrorNote, Loading, Pill, useGov, useLive, useMachineRefs } from './shared.js';
 import { SettingsView } from './Settings.js';
 
 const TARGETS = [
@@ -26,6 +28,7 @@ const URGENT = [
 export function SettingsPage({ embedded = false, onLegal, onOpen }: { embedded?: boolean; onLegal?: (doc: LegalDoc) => void; onOpen?: () => void } = {}) {
   const rpc = useGov();
   const pools = useLive(async () => ((await rpc.call('pools', null)) as { pools: PoolInfo[] }).pools, [rpc], 30_000);
+  const machines = useMachineRefs() ?? [];
   const settings = useLive(async () => ((await rpc.call('settings.get', null)) as { settings: GovernorSettings }).settings, [rpc], 0);
   const policies = useLive(async () => ((await rpc.call('policies.list', null)) as { policies: ModelPolicy[] }).policies, [rpc], 0);
   const [error, setError] = useState<string | null>(null);
@@ -93,39 +96,66 @@ export function SettingsPage({ embedded = false, onLegal, onOpen }: { embedded?:
         <h2 id="op-acc2-h" className="op-h2">
           Accounts
         </h2>
-        <div>
-          {accounts.map((p) => (
-            <div key={p.key} className="op-list-row">
-              <div className="op-grow">
-                <div className="op-h3">
-                  {p.kind === 'account' ? `${poolName(p.key)}${p.email && !p.key.includes(p.email) ? ` · ${p.email}` : ''}` : (p.lanes[0]?.name ?? p.key)}
-                </div>
-                <div className="op-small">
-                  {p.kind === 'account'
-                    ? `Used by ${p.lanes.map((l) => l.name).join(', ')}${p.lanes.length > 1 ? '. Counted once.' : '.'}`
-                    : p.kind === 'local'
-                      ? `${p.lanes.map((l) => laneLabel({ provider: l.provider, model: l.model })).join(', ')}. Limited by slots, not by quota.`
-                      : `${p.lanes.map((l) => l.name).join(', ')}. Its own token budget.`}
-                  {p.hosts.filter(Boolean).length ? ` On ${p.hosts.filter(Boolean).join(', ')}.` : ''}
-                </div>
-              </div>
-              {p.kind === 'account' ? (
-                p.reading?.state === 'ok' ? (
-                  <Pill tone="ok">Read live</Pill>
-                ) : p.reading?.state === 'stale' ? (
-                  <Pill tone="warn">Reading is old</Pill>
-                ) : (
-                  <Pill tone="bad">Can't read yet</Pill>
-                )
-              ) : p.kind === 'local' ? (
-                <Pill tone="accent">No quota</Pill>
-              ) : (
-                <Pill>Token budget</Pill>
-              )}
-            </div>
-          ))}
-          {pools.data.length === 0 && <p className="op-empty">No accounts yet. They appear once a thread runs.</p>}
-        </div>
+        {pools.data.length === 0 ? (
+          <p className="op-empty">No accounts yet. They appear once a thread runs.</p>
+        ) : (
+          <ul className="op-acc-list" aria-labelledby="op-acc2-h">
+            {accounts.map((p) => {
+              const who = p.kind === 'account' ? `${poolName(p.key, machines)}${p.email && !p.key.includes(p.email) ? ` · ${p.email}` : ''}` : (p.lanes[0]?.name ?? p.key);
+              const r = p.reading;
+              const usage =
+                p.kind === 'account'
+                  ? r?.utilization != null
+                    ? `${usedPct(r.utilization)} used`
+                    : r?.state === 'stale'
+                      ? 'Use now unknown: the reading is old'
+                      : r?.state === 'ok'
+                        ? 'No use recorded'
+                        : 'Usage unknown'
+                  : p.kind === 'local'
+                    ? 'Limited by slots, not by quota'
+                    : 'Its own token budget';
+              const reset = p.kind === 'account' ? (r?.resetsAt ? `Resets ${at(r.resetsAt)}` : 'Reset time unknown') : null;
+              const where = p.hosts.length ? `On ${machineNames(p.hosts, machines)}.` : null;
+              const lanes =
+                p.kind === 'account'
+                  ? `Used by ${p.lanes.map((l) => l.name).join(', ')}${p.lanes.length > 1 ? '. Counted once.' : '.'}`
+                  : p.kind === 'local'
+                    ? `${p.lanes.map((l) => laneLabel({ provider: l.provider, model: l.model })).join(', ')}.`
+                    : `${p.lanes.map((l) => l.name).join(', ')}.`;
+              return (
+                <li key={p.key} className="op-pool">
+                  <div className="op-pool-name">
+                    <div className="op-h3 op-acc-who">{who}</div>
+                  </div>
+                  <div className="op-pool-bar op-small">
+                    <span>{usage}</span>
+                    {reset && <span className="op-muted"> · {reset}</span>}
+                  </div>
+                  <div className="op-pool-side">
+                    {p.kind === 'account' ? (
+                      r?.state === 'ok' ? (
+                        <Pill tone="ok">Read live</Pill>
+                      ) : r?.state === 'stale' ? (
+                        <Pill tone="warn">Reading is old</Pill>
+                      ) : (
+                        <Pill tone="bad">Can't read yet</Pill>
+                      )
+                    ) : p.kind === 'local' ? (
+                      <Pill tone="accent">No quota</Pill>
+                    ) : (
+                      <Pill>Token budget</Pill>
+                    )}
+                    <Details about={who}>
+                      <p>{lanes}</p>
+                      {where && p.kind === 'account' && <p>{where}</p>}
+                    </Details>
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
+        )}
       </Card>
 
       <Sources accountProviders={accountProviders} onSet={(title, ops, done) => void apply(title, ops, done)} />

@@ -1,16 +1,13 @@
 import { useState } from 'react';
 import type { ChangeLine, ChangeRecord, Forecast } from '../core/changes.js';
-import { providerLabel, shortTitle } from '../core/labels.js';
+import { shortTitle } from '../core/labels.js';
+import { accountWords, type MachineRef } from '../core/machines.js';
 import { usedPct, when } from './format.js';
-import { ErrorNote, Pill, useGov } from './shared.js';
+import { ErrorNote, Pill, useGov, useMachineRefs } from './shared.js';
 
-/** An account pool's key in plain words: claude-code is "Claude Code", codex@mac-mini is "Codex (mac-mini)", claude-code:me@x.com is "Claude Code (me@x.com)". */
-export function poolName(key: string): string {
-  const colon = key.indexOf(':');
-  if (colon >= 0) return `${providerLabel(key.slice(0, colon))} (${key.slice(colon + 1)})`;
-  const at = key.lastIndexOf('@');
-  if (at > 0) return `${providerLabel(key.slice(0, at))} (${key.slice(at + 1)})`;
-  return providerLabel(key);
+/** An account pool's key in plain words: claude-code is "Claude Code", codex@<host id> is "Codex on Studio Mac", claude-code:me@x.com is "Claude Code (me@x.com)". */
+export function poolName(key: string, machines: readonly MachineRef[] = []): string {
+  return accountWords(key, machines);
 }
 
 export function whoText(c: Pick<ChangeRecord, 'who' | 'source' | 'status' | 'decidedAt'>): string {
@@ -40,6 +37,7 @@ export function ChangeLines({ lines }: { lines: ChangeLine[] }) {
 export function ForecastView({ forecast }: { forecast: Forecast }) {
   const moved = forecast.pools.filter((p) => p.before !== p.after || p.slackBefore !== p.slackAfter);
   const name = (t: { title: string | null }) => shortTitle(t.title) ?? 'untitled thread';
+  const machines = useMachineRefs() ?? [];
   return (
     <div className="op-stack">
       <div className="op-metrics">
@@ -51,7 +49,7 @@ export function ForecastView({ forecast }: { forecast: Forecast }) {
         )}
         {moved.map((p) => (
           <div className="op-metric" key={p.key}>
-            <span className="op-muted">{poolName(p.key)} use counted now</span>
+            <span className="op-muted">{poolName(p.key, machines)} use counted now</span>
             <span className="op-metric-v">
               <span className="op-was">{p.before === null ? '–' : usedPct(p.before)}</span>
               <span aria-hidden="true">→</span>

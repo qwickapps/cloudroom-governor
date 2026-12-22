@@ -517,6 +517,57 @@
   font-size: 13px;
   font-weight: 600;
 }
+/* #36: one row per account; its secondary lines sit behind Details. */
+.op-acc-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.op-acc-list > li + li {
+  border-top: 1px solid var(--op-rule);
+  padding-top: 16px;
+  margin-top: 16px;
+}
+.op-acc-who {
+  overflow-wrap: anywhere;
+}
+.op-pool-side {
+  flex: 0 1 210px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+}
+.op-details-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 24px;
+  font-size: 13px;
+}
+.op-details-btn:focus-visible {
+  outline: 2px solid var(--op-accent);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+.op-details-chev {
+  transition: transform 0.15s ease;
+}
+.op-details-btn[aria-expanded='true'] .op-details-chev {
+  transform: rotate(90deg);
+}
+.op-details {
+  flex: 1 0 100%;
+  font-size: 13px;
+  color: var(--op-ink2);
+  overflow-wrap: anywhere;
+}
+.op-details[hidden] {
+  display: none;
+}
+.op-details p + p {
+  margin-top: 4px;
+}
 .op-bar {
   position: relative;
   height: 14px;
@@ -640,6 +691,9 @@
 @media (prefers-reduced-motion: reduce) {
   .op-live-dot {
     animation: none;
+  }
+  .op-details-chev {
+    transition: none;
   }
 }
 .op-live-card {

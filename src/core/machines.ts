@@ -2,6 +2,8 @@
 // catalog reports them (hosts.list, then providers.list and providers.models per machine). Read
 // only; nothing here wakes, moves or changes a machine or a thread.
 
+import { providerLabel } from './labels.js';
+
 export interface MachineModel {
   model: string;
   displayName: string | null;
@@ -31,6 +33,57 @@ export interface MachineCatalog {
   /** Why it is offline or couldn't be read; null when its catalog was read. */
   reason: string | null;
   providers: MachineProvider[];
+}
+
+/** What a page or message needs to name a machine: Cloudroom's id (internal), its name, whether it is online. */
+export interface MachineRef {
+  id: string;
+  name: string;
+  online: boolean;
+}
+
+/** A Cloudroom host id, as it may sit in text built before its name was known. */
+const HOST_ID = /\bhost_[A-Za-z0-9_-]+/g;
+
+/**
+ * A machine in words, for every page, dialog, toast and server-built message. Ids stay internal:
+ * a machine Cloudroom lists is its name ("Studio Mac", "Build Box (offline)"); '' is the Cloudroom
+ * server itself; anything else is "an unknown machine".
+ */
+export function machineName(id: string | null | undefined, machines: readonly MachineRef[] | null | undefined): string {
+  if (id === '') return 'the Cloudroom server';
+  const m = id ? machines?.find((x) => x.id === id) : undefined;
+  if (!m) return 'an unknown machine';
+  const name = m.name.trim();
+  if (!name || name === m.id) return 'an unnamed machine';
+  return m.online ? name : `${name} (offline)`;
+}
+
+/** Several machines in words: "the Cloudroom server, Studio Mac and Build Box (offline)". */
+export function machineNames(ids: readonly string[], machines: readonly MachineRef[] | null | undefined): string {
+  const names = [...new Set(ids.map((id) => machineName(id, machines)))];
+  return names.length <= 1 ? (names[0] ?? '') : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
+}
+
+/** "claude-code:me@example.com" is "Claude Code (me@example.com)"; "codex@<host id>" is "Codex on Studio Mac". */
+export function accountWords(account: string, machines: readonly MachineRef[] = []): string {
+  const at = account.indexOf(':');
+  if (at > 0) return `${providerLabel(account.slice(0, at))} (${account.slice(at + 1)})`;
+  const on = account.indexOf('@');
+  if (on > 0) return `${providerLabel(account.slice(0, on))} on ${machineName(account.slice(on + 1), machines)}`;
+  return providerLabel(account);
+}
+
+/** An account key as the CLI and Ask show it: "codex@<host id>" is "codex on Studio Mac"; other keys as they are. */
+export function poolWords(key: string, machines: readonly MachineRef[] | null | undefined): string {
+  const at = key.indexOf('@');
+  if (at > 0 && !key.includes(':')) return `${key.slice(0, at)} on ${machineName(key.slice(at + 1), machines)}`;
+  return key;
+}
+
+/** Text built earlier (a stored event, a log line) with each Cloudroom host id in it named. */
+export function nameMachines(text: string, machines: readonly MachineRef[] | null | undefined): string {
+  return text.replace(HOST_ID, (id) => machineName(id, machines));
 }
 
 export type LaneAvailability = { state: 'available' | 'selected-only' | 'absent' | 'unknown'; why: string | null };

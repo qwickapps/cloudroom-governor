@@ -28,63 +28,95 @@ export interface ThreadLive {
 
 const base = (p: unknown): string => (typeof p === 'string' ? (p.split(/[\\/]/).pop() ?? p) : '');
 
-/** A shell command in a few words: what kind of work, not the command line. */
-export function commandWords(command: string): string {
+/** Each kind of command: what it is while it runs, and once it has finished. */
+const COMMANDS: { test: (c: string) => boolean; now: string; done: string }[] = [];
+const kind = (now: string, done: string, test: (c: string) => boolean) => COMMANDS.push({ now, done, test });
+// git first: a commit message can say "make" or "build". A git command starts the line or follows
+// a separator (; & | or a newline), maybe after sudo, env assignments and options such as -C dir.
+const git = (verbs: string) => new RegExp(`(^|[;&|\\n])\\s*(sudo\\s+)?([a-z_][a-z0-9_]*=\\S*\\s+)*git(\\s+-c\\s+\\S+|\\s+-C\\s+\\S+|\\s+--?[a-z-]+(=\\S+)?)*\\s+(${verbs})\\b`, 'i');
+kind('Running end-to-end tests', 'Ran end-to-end tests', (c) => /\b(playwright|cypress)\b|\be2e\b/.test(c));
+kind('Running unit tests', 'Ran unit tests', (c) => /\b(vitest|jest|pytest|mocha|go test|cargo test|bun test)\b/.test(c));
+kind('Running tests', 'Ran tests', (c) => /\b(npm (run )?test|pnpm (run )?test|yarn test)\b/.test(c));
+kind('Checking the code', 'Checked the code', (c) => /\b(eslint|prettier|ruff|tsc|lint|typecheck|mypy)\b/.test(c));
+kind('Installing packages', 'Installed packages', (c) => /\b(npm|pnpm|yarn|bun) (i|install|add|ci)\b|\bpip install\b|\bbrew install\b|\bapt(-get)? install\b/.test(c));
+kind('Syncing with GitHub', 'Synced with GitHub', (c) => git('push|pull|fetch').test(c));
+kind('Saving its work in git', 'Saved its work in git', (c) => git('commit|add|merge|rebase|checkout|switch').test(c));
+kind('Building', 'Built the project', (c) => /\b(build|webpack|vite build|esbuild|cargo build|make)\b/.test(c));
+kind('Working on GitHub', 'Worked on GitHub', (c) => /\bgh (pr|api|run|issue)\b/.test(c));
+kind('Fetching from the web', 'Fetched from the web', (c) => /\b(curl|wget)\b/.test(c));
+kind('Looking through files', 'Looked through files', (c) => /^\s*(ls|cat|head|tail|sed -n|rg|grep|find|wc)\b/.test(c));
+
+/** A shell command in a few words: what kind of work, not the command line; in the past once it has finished. */
+export function commandWords(command: string, done = false): string {
   const c = command.toLowerCase();
-  if (/\b(vitest|jest|pytest|mocha|playwright|go test|cargo test|npm (run )?test|pnpm (run )?test|yarn test|bun test)\b/.test(c)) return 'Running tests';
-  if (/\b(eslint|prettier|ruff|tsc|lint|typecheck|mypy)\b/.test(c)) return 'Checking the code';
-  if (/\b(npm|pnpm|yarn|bun) (i|install|add|ci)\b|\bpip install\b|\bbrew install\b|\bapt(-get)? install\b/.test(c)) return 'Installing packages';
-  // git first: a commit message can say "make" or "build". A git command starts the line or follows
-  // a separator (; & | or a newline), maybe after sudo, env assignments and options such as -C dir.
-  const git = (verbs: string) => new RegExp(`(^|[;&|\\n])\\s*(sudo\\s+)?([a-z_][a-z0-9_]*=\\S*\\s+)*git(\\s+-c\\s+\\S+|\\s+-C\\s+\\S+|\\s+--?[a-z-]+(=\\S+)?)*\\s+(${verbs})\\b`, 'i');
-  if (git('push|pull|fetch').test(c)) return 'Syncing with GitHub';
-  if (git('commit|add|merge|rebase|checkout|switch').test(c)) return 'Saving its work in git';
-  if (/\b(build|webpack|vite build|esbuild|cargo build|make)\b/.test(c)) return 'Building';
-  if (/\bgh (pr|api|run|issue)\b/.test(c)) return 'Working on GitHub';
-  if (/\b(curl|wget)\b/.test(c)) return 'Fetching from the web';
-  if (/^\s*(ls|cat|head|tail|sed -n|rg|grep|find|wc)\b/.test(c)) return 'Looking through files';
-  return 'Running a command';
+  const k = COMMANDS.find((x) => x.test(c));
+  return k ? (done ? k.done : k.now) : done ? 'Ran a command' : 'Running a command';
 }
 
-/** One item in plain words. */
-export function itemWords(item: Record<string, unknown>): string | null {
+/** "+30 -2" for an edit's added and removed lines, when Cloudroom counted them. */
+function diffWords(changes: { diffStats?: { added?: unknown; removed?: unknown } }[]): string {
+  const stats = changes.map((c) => c.diffStats).filter((d): d is { added?: unknown; removed?: unknown } => !!d);
+  if (!stats.length) return '';
+  const added = stats.reduce((n, d) => n + (Number(d.added) || 0), 0);
+  const removed = stats.reduce((n, d) => n + (Number(d.removed) || 0), 0);
+  return ` +${added}${removed || changes.some((c) => c.diffStats && (c as { kind?: unknown }).kind !== 'add') ? ` -${removed}` : ''}`;
+}
+
+/** Whether an item has finished, by its own status (Cloudroom: pending, completed, failed, interrupted). */
+function finished(item: Record<string, unknown>): boolean {
+  return item.status === 'completed' || item.status === 'failed' || item.status === 'interrupted';
+}
+
+/** One item in plain words: what it is doing, or (done) what it did. */
+export function itemWords(item: Record<string, unknown>, done = false): string | null {
+  const words = itemText(item, done);
+  if (!words || !done) return words;
+  if (item.status === 'failed') return `${words} (failed)`;
+  if (item.status === 'interrupted') return `${words} (stopped)`;
+  return words;
+}
+
+function itemText(item: Record<string, unknown>, done: boolean): string | null {
+  const pick = (now: string, then: string) => (done ? then : now);
   switch (item.type) {
     case 'commandExecution':
-      return commandWords(String(item.command ?? ''));
+      return commandWords(String(item.command ?? ''), done);
     case 'fileChange': {
-      const changes = Array.isArray(item.changes) ? (item.changes as { path?: unknown }[]) : [];
-      if (changes.length === 1) return `Editing ${base(changes[0]!.path)}`;
-      return changes.length ? `Editing ${changes.length} files` : 'Editing files';
+      const changes = Array.isArray(item.changes) ? (item.changes as { path?: unknown; kind?: unknown; diffStats?: { added?: unknown; removed?: unknown } }[]) : [];
+      if (!done) return changes.length === 1 ? `Editing ${base(changes[0]!.path)}` : changes.length ? `Editing ${changes.length} files` : 'Editing files';
+      const verb = changes.length === 1 && changes[0]!.kind === 'add' ? 'Created' : changes.length === 1 && changes[0]!.kind === 'delete' ? 'Deleted' : 'Edited';
+      const what = changes.length === 1 ? base(changes[0]!.path) : changes.length ? `${changes.length} files` : 'files';
+      return `${verb} ${what}${verb === 'Deleted' ? '' : diffWords(changes)}`;
     }
     case 'fileRead':
-      return item.path ? `Reading ${base(item.path)}` : 'Reading files';
+      return item.path ? `${pick('Reading', 'Read')} ${base(item.path)}` : pick('Reading files', 'Read files');
     case 'search':
-      return 'Searching the code';
+      return pick('Searching the code', 'Searched the code');
     case 'webSearch':
-      return 'Searching the web';
+      return pick('Searching the web', 'Searched the web');
     case 'webFetch':
-      return 'Reading a web page';
+      return pick('Reading a web page', 'Read a web page');
     case 'toolCall': {
       const tool = String(item.tool ?? '').replace(/^mcp__[^_]+__/, '').replace(/[_-]+/g, ' ').trim();
-      return tool ? `Using ${tool}` : 'Using a tool';
+      return tool ? `${pick('Using', 'Used')} ${tool}` : pick('Using a tool', 'Used a tool');
     }
     case 'reasoning':
-      return 'Thinking';
+      return pick('Thinking', 'Thought it through');
     case 'agentMessage':
-      return 'Writing a reply';
+      return pick('Writing a reply', 'Wrote a reply');
     case 'plan':
     case 'planSteps':
-      return 'Planning';
+      return pick('Planning', 'Made a plan');
     case 'delegation':
-      return item.label ? `Working with a helper on ${String(item.label)}` : 'Working with a helper';
+      return item.label ? `${pick('Working', 'Worked')} with a helper on ${String(item.label)}` : pick('Working with a helper', 'Worked with a helper');
     case 'contextCompaction':
-      return 'Making room in its memory';
+      return pick('Making room in its memory', 'Made room in its memory');
     case 'imageView':
-      return 'Looking at an image';
+      return pick('Looking at an image', 'Looked at an image');
     case 'imageGeneration':
-      return 'Making an image';
+      return pick('Making an image', 'Made an image');
     case 'backgroundTask':
-      return 'Running a background task';
+      return pick('Running a background task', 'Ran a background task');
     default:
       return null;
   }
@@ -95,13 +127,22 @@ function shortText(text: string, max = 90): string {
   return line.length > max ? `${line.slice(0, max).replace(/\s+\S*$/, '')}…` : line;
 }
 
-/** A thread's live state from its newest item events (any order; newest wins). */
+/**
+ * A thread's live state from its newest item events (any order; newest wins). An item has finished
+ * once Cloudroom says so: its item/completed event, its own status, or the end of its turn
+ * (turn/completed). A finished item is never said as still going.
+ */
 export function liveFrom(events: ItemEvent[]): ThreadLive {
+  const turnEnd = events.filter((e) => e?.type === 'turn/completed').reduce((m, e) => Math.max(m, e.seq ?? 0), -Infinity);
   const rows = events.filter((e) => e?.data?.item && typeof e.data.item.id === 'string').sort((a, b) => (b.seq ?? 0) - (a.seq ?? 0));
-  const done = new Set(rows.filter((e) => e.type === 'item/completed').map((e) => String(e.data!.item!.id)));
-  // What it is doing: the newest item that started and hasn't completed, else the newest one that finished.
-  const open = rows.find((e) => e.type === 'item/started' && !done.has(String(e.data!.item!.id)) && itemWords(e.data!.item!) !== null);
-  const last = open ?? rows.find((e) => e.type === 'item/completed' && e.data!.item!.type !== 'userMessage' && itemWords(e.data!.item!) !== null);
+  // Each item's newest event: what it last said about itself.
+  const newest = new Map<string, ItemEvent>();
+  for (const e of rows) if (!newest.has(String(e.data!.item!.id))) newest.set(String(e.data!.item!.id), e);
+  const isDone = (e: ItemEvent) => e.type === 'item/completed' || finished(e.data!.item!) || (e.seq ?? 0) < turnEnd;
+  const items = [...newest.values()].filter((e) => e.data!.item!.type !== 'userMessage' && itemWords(e.data!.item!) !== null);
+  // What it is doing: the newest item still going, else the newest one that finished.
+  const open = items.find((e) => !isDone(e));
+  const last = open ?? items.find((e) => isDone(e));
   const planItem = rows.find((e) => e.data!.item!.type === 'planSteps')?.data?.item;
   let step: ThreadLive['step'] = null;
   if (planItem && Array.isArray(planItem.steps) && planItem.steps.length) {
@@ -111,22 +152,24 @@ export function liveFrom(events: ItemEvent[]): ThreadLive {
     if (i >= 0) step = { n: i + 1, of: steps.length, text: shortText(String(steps[i]!.step ?? ''), 70) };
   }
   const reply = rows.find((e) => e.data!.item!.type === 'agentMessage' && typeof e.data!.item!.text === 'string' && String(e.data!.item!.text).trim());
-  const feed: ThreadLive['feed'] = [];
-  const seen = new Set<string>();
-  for (const e of rows) {
+  const feed: (ThreadLive['feed'][number] & { reads?: number })[] = [];
+  for (const e of items) {
     const item = e.data!.item!;
-    const id = String(item.id);
-    if (seen.has(id) || item.type === 'userMessage') continue;
-    seen.add(id);
+    const done = isDone(e);
     const said = item.type === 'agentMessage' && typeof item.text === 'string' && item.text.trim() ? `Said: ${shortText(item.text)}` : null;
-    const text = said ?? itemWords(item);
-    if (!text) continue;
-    feed.push({ id, text, at: e.createdAt ?? null, active: e.type === 'item/started' && !done.has(id) });
+    // Files read one after another are one line: "Read 3 files".
+    const prev = feed[feed.length - 1];
+    if (item.type === 'fileRead' && done && item.status !== 'failed' && prev?.reads) {
+      prev.reads += 1;
+      prev.text = `Read ${prev.reads} files`;
+      continue;
+    }
     if (feed.length >= 12) break;
+    feed.push({ id: String(item.id), text: said ?? itemWords(item, done)!, at: e.createdAt ?? null, active: !done, ...(item.type === 'fileRead' && done && item.status !== 'failed' ? { reads: 1 } : {}) });
   }
   return {
-    feed,
-    doing: last ? itemWords(last.data!.item!) : null,
+    feed: feed.map(({ reads: _reads, ...f }) => f),
+    doing: last ? itemWords(last.data!.item!, isDone(last)) : null,
     active: !!open,
     at: last?.createdAt ?? null,
     step,

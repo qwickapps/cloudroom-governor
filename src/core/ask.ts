@@ -4,6 +4,7 @@
 
 import { propose, ChangeError, type ChangeRecord } from './changes.js';
 import type { GovernorCore } from './governor.js';
+import { machineNames, nameMachines, poolWords } from './machines.js';
 import { usePct, windowWords } from './quota.js';
 import { explain, pools } from './insight.js';
 import { laneLabel, PRIORITY_NAMES, SETTING_LABELS } from './labels.js';
@@ -95,7 +96,7 @@ export function context(core: GovernorCore): string {
     );
   }
   lines.push('', 'Pools (what each lane spends):');
-  for (const pool of pools(core)) lines.push(`- ${pool.key}: ${pool.note}; lanes ${pool.lanes.map((l) => l.id).join(', ')}; ${pool.running} running`);
+  for (const pool of pools(core)) lines.push(`- ${poolWords(pool.key, core.machines)}: ${pool.note}; lanes ${pool.lanes.map((l) => l.id).join(', ')}; ${pool.running} running${pool.hosts.some((h) => h !== '') ? `; read on ${machineNames(pool.hosts, core.machines)}` : ''}`);
   lines.push('', 'Model sources (where harness models are spent; a harness like OpenCode or Hermes is only a route):');
   for (const u of listSources(core.db)) lines.push(`- ${u.source.id} "${sourceLabel(u.source.id)}": ${u.source.kind}${u.source.quota_provider ? ` (${u.source.quota_provider} account)` : ''}; used through ${u.routes.map((r) => r.provider).join(', ') || 'nothing yet'}`);
   lines.push('', 'Presets (lanes best first):');
@@ -181,7 +182,8 @@ export async function ask(core: GovernorCore, complete: Complete | null, text: s
     const f = fallbackAnswer(core, text, machine);
     return { ...f, change: null, fallback: `The model for Ask couldn't answer (${err instanceof Error ? err.message : String(err)}), so this answer comes from the governor alone.` };
   }
-  const reply = typeof out.reply === 'string' && out.reply.trim() ? out.reply.trim() : 'I have no answer for that.';
+  // A machine is named in the reply, even if the model echoed an id.
+  const reply = typeof out.reply === 'string' && out.reply.trim() ? nameMachines(out.reply.trim(), core.machines) : 'I have no answer for that.';
   const threadId = typeof out.threadId === 'string' && out.threadId ? out.threadId : null;
   const raw = out.change as { title?: Json; tradeoff?: Json; ops?: Json } | null | undefined;
   if (!raw || !Array.isArray(raw.ops) || !raw.ops.length) return { reply, change: null, threadId, fallback: null };
