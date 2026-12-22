@@ -1,5 +1,5 @@
 import { useBbNavigate } from '@cloudroom-dev/plugin-sdk/app';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import type { ThreadLive } from '../core/activity.js';
 import type { ChangeOp, ChangeRecord } from '../core/changes.js';
 import type { Explanation } from '../core/insight.js';
@@ -20,6 +20,40 @@ function whereWords(t: { provider: string | null; model: string | null }): strin
 }
 
 /** One plain line for a thread Optimus holds: how long it has waited for room, or worked. */
+/**
+ * The thread list's scroller: a named region the keyboard can reach, with a visible "more below" button while
+ * rows are out of sight, so a long list never looks cut off.
+ */
+function ScrollRegion({ label, children }: { label: string; children: ReactNode }) {
+  const box = useRef<HTMLDivElement>(null);
+  const [more, setMore] = useState(false);
+  const measure = () => {
+    const el = box.current;
+    if (el) setMore(el.scrollHeight - el.scrollTop - el.clientHeight > 4);
+  };
+  useEffect(() => {
+    measure();
+    const el = box.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    if (el.firstElementChild) ro.observe(el.firstElementChild);
+    return () => ro.disconnect();
+  });
+  return (
+    <div className="op-thread-scroll-wrap">
+      <div ref={box} className="op-thread-scroll" data-testid="thread-list-scroll" role="region" aria-label={label} tabIndex={0} onScroll={measure}>
+        {children}
+      </div>
+      {more && (
+        <button type="button" className="op-more-below" onClick={() => box.current?.scrollTo({ top: box.current.scrollHeight, behavior: 'smooth' })}>
+          ↓ More threads below
+        </button>
+      )}
+    </div>
+  );
+}
+
 export function heldLine(t: { governed: string | null; since: number | null; provider: string | null; model: string | null }, now: number): string | null {
   if (!t.governed || t.since === null) return null;
   const span = forWords(now - t.since);
@@ -331,7 +365,8 @@ export function Threads({ go, selected }: { go: Go; selected: string | null }) {
               Thread queue
             </h2>
             <span className="op-muted">
-              {matches.length === rows.length ? (all.data.more ? `The ${rows.length} newest threads` : `${rows.length} ${rows.length === 1 ? 'thread' : 'threads'}`) : `${matches.length} of ${rows.length}`} · {rows.filter((t) => ['waiting', 'running', 'stopping'].includes(stateOf(t))).length} busy
+              {matches.length === rows.length ? (all.data.more ? `The ${rows.length} newest threads` : `${rows.length} ${rows.length === 1 ? 'thread' : 'threads'}`) : `${matches.length} of ${rows.length}`}
+              {(['running', 'waiting', 'stopping', 'failed'] as const).map((k) => [k, rows.filter((t) => stateOf(t) === k).length] as const).filter(([, n]) => n > 0).map(([k, n]) => ` · ${n} ${k}`)}
             </span>
           </div>
           <label className="op-field">
@@ -361,7 +396,7 @@ export function Threads({ go, selected }: { go: Go; selected: string | null }) {
               )}
             </p>
           )}
-          <div className="op-thread-scroll" data-testid="thread-list-scroll">
+          <ScrollRegion label="Thread list, scrolls">
           <ul className="op-stack op-queue-list" style={{ gap: 6 }} aria-label="Threads, live">
             {groups.map((g) => {
               const kids = g.rows.length - 1;
@@ -436,7 +471,7 @@ export function Threads({ go, selected }: { go: Go; selected: string | null }) {
               );
             })}
           </ul>
-          </div>
+          </ScrollRegion>
         </Card>
         <div className="op-stack-lg op-split-detail">
           {pick && (
