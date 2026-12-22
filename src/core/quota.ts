@@ -1,4 +1,4 @@
-import { paceLine, windowLength, type PaceLine } from './pace.js';
+import { paceLine, windowLength, windowLengthMs, type PaceLine } from './pace.js';
 import { globMatch } from './policies.js';
 import type { DB } from './schema.js';
 import type { GovernorSettings } from './settings.js';
@@ -309,9 +309,12 @@ function dayWindowState(db: DB, provider: string): WindowState | null {
     // unknown length has none.
     const len = windowLength(r.label, r.accepted_resets_at) ?? 0;
     if (len < 2 * DAY) continue;
-    if (len > bestLen) {
+    // A window whose label gives its length (the week) outranks one whose month is only read from
+    // its reset (Copilot's), so an account that reports both is still capped by the week.
+    const rank = (windowLengthMs(r.label) !== null ? 1e15 : 0) + len;
+    if (rank > bestLen) {
       best = r;
-      bestLen = len;
+      bestLen = rank;
     }
   }
   return best;

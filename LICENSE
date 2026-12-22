@@ -5,19 +5,23 @@ It is licensed under the **PolyForm Shield License 1.0.0** (SPDX: `PolyForm-Shie
 
 ## Summary
 
-- **Free to use** for any purpose that does not compete with QwickApps
-- **Source code available** to read, learn from and change for your own use
-- **Cannot be used** to build or offer a product that competes with Optimus or QwickApps
-- **Cannot be redistributed** in a competing product
-- **Pass it on with its notices:** anyone you give a copy to also gets the licence text, the
-  contributor names and the source code
-- **Cannot be revoked** by a contributor; it ends only as the licence says (Excuse, Defensive
-  Termination)
+This is a plain-words summary. The licence text decides.
+
+- **Use, copy and change** Optimus for any permitted purpose: anything that does not compete
+  with QwickApps or Optimus (the Noncompete clause)
+- **Not allowed:** providing a product that competes with Optimus or QwickApps's other products,
+  or that you make from it
+- **Passing it on:** you may distribute it only under the licence, and anyone you give a copy to
+  gets the licence text and the notices (the Required Notice line)
+- **Patent licence** from the licensor for the software, with a defence clause
+- **A violation** ends your licences unless you put it right within 32 days of notice
+- **No warranty and no liability** (the No Liability clause)
 
 ## Full License Text
 
-See [LICENSE-POLYFORM-SHIELD.txt](./LICENSE-POLYFORM-SHIELD.txt) for the complete terms, the
-canonical text, and [LICENSE-NOTES.md](./LICENSE-NOTES.md) for QwickApps's notes on what competing
+See [LICENSE-POLYFORM-SHIELD.txt](./LICENSE-POLYFORM-SHIELD.txt) for the complete terms: the unmodified
+text of PolyForm Shield License 1.0.0 (https://polyformproject.org/licenses/shield/1.0.0), followed by the
+Required Notice line. [LICENSE-NOTES.md](./LICENSE-NOTES.md) has QwickApps's notes on what competing
 means for Optimus (notes, not part of the licence). The Optimus Terms of Use and Privacy Policy come with
 the plugin too (Terms and Privacy, in the footer of every Optimus page).
 

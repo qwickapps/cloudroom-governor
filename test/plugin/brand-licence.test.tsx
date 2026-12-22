@@ -22,8 +22,8 @@ const root = join(import.meta.dirname, '..', '..');
 const read = (rel: string) => readFileSync(join(root, rel), 'utf8');
 const pkg = JSON.parse(read('package.json')) as Record<string, unknown> & { room: { branding: { icon: string; experimental_icons?: Record<string, string> } } };
 
-/** The PolyForm Shield text of qwickapps/cms 4d8117b LICENSE, up to its interpretation notes. */
-const CANONICAL = { length: 2373, sha256: 'a5230a3d5baf05cc4b87da0a28aceaf1ec5ef9b0b8cc8755e27aa330a5153183' };
+/** The PolyForm Shield License 1.0.0 as polyformproject/polyform-licenses publishes it (tag 1.0.0, PolyForm-Shield-1.0.0.md). */
+const CANONICAL = { length: 5748, sha256: '56328093d57c87dcf2811ddcc824caf2723a07ffc332e6fbe4f9f108a2893a91' };
 
 describe('licence (#33)', () => {
   it('package.json names the licence, the author, the repository and its issues, and stays private', () => {
@@ -35,13 +35,14 @@ describe('licence (#33)', () => {
     expect(pkg.private).toBe(true);
   });
 
-  it('ships the canonical PolyForm Shield text, as qwickapps/cms does', () => {
+  it('ships the unmodified PolyForm Shield License 1.0.0, then a Required Notice line', () => {
     const full = read('LICENSE-POLYFORM-SHIELD.txt');
-    // The whole file is the canonical text: nothing of ours is added to it.
-    expect(full.length).toBe(CANONICAL.length);
-    expect(createHash('sha256').update(full).digest('hex')).toBe(CANONICAL.sha256);
-    expect(full).not.toMatch(/Optimus/);
-    expect(full).not.toMatch(/Interpretation Notes/);
+    const head = full.slice(0, CANONICAL.length);
+    expect(createHash('sha256').update(head).digest('hex')).toBe(CANONICAL.sha256);
+    const rest = full.slice(CANONICAL.length).trim().split('\n').filter(Boolean);
+    expect(rest).toEqual(['Required Notice: Copyright 2026 Raajkumar Enterprises, LLC, doing business as QwickApps (https://qwickapps.com)']);
+    // The sections the real licence has and an earlier copy of another text lacked.
+    for (const h of ['Distribution License', 'Changes and New Works License', 'Noncompete', 'Competition', 'Violations']) expect(head).toContain('## ' + h);
   });
 
   it('keeps the notes written for Optimus apart from the licence text and says they are not the licence', () => {
