@@ -784,7 +784,7 @@ describe("what failed on Raaj's install of 0.6.5 (Dec 19)", () => {
     const list = await screen.findByRole('list', { name: 'Threads, live' });
     await within(list).findByRole('button', { name: /^Write the release notes/ });
     expect(within(list).getByRole('button', { name: /^Fix the flaky delivery test/ })).toBeTruthy();
-    expect(screen.getByText('2 threads · 1 busy')).toBeTruthy();
+    expect(screen.getByText('2 threads · 1 running')).toBeTruthy();
     // Busy first, then idle.
     const names = within(list).getAllByRole('button', { name: /^(Write|Fix)/ }).map((x) => x.textContent ?? '');
     expect(names[0]).toMatch(/^Fix/);
@@ -824,7 +824,7 @@ describe("what failed on Raaj's install of 0.6.5 (Dec 19)", () => {
   it('shows the newest-threads notice at the cap, and finds a thread past the first 200 rows by search (review of d49d066)', { timeout: 60_000 }, async () => {
     const many = Array.from({ length: 2001 }, (_, i) => ({ ...makeThreadResponse({ id: `t${i}`, title: `Thread number ${i}`, status: 'idle' }), lastActivityAt: 5000 - i }));
     await open('threads/t0', await backend({ listed: many }));
-    expect(await screen.findByText(/^The 2000 newest threads · /, {}, { timeout: 20_000 })).toBeTruthy();
+    expect(await screen.findByText(/^The 2000 newest threads/, {}, { timeout: 20_000 })).toBeTruthy();
     fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'Thread number 1234' } });
     const list = screen.getByRole('list', { name: 'Threads, live' });
     await waitFor(() => expect(within(list).getAllByRole('button', { name: /^Open / }).map((x) => x.getAttribute('aria-label'))).toEqual(['Open Thread number 1234']));
@@ -859,7 +859,7 @@ describe("what failed on Raaj's install of 0.6.5 (Dec 19)", () => {
     b.listed.push({ ...makeThreadResponse({ id: 'u2000', title: 'Job 2000', status: 'idle' }), model: null });
     expect(((await b.host.harness.callRpc('threads.all', null)) as { more: boolean }).more).toBe(true);
     await open('threads', b);
-    await screen.findByText('The 2000 newest threads · 0 busy', {}, { timeout: 8000 });
+    await screen.findByText('The 2000 newest threads', {}, { timeout: 8000 });
     fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'no such job' } });
     expect(screen.getByText('No thread matches among the 2000 newest.')).toBeTruthy();
   }, 20_000);

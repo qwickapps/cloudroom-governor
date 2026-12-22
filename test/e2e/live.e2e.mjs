@@ -643,7 +643,23 @@ try {
       await page.getByRole('list', { name: 'Machines for this thread' }).getByRole('listitem').first().waitFor();
       const fam = await page.locator('#op-family-lead > li').evaluateAll((els) => els.map((e) => ({ t: e.querySelector('.op-h3')?.textContent, h: Math.round(e.getBoundingClientRect().height), vis: getComputedStyle(e).display !== 'none' && getComputedStyle(e).visibility !== 'hidden' })));
       check(`${where}: the family shows the parent and all four subagents`, fam.length === 5 && fam.every((r) => r.h > 20 && r.vis), JSON.stringify(fam));
+      // The list scrolls, and says so: a named region the keyboard reaches, a "more below" button while rows are hidden,
+      // and the last row fully reachable at the bottom.
+      const region = page.getByRole('region', { name: 'Thread list, scrolls' });
+      const over = await region.evaluate((el) => el.scrollHeight > el.clientHeight + 4);
+      check(`${where}: the thread list is a named, focusable scrolling region`, (await region.count()) === 1 && (await region.getAttribute('tabindex')) === '0');
+      const more = page.getByRole('button', { name: /More threads below/ });
+      check(`${where}: while rows are out of sight a "More threads below" button says so`, over ? await more.isVisible() : (await more.count()) === 0, String(over));
       if (renders) await page.screenshot({ path: `${renders}/35-threads-${w}-${theme}.png`, fullPage: true });
+      if (over) {
+        await more.click();
+        await page.waitForFunction(() => { const el = document.querySelector('[data-testid="thread-list-scroll"]'); return el.scrollHeight - el.scrollTop - el.clientHeight <= 4; }, null, { timeout: 5000 });
+        const last = await region.evaluate((el) => { const lis = [...el.querySelectorAll('li')]; const r = lis[lis.length - 1].getBoundingClientRect(); const b = el.getBoundingClientRect(); return { rowBottom: Math.round(r.bottom), boxBottom: Math.round(b.bottom) }; });
+        check(`${where}: scrolled to the end, the last row shows in full`, last.rowBottom <= last.boxBottom, JSON.stringify(last));
+        check(`${where}: the button goes once the end is reached`, (await more.count()) === 0);
+        if (renders) await page.screenshot({ path: `${renders}/35-threads-end-${w}-${theme}.png`, fullPage: true });
+        await region.evaluate((el) => { el.scrollTop = 0; });
+      }
       // Keyboard: the Waiting count filters; All restores.
       const waitingBtn = counts.getByRole('button', { name: /^Waiting \d+$/ });
       await waitingBtn.focus();

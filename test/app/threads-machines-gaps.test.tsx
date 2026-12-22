@@ -69,6 +69,23 @@ describe('Threads: counts and what needs you first (#35)', () => {
     await waitFor(async () => expect((await rowNames()).length).toBeGreaterThan(3));
   });
 
+  it('says what the queue holds in states, not "busy"', async () => {
+    await open('threads', await fleet());
+    const head = (await screen.findByRole('heading', { name: 'Thread queue' })).parentElement!;
+    await waitFor(() => expect(head.textContent).toMatch(/\d+ threads/));
+    expect(head.textContent).not.toMatch(/busy/);
+    expect(head.textContent).toMatch(/3 running/);
+    expect(head.textContent).toMatch(/1 waiting/);
+  });
+
+  it('the list is a region you can reach by keyboard, named as scrolling', async () => {
+    await open('threads', await fleet());
+    const region = await screen.findByTestId('thread-list-scroll');
+    expect(region.getAttribute('role')).toBe('region');
+    expect(region.getAttribute('aria-label')).toMatch(/scrolls/i);
+    expect(region.getAttribute('tabindex')).toBe('0');
+  });
+
   it('puts what needs you first, with why, and See details selects it', async () => {
     await open('threads', await fleet());
     const attn = await screen.findByRole('region', { name: 'Needs attention' });
