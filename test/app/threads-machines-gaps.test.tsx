@@ -133,7 +133,7 @@ describe('Threads: one place for state, activity and actions (#35)', () => {
     await open('threads/notes', await fleet());
     const standing = await screen.findByRole('region', { name: 'Standing settings' });
     expect(standing.textContent).toMatch(/stay until you change them/i);
-    expect(within(standing).getByLabelText('Priority')).toBeTruthy();
+    expect(within(standing).getByRole('radiogroup', { name: 'Priority' })).toBeTruthy();
     expect(within(standing).getByLabelText('Preset')).toBeTruthy();
     expect(standing.textContent).toMatch(/who goes first/i);
     expect(standing.textContent).toMatch(/which models/i);
@@ -208,5 +208,96 @@ describe('Machines: find capacity and diagnose (#35)', () => {
     expect(within(table).getByRole('button', { name: /^Machine C, Codex: / }).textContent).toMatch(/Offline/);
     fireEvent.click(cell);
     await waitFor(() => expect(screen.getByRole('list', { name: 'Harnesses that need attention on Machine B' })).toBeTruthy());
+  });
+});
+
+describe("Copilot review of 356f707: state words and counts (#35)", () => {
+  /** Hold a thread's lease in a state, as a stale or stopping lease would be. */
+  const lease = (b: Awaited<ReturnType<typeof fleet>>, id: string, status: string) =>
+    (b.host.bb.storage.database() as { prepare: (q: string) => { run: (...a: unknown[]) => void } }).prepare(`UPDATE leases SET status = ? WHERE thread_id = ?`).run(status, id);
+  const counts = async () => {
+    const g = await screen.findByRole('group', { name: 'Show threads' });
+    return Object.fromEntries(within(g).getAllByRole('button').map((x) => { const m = /^(.*) (\d+)$/.exec(x.getAttribute('aria-label') ?? x.textContent ?? '')!; return [m[1]!.trim(), Number(m[2])]; }));
+  };
+
+  it("Cloudroom's failed status wins over a stale running lease (Threads.tsx:73-78)", async () => {
+    const b = await fleet();
+    const row = b.listed.find((t) => t.id === 'a')!;
+    row.status = 'error';
+    await open('threads', b);
+    const list = await screen.findByRole('list', { name: 'Threads, live' });
+    await waitFor(() => expect(within(list).getByRole('button', { name: /^Subagent a/ }).textContent).toMatch(/Failed/));
+    expect(within(list).getByRole('button', { name: /^Subagent a/ }).textContent).not.toMatch(/Running/);
+    const c = await counts();
+    expect(c.Failed).toBe(1);
+    expect(c.Running).toBe(2);
+  });
+
+  it('Stopping is neither counted nor filtered as Running (Threads.tsx:127-131)', async () => {
+    const b = await fleet();
+    lease(b, 'b', 'preempting');
+    await open('threads', b);
+    await waitFor(async () => expect((await counts()).Stopping).toBe(1));
+    expect((await counts()).Running).toBe(2);
+    fireEvent.click(within(await screen.findByRole('group', { name: 'Show threads' })).getByRole('button', { name: /^Running \d+$/ }));
+    await waitFor(async () => expect(await rowNames()).toEqual(['Open Subagent a', 'Open Subagent c']));
+  });
+
+  it('the state counts add up to All', async () => {
+    const b = await fleet();
+    b.listed.find((t) => t.id === 'a')!.status = 'error';
+    lease(b, 'b', 'preempting');
+    await open('threads', b);
+    await waitFor(async () => expect((await counts()).Stopping).toBe(1));
+    const { All, ...rest } = await counts();
+    expect(Object.values(rest).reduce((n, x) => n + x, 0)).toBe(All);
+  });
+});
+
+describe('the rest of the #29 preview (#35)', () => {
+  it('filters by Subagents and by machine, and Group by parent turns families off and on', async () => {
+    await open('threads', await fleet());
+    const chips = await screen.findByRole('group', { name: 'Filter threads' });
+    fireEvent.click(within(chips).getByRole('button', { name: 'Subagents' }));
+    expect(within(chips).getByRole('button', { name: 'Subagents' }).getAttribute('aria-pressed')).toBe('true');
+    await waitFor(async () => expect((await rowNames()).sort()).toEqual(['Open Subagent a', 'Open Subagent b', 'Open Subagent c', 'Open Subagent d']));
+    fireEvent.click(within(chips).getByRole('button', { name: 'Subagents' }));
+    fireEvent.click(within(chips).getByRole('button', { name: 'On Machine B' }));
+    await waitFor(async () => expect(await rowNames()).toEqual(['Open Draft the release notes']));
+    fireEvent.click(within(chips).getByRole('button', { name: 'On Machine B' }));
+    const group = within(chips).getByRole('button', { name: 'Group by parent' });
+    expect(group.getAttribute('aria-pressed')).toBe('true');
+    expect(screen.getAllByRole('button', { name: /^Family: / }).length).toBe(1);
+    fireEvent.click(group);
+    expect(group.getAttribute('aria-pressed')).toBe('false');
+    await waitFor(() => expect(screen.queryAllByRole('button', { name: /^Family: / })).toHaveLength(0));
+    expect((await rowNames()).length).toBe(7);
+  });
+
+  it('sets priority with radios in Standing settings', async () => {
+    const b = await fleet();
+    await open('threads/notes', b);
+    const standing = await screen.findByRole('region', { name: 'Standing settings' });
+    const group = within(standing).getByRole('radiogroup', { name: 'Priority' });
+    expect(within(group).getAllByRole('radio').map((r) => (r as HTMLInputElement).value)).toEqual(['0', '1', '2', '3']);
+    fireEvent.click(within(group).getByRole('radio', { name: /^Urgent/ }));
+    await waitFor(async () => expect((await b.rpc['threads.explain']({ threadId: 'notes' })).priority).toBe(0));
+    await waitFor(() => expect((within(group).getByRole('radio', { name: /^Urgent/ }) as HTMLInputElement).checked).toBe(true));
+  });
+
+  it("the selected thread's header says its real state, where it runs and when it was last active", async () => {
+    await open('threads/ask', await fleet());
+    const head = (await screen.findByRole('heading', { level: 2, name: 'Migrate the auth tokens' })).closest('section')!;
+    expect(head.textContent).toMatch(/Needs you/);
+    expect(head.textContent).toMatch(/Machine A/);
+    expect(head.textContent).toMatch(/active .* ago|active just now/i);
+  });
+
+  it("puts the thread's activity and its actions side by side (two regions)", async () => {
+    await open('threads/notes', await fleet());
+    const split = await screen.findByTestId('thread-detail-columns');
+    expect(within(split).getByRole('region', { name: 'Activity' })).toBeTruthy();
+    const actions = within(split).getByRole('region', { name: 'Actions' });
+    for (const n of ['Standing settings', 'Where it runs', 'Model', 'Clean up']) expect(within(actions).getByRole('region', { name: n })).toBeTruthy();
   });
 });
