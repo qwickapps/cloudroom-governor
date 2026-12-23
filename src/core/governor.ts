@@ -394,11 +394,7 @@ export class GovernorCore {
       if (step.kind === 'emergency-only' && (!kind || kind === 'api' || kind === 'unknown')) return { permits: false, why: `${step.label}: it can spend money and no budget key is mapped to ${src ?? 'it'}` };
       return { permits: true };
     }
-<<<<<<< HEAD
-    const status = keyStatus(key, getReading(this.db, key.id), now, { inflight: this.keyInflight(key), staleMs: settings.quota_stale_ms });
-=======
     const status = keyStatus(key, effectiveReading(this.db, key, now), now, { inflight: this.keyInflight(key, input.threadId), staleMs: settings.quota_stale_ms });
->>>>>>> feat/paid-budgets-routes
     return { permits: status.admits, why: status.reason };
   }
 
