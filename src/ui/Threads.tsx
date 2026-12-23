@@ -262,12 +262,16 @@ export function Threads({ go, selected }: { go: Go; selected: string | null }) {
     .filter((h) => h.name)
     .sort((a, b) => a.name.localeCompare(b.name));
   // Each top-level thread with its family, in the order families() gives.
-  const groups: { root: ListedRow; rows: { row: ListedRow; depth: number }[]; waiting: number }[] = [];
+  const groups: { root: ListedRow; rows: { row: ListedRow; depth: number }[]; waiting: number; rootWaiting: boolean }[] = [];
   for (const item of shown) {
-    if (item.depth === 0 || !groups.length) groups.push({ root: item.row, rows: [], waiting: 0 });
+    if (item.depth === 0 || !groups.length) groups.push({ root: item.row, rows: [], waiting: 0, rootWaiting: false });
     const g = groups[groups.length - 1]!;
     g.rows.push(item);
-    if (item.row.governed === 'waiting') g.waiting++; // the top thread too: a folded family shows no row to say it waits
+    if (item.row.governed === 'waiting') {
+      // The top thread counts too (a folded family shows no row to say it waits), but apart, so the number never reads as a subagent count.
+      if (item.depth > 0) g.waiting++;
+      else g.rootWaiting = true;
+    }
   }
   const titles = new Map(rows.map(t => [t.id, shortTitle(t.title)]));
   const live = useThreadLive(matches.slice(0, 40).map(row => row.id));
@@ -459,7 +463,7 @@ export function Threads({ go, selected }: { go: Go; selected: string | null }) {
                       <span className="op-grow op-wrap">Family: {rootName}</span>
                       <span className="op-muted op-small">
                         {kids} {kids === 1 ? 'subagent' : 'subagents'}
-                        {g.waiting ? `, ${g.waiting} waiting` : ''}
+                        {g.waiting ? `, ${g.waiting} waiting` : ''}{g.rootWaiting ? ', top thread waiting' : ''}
                       </span>
                     </button>
                   )}

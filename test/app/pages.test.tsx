@@ -341,9 +341,10 @@ describe('thread families (#19)', () => {
     expect(waiting).toHaveLength(1);
     await open('threads', b);
     const toggle = await screen.findByRole('button', { name: /^Family: Late lead/ });
-    expect(toggle.textContent).toContain('1 subagent, 1 waiting');
+    expect(toggle.textContent).toContain('1 subagent, top thread waiting');
+    expect(toggle.textContent).not.toMatch(/, 1 waiting/); // never reads as a subagent count
     fireEvent.click(toggle);
-    expect(toggle.textContent).toContain('1 subagent, 1 waiting');
+    expect(toggle.textContent).toContain('1 subagent, top thread waiting');
   });
 
   it('shows matches and their ancestors while searching, and clearing restores each family as it was', async () => {
