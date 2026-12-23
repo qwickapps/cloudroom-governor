@@ -33,7 +33,7 @@ import { getSettings, type GovernorSettings } from './settings.js';
 import { accountWords, machineName, type MachineRef } from './machines.js';
 import { providerLabel } from './labels.js';
 import { repointRemovedHarnesses } from './repoint.js';
-import { getSource, noteSource, noteSourcesFor, sourceOf } from './upstreams.js';
+import { getSource, isAcpProvider, noteSource, noteSourcesFor, sourceOf } from './upstreams.js';
 import { effectiveReading, endKeyTurn, expireKeyTurns, getKey, keyStatus, keyTurns, listKeys, recordEstimatedSpend, startKeyTurn, type PaidKey } from './keys.js';
 import { evaluateRoute, listRoutes, routeFor, stepMatches, type LaneRef, type Route, type RouteStep } from './routes.js';
 import type { EventKind, GovernorEvent, LeaseRow, ModelPolicy, Priority, Role, ThreadClassRow, WaiterRow } from './types.js';
@@ -328,9 +328,26 @@ export class GovernorCore {
     return effectiveReading(this.db, key, now, this.keyFps);
   }
 
+  /**
+   * A harness (Pi, an ACP agent) that is sent no model runs whichever default it resolves, and that model decides who is
+   * paid. When the thread ran before on this provider, that model is used; otherwise it stays unknown (see `modelUnknown`).
+   */
+  private withKnownModel(input: DispatchInput): DispatchInput {
+    if (input.model?.trim() || !isAcpProvider(input.providerId)) return input;
+    const row = this.db.prepare(`SELECT provider, model FROM thread_class WHERE thread_id = ?`).get(input.threadId) as { provider: string | null; model: string | null } | undefined;
+    return row?.provider === input.providerId && row.model?.trim() ? { ...input, model: row.model } : input;
+  }
+
+  /** A harness with no known model while a paid key or a pay-per-use source exists: what it would spend cannot be told. */
+  private modelUnknown(input: DispatchInput): boolean {
+    if (input.model?.trim() || !isAcpProvider(input.providerId)) return false;
+    return listKeys(this.db).length > 0 || !!this.db.prepare(`SELECT 1 FROM upstreams WHERE kind = 'api' LIMIT 1`).get();
+  }
+
   /** Whether a route or a paid key can decide this message: when that cannot be checked, the message must wait. */
   eligibilityGoverned(input: DispatchInput): boolean {
     if (this.routeOf(input)) return true;
+    if (this.modelUnknown(input)) return true;
     const src = this.laneSource(input.providerId, input.model);
     if (src && listKeys(this.db).some((k) => k.source === src)) return true;
     return !!src && getSource(this.db, src)?.kind === 'api';
@@ -486,6 +503,7 @@ export class GovernorCore {
    * never starts without that key's budget (a stale, missing, ambiguous or spent key holds it, even for P0).
    */
   private paidGate(input: DispatchInput, now: number, settings: GovernorSettings): string | null {
+    if (this.modelUnknown(input)) return `${input.providerId} has no model chosen yet, so Optimus cannot tell which source it would pay and holds it while a paid key or pay-per-use source exists`;
     const lane = { provider: input.providerId, model: input.model };
     const src = this.laneSource(lane.provider, lane.model);
     if (!src || !listKeys(this.db).some((k) => k.source === src)) return null;
@@ -543,7 +561,8 @@ export class GovernorCore {
     return this.permissionModes.get(threadId) ?? null;
   }
 
-  private async decideNow(input: DispatchInput): Promise<Decision> {
+  private async decideNow(raw: DispatchInput): Promise<Decision> {
+    const input = this.withKnownModel(raw);
     const now = this.clock.now();
     const settings = this.settings();
     if (input.permissionMode) this.permissionModes.set(input.threadId, input.permissionMode);

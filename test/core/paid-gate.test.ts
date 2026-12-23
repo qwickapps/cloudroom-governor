@@ -345,4 +345,49 @@ describe('paid keys hold on every path', () => {
     setRoute(w.db, { id: 'r', label: 'Route', project: 'proj-a', exclusive: true, steps: [{ label: 'router', kind: 'normal', provider: 'acp-hermes', key_id: 'k2' }] }, w.clock.t);
     expect(await w.go('h2', 'acp-hermes', { model: 'openrouter:vendor/model-x' })).toMatch(/pays for someone-else, not openrouter/);
   });
+
+  describe('a harness sent no model (Director check)', () => {
+    function harness() {
+      const w = world();
+      upsertPolicy(w.db, { id: 'p-acp', display_name: 'p-acp', provider: 'acp-hermes', model_pattern: '*', max_concurrent: 4, reserved_slots: 0 }, w.clock.t);
+      return w;
+    }
+    it('30: with no model resolved and a paid key that could apply, it holds, P0 included; a free model is the control', async () => {
+      const w = harness();
+      setKey(w.db, { id: 'k', label: 'Router key', source: 'openrouter', daily_usd: 5, turn_reserve_usd: 0.1, reader: 'none' }, w.clock.t);
+      w.fresh({ usage_daily: 5 });
+      w.core.setThreadPriority('p0', 0, 'director');
+      expect(await w.go('p0', 'acp-hermes', { model: null })).toMatch(/no model chosen yet/);
+      // The control: an explicit free model on an unkeyed source runs.
+      expect(await w.go('free', 'acp-hermes', { model: 'freevendor/model-a:free' })).toBeNull();
+      // And with no paid key or pay-per-use source anywhere, an omitted model is not held.
+      const none = harness();
+      expect(await none.go('plain', 'acp-hermes', { model: null })).toBeNull();
+    });
+    it('31: a thread that already ran on a model keeps it when the model is omitted, so a spent key holds it', async () => {
+      const w = harness();
+      setKey(w.db, { id: 'k', label: 'Router key', source: 'openrouter', daily_usd: 5, turn_reserve_usd: 0.1, reader: 'none' }, w.clock.t);
+      w.fresh();
+      w.core.setThreadPriority('t', 0, 'director');
+      expect(await w.go('t', 'acp-hermes', { model: 'openrouter/vendor/model-x' })).toBeNull();
+      await w.core.threadEnded('t', 'thread idle');
+      w.fresh({ usage_daily: 5 });
+      expect(await w.go('t', 'acp-hermes', { model: null })).toMatch(/Router key.*daily cap/);
+    });
+  });
+
+  it('32: join-turn cannot start work: it proceeds with a spent key at P0 and takes no slot, reserve, lane or queue place', async () => {
+    const w = world();
+    setKey(w.db, { id: 'k', label: 'Key', source: 'pay-api', daily_usd: 1, turn_reserve_usd: 0.4, reader: 'none' }, w.clock.t);
+    w.fresh({ usage_daily: 1 });
+    w.core.setThreadPriority('j', 0, 'director');
+    const count = (t: string) => (w.db.prepare(`SELECT COUNT(*) AS n FROM ${t}`).get() as { n: number }).n;
+    const before = ['leases', 'key_turns', 'turn_lanes', 'waiters', 'key_spend'].map(count);
+    w.clock.advance(MIN);
+    const d = await w.core.decide(input('j', { providerId: 'pay-api', model: 'model-x', projectId: 'proj-a', attempt: 'join-turn' }));
+    expect(d.action).toBe('proceed');
+    expect(['leases', 'key_turns', 'turn_lanes', 'waiters', 'key_spend'].map(count)).toEqual(before);
+    // The same message as a start is held: a join is not a way around the cap.
+    expect(await w.go('j', 'pay-api')).toMatch(/daily cap/);
+  });
 });
