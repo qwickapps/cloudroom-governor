@@ -34,7 +34,7 @@ import { accountWords, machineName, type MachineRef } from './machines.js';
 import { providerLabel } from './labels.js';
 import { repointRemovedHarnesses } from './repoint.js';
 import { getSource, noteSource, noteSourcesFor, sourceOf } from './upstreams.js';
-import { getKey, getReading, keyStatus, type PaidKey } from './keys.js';
+import { getKey, getReading, keyStatus, listKeys, recordEstimatedSpend, type PaidKey } from './keys.js';
 import { evaluateRoute, routeFor, stepMatches, type LaneRef, type Route, type RouteStep } from './routes.js';
 import type { EventKind, GovernorEvent, LeaseRow, ModelPolicy, Priority, Role, ThreadClassRow, WaiterRow } from './types.js';
 
@@ -322,7 +322,7 @@ export class GovernorCore {
     const rows = this.db
       .prepare(`SELECT c.provider, c.model, c.host_id, c.project_id FROM leases l JOIN thread_class c ON c.thread_id = l.thread_id WHERE l.status = 'running'`)
       .all() as { provider: string | null; model: string | null; host_id: string | null; project_id: string | null }[];
-    return rows.filter((r) => r.provider && sourceOf(r.provider, r.model) === key.source && (key.machine === null || r.host_id === key.machine) && (key.project === null || r.project_id === key.project)).length;
+    return rows.filter((r) => r.provider && (sourceOf(r.provider, r.model) ?? r.provider) === key.source && (key.machine === null || r.host_id === key.machine) && (key.project === null || r.project_id === key.project)).length;
   }
 
   private routeState(input: DispatchInput, step: RouteStep, priority: Priority, now: number, settings: GovernorSettings, presetLanesList: Lane[] | null): { capable: boolean; room: boolean; why: string | null } {
@@ -2368,9 +2368,21 @@ export class GovernorCore {
     const policies = this.threadPolicies(threadId);
     this.db.transaction(() => {
       if (delta > 0) for (const p of policies.length ? policies : [row.policy_id]) this.recordUsage(p, threadId, row.role, delta, now);
+      if (delta > 0) this.noteKeySpend(threadId, delta, now);
       if (counted !== row.tokens_seen) this.db.prepare(`UPDATE thread_tokens SET tokens_seen = ?, updated_at = ? WHERE thread_id = ?`).run(counted, now, threadId);
     })();
     return delta;
+  }
+
+  /** Tokens a thread just used, as estimated spend on the paid key (with an estimate reader) that pays for its lane. */
+  private noteKeySpend(threadId: string, tokens: number, at: number): void {
+    const c = this.db.prepare(`SELECT provider, model, host_id, project_id FROM thread_class WHERE thread_id = ?`).get(threadId) as { provider: string | null; model: string | null; host_id: string | null; project_id: string | null } | undefined;
+    if (!c?.provider) return;
+    // A native provider is its own source (claude-code pays for claude-code); a harness model is paid by the source in its id.
+    const src = sourceOf(c.provider, c.model) ?? c.provider;
+    for (const k of listKeys(this.db)) {
+      if (k.enabled && k.reader === 'estimate' && k.source === src && (k.machine === null || k.machine === c.host_id) && (k.project === null || k.project === c.project_id)) recordEstimatedSpend(this.db, k.id, tokens, at);
+    }
   }
 
   recordUsage(policyId: string, threadId: string, role: string, tokens: number, at = this.clock.now()): void {

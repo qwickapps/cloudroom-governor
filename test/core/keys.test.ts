@@ -2,7 +2,8 @@
 // key, no real spend, and the amounts below are examples chosen for the tests, not defaults.
 import { describe, expect, it } from 'vitest';
 import { estimateReading, getKey, getReading, keyStatus, listKeys, nextReset, parseOpenRouterKey, readOpenRouterKey, recordEstimatedSpend, saveReading, setKey, windowStart, type FetchLike, type KeyReading, type PaidKey } from '../../src/core/keys.js';
-import { memoryDb } from '../helpers.js';
+import { upsertPolicy } from '../../src/core/policies.js';
+import { input, memoryDb, setup } from '../helpers.js';
 
 const MIN = 60_000;
 const NOW = Date.UTC(2026, 11, 23, 15, 30); // Wednesday
@@ -161,5 +162,23 @@ describe('storage', () => {
     expect(listKeys(db)).toHaveLength(1);
     expect(() => setKey(db, { id: 'x', source: 's', daily_usd: -1 }, NOW)).toThrow(/amount of USD/);
     expect(() => setKey(db, { id: 'Bad Id', source: 's' }, NOW)).toThrow(/lowercase/);
+  });
+});
+
+describe('estimated spend follows the tokens a thread uses', () => {
+  it("is recorded on the key that pays for the thread's lane, within its project scope, and nowhere else", async () => {
+    const { core, cloud, db, clock } = setup({ seed: false });
+    upsertPolicy(db, { id: 'p-pay', display_name: 'p-pay', provider: 'pay-api', model_pattern: '*', max_concurrent: 4, reserved_slots: 0 }, clock.t);
+    setKey(db, { id: 'mine', source: 'pay-api', reader: 'estimate', price_per_mtok_usd: 10, project: 'proj-a', daily_usd: 5 }, clock.t);
+    setKey(db, { id: 'other-project', source: 'pay-api', reader: 'estimate', price_per_mtok_usd: 10, project: 'proj-b', daily_usd: 5 }, clock.t);
+    setKey(db, { id: 'other-source', source: 'someone-else', reader: 'estimate', price_per_mtok_usd: 10, daily_usd: 5 }, clock.t);
+    cloud.tokens.set('t1', 0);
+    await core.decide(input('t1', { providerId: 'pay-api', model: 'model-x', projectId: 'proj-a' }));
+    cloud.tokens.set('t1', 200_000);
+    await core.tick();
+    // 200,000 tokens at $10 per million tokens is $2.00, on the one key that pays for it.
+    expect(estimateReading(db, 'mine', clock.t).usage_daily).toBeCloseTo(2, 5);
+    expect(estimateReading(db, 'other-project', clock.t).usage_daily).toBe(0);
+    expect(estimateReading(db, 'other-source', clock.t).usage_daily).toBe(0);
   });
 });

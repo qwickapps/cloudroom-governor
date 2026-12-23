@@ -109,7 +109,8 @@ const usd = (name: string, v: unknown): number | null => {
   return v;
 };
 
-export function setKey(db: DB, input: Partial<PaidKey> & { id: string; source: string }, now: number): PaidKey {
+/** Checks a key's settings and returns the row to save. Throws a KeyError that says what is wrong. */
+export function normalizeKey(input: Partial<PaidKey> & { id: string; source: string }, now: number) {
   const id = input.id.trim();
   if (!/^[a-z0-9][a-z0-9._-]{0,63}$/.test(id)) throw new KeyError('a key id is lowercase letters, digits, dots, dashes and underscores');
   const source = input.source.trim();
@@ -134,6 +135,12 @@ export function setKey(db: DB, input: Partial<PaidKey> & { id: string; source: s
     enabled: input.enabled === false ? 0 : 1,
     now,
   };
+  return row;
+}
+
+export function setKey(db: DB, input: Partial<PaidKey> & { id: string; source: string }, now: number): PaidKey {
+  const row = normalizeKey(input, now);
+  const id = row.id;
   db.prepare(
     `INSERT INTO paid_keys (id, label, source, machine, project, daily_usd, weekly_usd, monthly_usd, turn_reserve_usd, reader, price_per_mtok_usd, secret_slot, enabled, updated_at)
      VALUES (@id, @label, @source, @machine, @project, @daily_usd, @weekly_usd, @monthly_usd, @turn_reserve_usd, @reader, @price_per_mtok_usd, @secret_slot, @enabled, @now)

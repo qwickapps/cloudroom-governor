@@ -3,6 +3,7 @@
 import { createFakePluginHost, makeHostResponse, makeMessageDispatchHookContext, makeThreadResponse } from '@cloudroom-dev/plugin-sdk/testing';
 import type { PluginRpcTestHandlers } from '@cloudroom-dev/plugin-sdk/testing/app';
 import { createPlugin, type rpcContract } from '../../server.js';
+import type { FetchLike } from '../../src/core/keys.js';
 import { FakeClock } from '../helpers.js';
 import type { Complete } from '../../src/core/ask.js';
 import { TEST_POLICIES } from '../fixtures/example-policies.js';
@@ -43,6 +44,9 @@ type BackendOptions = {
   beforeListPage?: (offset: number, listed: Record<string, unknown>[]) => void;
   /** The email Codex's usage reading names (the same account on every machine). Default: none. */
   accountEmail?: string;
+  /** A paid key's secret and the HTTP call to its provider (fakes; never a real key or call). */
+  keySecret?: (slot: string) => Promise<string | undefined>;
+  keyFetch?: FetchLike;
 };
 
 /** A real plugin backend in the SDK's fake host; the pages talk to it through rpc. */
@@ -149,7 +153,7 @@ async function backend(opts: BackendOptions = {}) {
       } as never,
     },
   });
-  await createPlugin({ clock, complete: opts.complete ?? null, seedPolicies: TEST_POLICIES })(host.bb);
+  await createPlugin({ clock, complete: opts.complete ?? null, seedPolicies: TEST_POLICIES, ...(opts.keySecret ? { keySecret: opts.keySecret } : {}), ...(opts.keyFetch ? { keyFetch: opts.keyFetch } : {}) })(host.bb);
   const hook = host.harness.registrations.hooks['message.dispatch']!;
   const dispatch = (id: string, over: { parent?: string; origin?: string; title?: string; permissionMode?: 'accept-edits' | 'auto' | 'full'; host?: string } = {}) => {
     if (!listed.some((t) => t.id === id))

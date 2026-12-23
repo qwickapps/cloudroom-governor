@@ -157,7 +157,18 @@ export function getRoute(db: DB, id: string): Route | undefined {
   return listRoutes(db).find((r) => r.id === id);
 }
 
-export function setRoute(db: DB, input: { id: string; label?: string; project?: string | null; preset?: string | null; exclusive?: boolean; enabled?: boolean; steps: Partial<RouteStep>[] }, now: number): Route {
+export interface RouteInput {
+  id: string;
+  label?: string;
+  project?: string | null;
+  preset?: string | null;
+  exclusive?: boolean;
+  enabled?: boolean;
+  steps: Partial<RouteStep>[];
+}
+
+/** Checks a route's settings and returns what would be saved. Throws a RouteError that says what is wrong. */
+export function normalizeRoute(input: RouteInput): Omit<Route, 'updated_at'> {
   const id = input.id.trim();
   if (!/^[a-z0-9][a-z0-9._-]{0,63}$/.test(id)) throw new RouteError('a route id is lowercase letters, digits, dots, dashes and underscores');
   if (!input.steps.length) throw new RouteError('a route needs at least one step');
@@ -168,11 +179,18 @@ export function setRoute(db: DB, input: { id: string; label?: string; project?: 
     if (step.provider === null && step.model === null && step.source === null && step.machine === null) throw new RouteError(`${step.label} names no lane: set a provider, model, source or machine`);
     return step;
   });
+  return { id, label: (input.label ?? id).trim() || id, project: input.project?.trim() || null, preset: input.preset?.trim() || null, exclusive: !!input.exclusive, enabled: input.enabled !== false, steps };
+}
+
+export function setRoute(db: DB, input: RouteInput, now: number): Route {
+  const r = normalizeRoute(input);
+  const id = r.id;
+  const steps = r.steps;
   db.transaction(() => {
     db.prepare(
       `INSERT INTO routes (id, label, project, preset, exclusive, enabled, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(id) DO UPDATE SET label=excluded.label, project=excluded.project, preset=excluded.preset, exclusive=excluded.exclusive, enabled=excluded.enabled, updated_at=excluded.updated_at`,
-    ).run(id, (input.label ?? id).trim() || id, input.project?.trim() || null, input.preset?.trim() || null, input.exclusive ? 1 : 0, input.enabled === false ? 0 : 1, now);
+    ).run(id, r.label, r.project, r.preset, r.exclusive ? 1 : 0, r.enabled ? 1 : 0, now);
     db.prepare(`DELETE FROM route_steps WHERE route_id = ?`).run(id);
     const ins = db.prepare(`INSERT INTO route_steps (route_id, pos, label, kind, provider, model, source, machine, key_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`);
     for (const s of steps) ins.run(id, s.pos, s.label, s.kind, s.provider, s.model, s.source, s.machine, s.key_id);

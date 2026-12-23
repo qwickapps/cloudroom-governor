@@ -70,6 +70,22 @@ describe('policy 1: free when capable -> subscriptions -> paid API only for expl
     expect(waited(await core.decide(input('u2', lane('pay-api'))))).toMatch(/min old/);
   });
 
+  it('threads that start together share the key: each running turn holds a reserve, so the second cannot also pass', async () => {
+    const w = world();
+    upsertPolicy(w.db, { id: 'p-pay', display_name: 'p-pay', provider: 'pay-api', model_pattern: '*', max_concurrent: 4, reserved_slots: 0 }, w.clock.t);
+    // A $1.00 daily cap and $0.50 held per turn: one turn running leaves room for no second one.
+    setKey(w.db, { id: 'k-paid', label: 'Paid API key', source: 'pay-api', daily_usd: 1, reader: 'none', turn_reserve_usd: 0.5 }, w.clock.t);
+    setRoute(w.db, { id: 'only-paid', label: 'Paid only', project: 'proj-a', exclusive: true, steps: [{ label: 'paid-api', kind: 'emergency-only', provider: 'pay-api', key_id: 'k-paid' }] }, w.clock.t);
+    saveReading(w.db, reading(w.clock.t - MIN, { key_id: 'k-paid', usage_daily: 0 }));
+    w.core.setThreadPriority('u1', 0, 'director');
+    w.core.setThreadPriority('u2', 0, 'director');
+    const [a, b] = await Promise.all([w.core.decide(input('u1', lane('pay-api'))), w.core.decide(input('u2', lane('pay-api')))]);
+    expect([a.action, b.action].sort()).toEqual(['proceed', 'wait']);
+    const held = [a, b].find((d) => d.action === 'wait') as { reason: string };
+    expect(held.reason).toMatch(/daily cap/);
+    expect(held.reason).toMatch(/held for running work/);
+  });
+
   it('urgent work still goes to an earlier step that can take it', async () => {
     const { core, db, clock } = policy1();
     saveReading(db, reading(clock.t - MIN, { key_id: 'k-paid', usage_daily: 0 }));

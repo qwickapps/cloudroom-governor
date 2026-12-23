@@ -18,6 +18,8 @@ import { applyNew, applyProposed, ChangeError, describe, discard, forecast, list
 import { explainThread, laneOpen, modelChoices, pools, simulate, type Change } from './src/core/insight.js';
 import { PRIORITY_NAMES, shortTitle } from './src/core/labels.js';
 import { listSources, SOURCE_KINDS, sourceLabel, sourceOf } from './src/core/upstreams.js';
+import { estimateReading, getKey, getReading, keyStatus, listKeys, readOpenRouterKey, saveReading, type FetchLike, type KeyReading } from './src/core/keys.js';
+import { listRoutes } from './src/core/routes.js';
 import { LOG_GROUPS, queryLogs } from './src/core/logs.js';
 import { fixForCode, loadErrorWords, machineNames, machineSummary, nameMachines, needsAttention, poolWords, threadFits, type CapacityFit, type MachineCatalog, type MachineProvider, type MachineRef } from './src/core/machines.js';
 import { deletePreset, EFFORTS, getPreset, knownContext, laneFits, listPresets, presetLanes, PresetError, tagModel, upsertPreset, type CatalogModel } from './src/core/presets.js';
@@ -98,6 +100,12 @@ export const rpcContract = defineRpcContract({
   'threads.chooseModel': { input: z.object({ threadId: z.string().min(1), provider: z.string().min(1), model: z.string().min(1) }).strict(), output: z.any() },
   'models.list': { input: z.null(), output: z.any() },
   'sources.list': { input: z.null(), output: z.any() },
+  /** Read only: each paid key with its caps, spend, what is left, resets, where the numbers come from and how fresh they are. */
+  'keys.list': { input: z.null(), output: z.any() },
+  /** Read only: each project route with its steps. */
+  'routes.list': { input: z.null(), output: z.any() },
+  /** Reads one key's spend from its provider now (a read of the provider's metadata; the secret never leaves the server). */
+  'keys.refresh': { input: z.object({ id: z.string().min(1) }).strict(), output: z.any() },
   'models.tag': { input: z.object({ provider: z.string().min(1), model: z.string().min(1), tags: z.array(z.string().max(40)).max(20) }).strict(), output: resultSchema },
   'presets.upsert': {
     input: z
@@ -642,7 +650,14 @@ export function findCapacity(core: GovernorCore, m: MachineCatalog, mode: string
 
 // ------------------------------------------------------------------ plugin factory
 
+/** How many paid-key secrets Optimus can hold. Cloudroom plugin settings are declared up front, so each key names one slot. */
+export const KEY_SECRET_SLOTS = ['paid_key_secret_1', 'paid_key_secret_2', 'paid_key_secret_3', 'paid_key_secret_4'] as const;
+
 export interface PluginOptions {
+  /** Reads the secret in a key's slot (tests pass a fake). Default: this plugin's own secret settings. */
+  keySecret?: (slot: string) => Promise<string | undefined>;
+  /** The HTTP call to a provider's key endpoint (tests pass a fake). Default: fetch. */
+  keyFetch?: FetchLike;
   clock?: Clock;
   port?: (bb: RoomPluginApi) => CloudroomPort;
   /** The model call Ask uses (tests pass a fake). Default: Cloudroom's completion service, when the host has it. */
@@ -665,6 +680,7 @@ function hostComplete(bb: RoomPluginApi): Complete | null {
  * token only it knows. Reads stay open.
  */
 export const WRITE_RPCS: Record<string, string> = {
+  'keys.refresh': 'Reading a paid key',
   'policies.upsert': 'Changing a lane',
   'policies.delete': 'Deleting a lane',
   'settings.update': 'Changing settings',
@@ -921,12 +937,55 @@ export function createPlugin(options: PluginOptions = {}) {
       changed();
     });
 
+    // Paid keys: each key's secret sits in one of this plugin's own secret settings (only this server code can read it).
+    let secretSettings: { get(): Promise<Record<string, unknown>> } | null = null;
+    if (!options.keySecret) {
+      try {
+        secretSettings = bb.settings.define(
+          Object.fromEntries(
+            KEY_SECRET_SLOTS.map((slot, n) => [slot, { type: 'string', label: `Paid key secret ${n + 1}`, secret: true, description: 'An API key Optimus may use to read its spend (never to make requests). Name this slot on the key in Settings.' }]),
+          ) as Record<string, { type: 'string'; label: string; secret: true; description: string }>,
+        ) as unknown as { get(): Promise<Record<string, unknown>> };
+      } catch (err) {
+        bb.log.warn(`paid-key secret settings are unavailable: ${msg(err)}`);
+      }
+    }
+    const keySecret = options.keySecret ?? (async (slot: string) => {
+      const v = (await secretSettings?.get())?.[slot];
+      return typeof v === 'string' && v ? v : undefined;
+    });
+    const keyFetch: FetchLike = options.keyFetch ?? ((url, init) => fetch(url, init) as unknown as ReturnType<FetchLike>);
+    /** Reads one key's spend: from its provider (with the secret held only here), or from Optimus's own estimate. */
+    const refreshKey = async (id: string): Promise<KeyReading | null> => {
+      const key = getKey(db, id);
+      if (!key || !key.enabled) return null;
+      const now = clock.now();
+      let reading: KeyReading | null = null;
+      if (key.reader === 'estimate') reading = estimateReading(db, id, now);
+      else if (key.reader === 'openrouter') {
+        const secret = key.secret_slot ? await keySecret(key.secret_slot).catch(() => undefined) : undefined;
+        reading = secret
+          ? await readOpenRouterKey(keyFetch, secret, id, now, AbortSignal.timeout(5000))
+          : { ...estimateReading(db, id, now), origin: 'provider', usage_daily: null, usage_weekly: null, usage_monthly: null, error: key.secret_slot ? `no secret is set in Optimus's ${key.secret_slot} setting` : 'no secret slot is named for this key' };
+      }
+      if (reading) saveReading(db, reading);
+      return reading;
+    };
+    let keysPolledAt = 0;
+    const pollKeys = async () => {
+      const now = clock.now();
+      if (now - keysPolledAt < getSettings(db).quota_poll_ms) return;
+      keysPolledAt = now;
+      for (const k of listKeys(db)) await refreshKey(k.id).catch((err) => bb.log.warn(`reading paid key ${k.id} failed: ${msg(err)}`));
+    };
+
     bb.background.service('control-loop', {
       async start(signal) {
         while (!signal.aborted) {
           try {
             await knowMachines(bb, core, 5 * 60_000);
             await core.tick();
+            await pollKeys();
             changed();
           } catch (err) {
             bb.log.warn(`control loop pass failed: ${msg(err)}`);
@@ -1017,6 +1076,22 @@ export function createPlugin(options: PluginOptions = {}) {
         ready: [...(core.readyProviderList() ?? [])],
         providers: core.providerInfoList ?? [],
       }),
+      'keys.list': () => {
+        const now = clock.now();
+        const stale = getSettings(db).quota_stale_ms;
+        return {
+          now,
+          staleMs: stale,
+          keys: listKeys(db).map((key) => ({ key, reading: getReading(db, key.id) ?? null, status: keyStatus(key, getReading(db, key.id), now, { inflight: core.keyInflight(key), staleMs: stale }) })),
+        };
+      },
+      'routes.list': () => ({ routes: listRoutes(db) }),
+      'keys.refresh': async ({ id }) => {
+        if (!getKey(db, id)) return { ok: false, error: 'no such key' };
+        const r = await refreshKey(id);
+        changed();
+        return { ok: true, error: r?.error ?? null };
+      },
       'sources.list': () => ({
         sources: listSources(db).map((u) => ({ ...u, label: sourceLabel(u.source.id) })),
         kinds: SOURCE_KINDS,
