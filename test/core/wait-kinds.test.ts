@@ -15,20 +15,22 @@ function put(w: ReturnType<typeof setup>, id: string, o: { priority?: number; fi
 describe('what kind of hold a waiting thread is in', () => {
   it('tells a capacity wait, a refused switch being retried and a stuck message apart, and counts who is ahead', () => {
     const w = setup({ seed: false });
-    put(w, 'stuck-1', { first: NOW - 9000, stuck: true, guard: 'moved' });
-    put(w, 'stuck-2', { first: NOW - 8000, stuck: true, guard: 'moved' });
+    put(w, 'stuck-1', { first: NOW - 9000, stuck: true, guard: 'moved', count: 2 });
+    put(w, 'stuck-2', { first: NOW - 8000, stuck: true, guard: 'moved', count: 2 });
+    put(w, 'just-moved', { first: NOW - 9500, stuck: true, guard: 'moved', count: 1 });
     put(w, 'retry-1', { first: NOW - 7000, stuck: true, guard: 'refused', nextAt: NOW + 5000 });
     put(w, 'ahead-1', { first: NOW - 6000 });
     put(w, 'gone', { first: NOW - 5000, stale: true });
     put(w, 'reviewer', { first: NOW - 100 });
     const info = waitInfo(w.db, 60_000, NOW);
     expect(info.get('stuck-1')).toMatchObject({ kind: 'stuck' });
+    expect(info.get('just-moved')).toMatchObject({ kind: 'moving' }); // a normal switch, not a problem
     expect(info.get('retry-1')).toMatchObject({ kind: 'retry', nextAt: NOW + 5000, refusals: 1 });
     // Refused three times: the pending turn may be the message itself, so retrying cannot end it.
     put(w, 'refused-3', { first: NOW - 4000, stuck: true, guard: 'refused', nextAt: NOW + 5000, count: 3 });
     expect(waitInfo(w.db, 60_000, NOW).get('refused-3')).toMatchObject({ kind: 'stuck', refusals: 3 });
-    // The reviewer: one real thread ahead, three set aside (two stuck, one retrying) and not counted, a stale one ignored.
-    expect(info.get('reviewer')).toMatchObject({ kind: 'capacity', ahead: 1, ignored: 3 });
+    // The reviewer: one real thread ahead, four set aside (two stuck, one retrying, one just switched) and not counted, a stale one ignored.
+    expect(info.get('reviewer')).toMatchObject({ kind: 'capacity', ahead: 1, ignored: 4 });
     // A more urgent waiter is ahead of an earlier, less urgent one.
     put(w, 'urgent', { priority: 1, first: NOW - 10 });
     expect(waitInfo(w.db, 60_000, NOW).get('reviewer')).toMatchObject({ ahead: 2 });

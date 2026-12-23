@@ -1251,13 +1251,15 @@ export class GovernorCore {
     // Not waiting for capacity: it stays visible as stuck, and never counts as earlier work for anyone else.
     const waitOutside = (reason: string, sendAt: number): Decision => this.hold(waiter, reason, sendAt, now, true);
     if (guard && guard.target === targetKey && guard.reason === 'refused' && guard.next_at !== null && now < guard.next_at) {
+      // A lane the preset lists is allowed: during the backoff the message just takes its normal checks where it is.
+      if (here) return null;
       return waitOutside(`${preset.name} is its preset, but Cloudroom will not switch a thread while its turn is pending or running; asking again in ${Math.ceil((guard.next_at - now) / 1000)} s. It will not start on ${laneName(current)}, which ${preset.name} does not list`, guard.next_at);
     }
     if (guard && guard.target === targetKey && guard.reason !== 'refused' && now - guard.last_at < 10 * 60_000) {
       const count = guard.count + 1;
       const delay = [5_000, 15_000, 60_000, 300_000][Math.min(count - 2, 3)]!;
       const stale = current.model !== null && catalogKnown(this.db, current.provider) && !this.db.prepare(`SELECT 1 FROM model_caps WHERE provider = ? AND model = ? AND in_catalog = 1`).get(current.provider, current.model);
-      const reason = `the thread is already set to ${laneName(target)}, but this queued message still asks for ${laneName(current)}${stale ? `, which ${current.provider} does not list` : ''}; Cloudroom cannot change a queued message's model, so it will not start there. Remove it and send it again, or pick a model (asking again in ${Math.round(delay / 1000)} s)`;
+      const reason = `remove it and send it again, or pick a model: the thread is set to ${laneName(target)}, this queued message asks for ${laneName(current)}${stale ? ' (not listed)' : ''} and Cloudroom cannot change it`;
       this.db.prepare(`UPDATE reroute_guard SET count = ?, last_at = ?, stuck = ? WHERE thread_id = ?`).run(count, now, count >= 3 ? 1 : guard.stuck, input.threadId);
       if (count >= 3 && !guard.stuck) this.event('reroute_stuck', { thread_id: input.threadId, priority, detail: reason });
       return waitOutside(reason, now + delay);
@@ -1317,7 +1319,14 @@ export class GovernorCore {
     const row = this.laneRow(input.threadId);
     if (row) {
       const placed: Lane = { provider: row.current_provider, model: row.current_model };
-      if (!covers(placed, current)) {
+      // A queued message that still asks for the lane the thread was moved off is stale, not a switch by hand: it neither pins the
+      // thread nor drops its preset (Cloudroom cannot change a queued message's model, so it asks again unchanged). A pick by hand
+      // arrives as an explicit pick (input.pinned, handled above) or, when Cloudroom's own switch was used, on a lane that is neither.
+      // Only for a thread with a preset, and only while its move is recent (the window the reroute guard uses): a person who switches
+      // such a thread by hand within minutes of Optimus's own move is held with the reason and picks a model (a pick pins it).
+      const moved = this.threadPreset(input.threadId) ? (this.db.prepare(`SELECT target, last_at FROM reroute_guard WHERE thread_id = ? AND reason = 'moved'`).get(input.threadId) as { target: string; last_at: number } | undefined) : undefined;
+      const stale = !!moved && moved.target === `${placed.provider}:${placed.model}` && now - moved.last_at < 10 * 60_000;
+      if (!covers(placed, current) && !stale) {
         this.db.prepare(`DELETE FROM thread_lanes WHERE thread_id = ?`).run(input.threadId);
         this.db.prepare(`UPDATE thread_class SET pinned = 1 WHERE thread_id = ?`).run(input.threadId);
         this.event('lane_manual', {

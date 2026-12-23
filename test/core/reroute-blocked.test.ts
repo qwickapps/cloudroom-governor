@@ -95,7 +95,7 @@ describe('a queued message that keeps asking for another model after the thread 
     expect(count(w, 'admitted', 'ok')).toBe(1);
     expect(leases(w)).toEqual(['ok']);
     const last = await w.core.decide(agent('q', 'claude-opus-5-6'));
-    expect(last).toMatchObject({ action: 'wait', reason: expect.stringMatching(/queued message still asks for .*opus-5-6.*Cloudroom cannot change a queued message's model/) });
+    expect(last).toMatchObject({ action: 'wait', reason: expect.stringMatching(/remove it and send it again, or pick a model: the thread is set to .*haiku-5-5.*this queued message asks for .*opus-5-6.*Cloudroom cannot change it/) });
   });
 });
 

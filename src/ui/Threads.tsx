@@ -73,13 +73,14 @@ function ScrollRegion({ label, children }: { label: string; children: ReactNode 
   );
 }
 
-export function heldLine(t: { governed: string | null; since: number | null; provider: string | null; model: string | null; stuck?: boolean; retry?: boolean; unverified?: boolean; retryAt?: number | null; refusals?: number; ahead?: number | null; ignored?: number | null; turnProvider?: string | null; turnModel?: string | null }, now: number): string | null {
+export function heldLine(t: { governed: string | null; since: number | null; provider: string | null; model: string | null; stuck?: boolean; retry?: boolean; unverified?: boolean; moving?: boolean; retryAt?: number | null; refusals?: number; ahead?: number | null; ignored?: number | null; turnProvider?: string | null; turnModel?: string | null }, now: number): string | null {
   if (!t.governed || t.since === null) return null;
   const span = forWords(now - t.since);
   const where = whereWords(t);
   // Three different holds: only the first is waiting for room.
   if (t.governed === 'waiting' && t.stuck && (t.refusals ?? 0) >= 3) return `Switch refused ${t.refusals} times over ${span}: the pending turn may be this message itself, so it will not start by itself`;
   if (t.governed === 'waiting' && t.stuck) return `Stuck for ${span}, not waiting for room: it will not start by itself`;
+  if (t.governed === 'waiting' && t.moving) return `Switching its model (${span}): the thread was just moved to its preset's model and is asked again in a moment`;
   if (t.governed === 'waiting' && t.unverified) return `Held ${span}: its preset's models can't be verified, so it does not start on the model it asked for; asking again${t.retryAt ? ` at ${new Date(t.retryAt).toISOString().slice(11, 16)} UTC` : ' shortly'}`;
   if (t.governed === 'waiting' && t.retry) return `Switch refused for ${span}: asking again${t.retryAt ? ` at ${new Date(t.retryAt).toISOString().slice(11, 16)} UTC` : ' shortly'}`;
   if (t.governed === 'waiting') {
@@ -139,6 +140,8 @@ export interface ListedRow {
   retry?: boolean;
   /** Held because no verified, eligible preset lane exists to move it to: asked again by itself. */
   unverified?: boolean;
+  /** Optimus has just switched its thread to the preset's model: it is asked again in a moment. */
+  moving?: boolean;
   retryAt?: number | null;
   /** How many times Cloudroom refused the switch. */
   refusals?: number;
@@ -184,6 +187,7 @@ function stateWord(t: ListedRow): { text: string; tone: 'ok' | 'warn' | undefine
   if (k === 'waiting' && t.stuck) return { text: 'Stuck', tone: 'warn' };
   if (k === 'waiting' && t.retry) return { text: 'Retrying', tone: 'warn' };
   if (k === 'waiting' && t.unverified) return { text: 'Held', tone: 'warn' };
+  if (k === 'waiting' && t.moving) return { text: 'Switching', tone: 'warn' };
   return STATE_WORDS[k];
 }
 
@@ -386,7 +390,9 @@ export function Threads({ go, selected }: { go: Go; selected: string | null }) {
                           ? 'Its last turn failed in Cloudroom: open the thread to see why and try again.'
                           : t.stuck
                             ? `Stuck, not waiting for capacity${t.reason ? `: ${t.reason}` : ''}. It will not start by itself: remove the message and send it again, or pick a model.`
-                            : t.unverified
+                            : t.moving
+                              ? `${heldLine(t, now)}. Nothing to do.`
+                              : t.unverified
                               ? `${heldLine(t, now)}${t.reason ? `: ${t.reason}` : ''}. Nothing is wrong with the thread: it starts when a preset model can be verified, and it holds nobody else up.`
                               : t.retry
                               ? `${heldLine(t, now)}${t.reason ? `: ${t.reason}` : ''}. Nothing to do yet: it starts once the switch is accepted. After three refusals it is marked stuck, because the pending turn may be this message itself.`

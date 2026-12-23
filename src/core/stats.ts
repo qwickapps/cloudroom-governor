@@ -125,7 +125,7 @@ export function snapshot(gov: GovernorCore, opts: { eventsLimit?: number; hostPr
     const waitingByPriority: [number, number, number, number] = [0, 0, 0, 0];
     let oldest: number | null = null;
     for (const r of db
-      .prepare(`SELECT priority, COUNT(*) AS n, MIN(first_seen_at) AS oldest FROM waiters WHERE policy_id = ? AND last_asked_at >= ? GROUP BY priority`)
+      .prepare(`SELECT priority, COUNT(*) AS n, MIN(first_seen_at) AS oldest FROM waiters WHERE policy_id = ? AND last_asked_at >= ? AND stuck = 0 GROUP BY priority`)
       .all(policy.id, stale) as { priority: number; n: number; oldest: number }[]) {
       waitingByPriority[r.priority as 0] = r.n;
       oldest = oldest === null ? r.oldest : Math.min(oldest, r.oldest);
