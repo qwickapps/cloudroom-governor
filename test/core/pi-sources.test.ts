@@ -22,6 +22,17 @@ describe('Pi models have a source, and free stays apart from paid', () => {
     expect(sourceOf('pi', 'openrouter/acme/model:free-trial')).toBe('openrouter');
   });
 
+  it("treats OpenRouter's free router as free by its exact id, and keeps its other routers paid", () => {
+    // openrouter/free (upstream id) is `openrouter/openrouter/free` in Pi: no `:free` suffix, so the suffix rule misses it.
+    expect(sourceOf('pi', 'openrouter/openrouter/free')).toBe('openrouter-free');
+    expect(sourceOf('pi', 'OpenRouter/OpenRouter/Free')).toBe('openrouter-free');
+    // The other routers can pick paid models, so they are not free; a near-miss name is not the free router.
+    for (const id of ['openrouter/openrouter/auto', 'openrouter/openrouter/auto-beta', 'openrouter/openrouter/auto-code', 'openrouter/openrouter/fusion', 'openrouter/openrouter/pareto-code', 'openrouter/openrouter/free-beta', 'openrouter/openrouter/freeform', 'openrouter/free/x'])
+      expect(sourceOf('pi', id), id).toBe('openrouter');
+    // Other vendors' models named free are not the router either.
+    expect(sourceOf('pi', 'openrouter/acme/free')).toBe('openrouter');
+  });
+
   it('guesses free only for the free source; paid is never assumed', () => {
     expect(guessKind('openrouter-free')).toBe('free');
     expect(guessKind('openrouter')).toBe('unknown');
@@ -52,6 +63,10 @@ describe('Pi models have a source, and free stays apart from paid', () => {
     noteSourcesFor(db, 'pi', ['openrouter/a/b', 'openrouter/c/d:free'], clock.t);
     expect(core.laneKind({ provider: 'pi', model: 'openrouter/a/b' }, null)).toBe('unverified');
     expect(core.laneKind({ provider: 'pi', model: 'openrouter/c/d:free' }, null)).toBe('local');
+    // The free router counts as free; a paid router stays unset ("runs only when picked").
+    noteSourcesFor(db, 'pi', ['openrouter/openrouter/free', 'openrouter/openrouter/auto'], clock.t);
+    expect(core.laneKind({ provider: 'pi', model: 'openrouter/openrouter/free' }, null)).toBe('local');
+    expect(core.laneKind({ provider: 'pi', model: 'openrouter/openrouter/auto' }, null)).toBe('unverified');
     setSource(db, { id: 'openrouter', kind: 'api' }, clock.t);
     expect(core.laneKind({ provider: 'pi', model: 'openrouter/a/b' }, null)).toBe('tokens');
     // Setting the paid source never touches the free one.
