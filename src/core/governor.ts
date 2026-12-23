@@ -385,7 +385,14 @@ export class GovernorCore {
   private stepBudget(input: DispatchInput, step: RouteStep, now: number, settings: GovernorSettings): { permits: boolean; why?: string | null } {
     const { key, block } = this.keyFor(input, step);
     if (block) return { permits: false, why: block };
-    if (!key) return { permits: true };
+    if (!key) {
+      // An emergency-only step is the owner's declared pay-per-use fallback: with no budget key behind a source that is
+      // not known to be free, local or an account, Optimus cannot tell what it would spend, so it never starts it.
+      const src = step.source ?? this.laneSource(step.provider, step.model?.replace(/\*$/, '') || null);
+      const kind = src ? getSource(this.db, src)?.kind : undefined;
+      if (step.kind === 'emergency-only' && (!kind || kind === 'api' || kind === 'unknown')) return { permits: false, why: `${step.label}: it can spend money and no budget key is mapped to ${src ?? 'it'}` };
+      return { permits: true };
+    }
     const status = keyStatus(key, getReading(this.db, key.id), now, { inflight: this.keyInflight(key), staleMs: settings.quota_stale_ms });
     return { permits: status.admits, why: status.reason };
   }
