@@ -123,3 +123,28 @@ describe('the other findings', () => {
     expect(state(w).pinned).toBe(0);
   });
 });
+
+describe('the running-turn hold is only as broad as preset routing', () => {
+  const running = async () => {
+    const w = await fleet();
+    await secondLaneMove(w);
+    w.clock.advance(2_000);
+    expect((await w.core.decide(listed())).action).toBe('proceed'); // a turn is running on the thread's lane
+    return w;
+  };
+  it('a pinned message, a pinned thread, a message with no model and a run with rerouting off are not held', async () => {
+    const w = await running();
+    w.clock.advance(6_000);
+    expect(((await w.core.decide({ ...stale(), pinned: true })) as { reason?: string }).reason ?? '').not.toMatch(/a turn is running on this thread/); // this message is an explicit pick
+    w.db.prepare(`UPDATE thread_class SET pinned = 1 WHERE thread_id = 'wi'`).run();
+    w.clock.advance(6_000);
+    expect(((await w.core.decide(stale())) as { reason?: string }).reason ?? '').not.toMatch(/a turn is running on this thread/); // the thread is now pinned
+    const w2 = await running();
+    w2.clock.advance(6_000);
+    expect(((await w2.core.decide({ ...stale(), model: null })) as { reason?: string }).reason ?? '').not.toMatch(/a turn is running on this thread/); // no model named
+    const w3 = await running();
+    w3.db.prepare(`INSERT OR REPLACE INTO governor_settings (key, value) VALUES ('reroute_enabled', 'false')`).run();
+    w3.clock.advance(6_000);
+    expect(((await w3.core.decide(stale())) as { reason?: string }).reason ?? '').not.toMatch(/a turn is running on this thread/);
+  });
+});

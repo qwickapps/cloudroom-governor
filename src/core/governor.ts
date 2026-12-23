@@ -601,7 +601,9 @@ export class GovernorCore {
       // for its route and its paid key.
       const was = this.db.prepare(`SELECT provider, model, host_id, project_id FROM turn_lanes WHERE thread_id = ?`).get(input.threadId) as { provider: string | null; model: string | null; host_id: string | null; project_id: string | null } | undefined;
       const moved = !was || was.provider !== input.providerId || was.model !== input.model || was.host_id !== (input.hostId ?? null) || was.project_id !== (input.projectId ?? null) || !this.keyTurnCovers(input);
-      if (moved && !input.pinned) {
+      // Only where preset routing would act: reroute on, a model named, and neither this message nor the thread pinned by a pick.
+      const threadPinned = (this.db.prepare(`SELECT pinned FROM thread_class WHERE thread_id = ?`).get(input.threadId) as { pinned: number } | undefined)?.pinned === 1;
+      if (moved && !input.pinned && !threadPinned && settings.reroute_enabled && input.model !== null) {
         // A turn is running, so a message on another lane that its thread's preset does not list must not ride along: it waits until the
         // turn ends and then takes the preset's checks (a move, or a hold). It is not a waiter: the thread is running.
         const presetId = this.threadPreset(input.threadId);
