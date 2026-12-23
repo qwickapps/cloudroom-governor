@@ -43,7 +43,7 @@ describe('stuck versus capacity', () => {
     expect(within(rows[0]!.closest('.op-list-row') as HTMLElement).getByText(/its queued message still asks for another model/)).toBeTruthy();
   });
 
-  it('a refused switch that Optimus asks again is Retrying, not Stuck, and says it needs nothing', async () => {
+  it('a refused switch that Optimus asks again is Retrying, not Stuck, and does not promise a start', async () => {
     const { b, db } = await fleet();
     db.prepare(`UPDATE waiters SET stuck = 1, reason = 'Cloudroom will not switch a thread while its turn is pending or running', send_at = ? WHERE thread_id = 'd'`).run(Date.UTC(2026, 11, 23, 20, 5));
     db.prepare(`INSERT INTO reroute_guard (thread_id, target, count, first_at, last_at, stuck, reason, next_at) VALUES ('d', 'p:m', 1, 0, 0, 0, 'refused', ?)`).run(Date.UTC(2026, 11, 23, 20, 5));
@@ -51,7 +51,7 @@ describe('stuck versus capacity', () => {
     expect(explained.waiting.stuck).toBe(false);
     expect(explained.summary).toMatch(/Cloudroom refused the switch.*It is asked again at 20:05 UTC; after three refusals it is marked stuck/);
     await open('threads', b);
-    await waitFor(() => expect(document.body.textContent).toMatch(/Switch refused for .*asking again at 20:05 UTC.*Nothing to do yet: it starts once the switch is accepted\. After three refusals it is marked stuck/));
+    await waitFor(() => expect(document.body.textContent).toMatch(/Switch refused for .*asking again at 20:05 UTC.*It is asked again\. If the switch is accepted but the queued message still asks for another model, it is marked stuck and needs a resend; after three refusals it is marked stuck too/));
     expect(document.body.textContent).not.toMatch(/Stuck, not waiting for capacity/);
     expect(screen.getAllByText('Retrying').length).toBeGreaterThan(0);
   });
@@ -68,4 +68,36 @@ describe('stuck versus capacity', () => {
     expect(document.body.textContent).not.toMatch(/Nothing to do/);
     expect(screen.queryByText('Retrying')).toBeNull();
   });
+
+  it('the page makes no promise to start for a stuck, switching, held or retrying message, and does not offer waiting or Urgent for it', async () => {
+    const { b, db } = await fleet();
+    // d: stuck. e: a capacity wait for contrast.
+    db.prepare(`UPDATE waiters SET stuck = 1, reason = 'remove it and send it again' WHERE thread_id = 'd'`).run();
+    db.prepare(`INSERT INTO reroute_guard (thread_id, target, count, first_at, last_at, stuck, reason, next_at) VALUES ('d', 'p:m', 3, 0, 0, 1, 'moved', NULL)`).run();
+    await open('threads/d', b);
+    const panel = () => document.querySelector('[data-testid="optimus-threads"] .op-split-detail') as HTMLElement;
+    await waitFor(() => expect(panel().textContent).toMatch(/It will not necessarily start by itself/));
+    await waitFor(() => expect(panel().textContent).toMatch(/It needs you/));
+    expect(panel().textContent).not.toMatch(/It starts by itself when there is room/);
+    expect(panel().textContent).not.toMatch(/It starts as soon as there's room|Keep waiting|Start now as Urgent/);
+    expect(panel().textContent).toMatch(/Waiting will not start it\. A queued message keeps the model it was queued with/);
+    expect(panel().textContent).toMatch(/Remove the message in Cloudroom and send it again\. Do that before picking a model/);
+    cleanup();
+    await open('threads/e', b);
+    await waitFor(() => expect(panel().textContent).toMatch(/It starts by itself when there is room/));
+    await waitFor(() => expect(panel().textContent).toMatch(/Keep waiting/)); // a capacity wait keeps its options
+  });
+
+  it('Needs attention does not say a retried or held message starts by itself', async () => {
+    const { b, db } = await fleet();
+    db.prepare(`DELETE FROM waiters WHERE thread_id NOT IN ('d', 'e')`).run();
+    db.prepare(`UPDATE waiters SET stuck = 1, reason = 'x' WHERE thread_id IN ('d', 'e')`).run();
+    db.prepare(`INSERT INTO reroute_guard (thread_id, target, count, first_at, last_at, stuck, reason, next_at) VALUES ('d', 'p:m', 1, 0, 0, 0, 'refused', ?)`).run(Date.UTC(2026, 11, 23, 20, 5));
+    db.prepare(`INSERT INTO reroute_guard (thread_id, target, count, first_at, last_at, stuck, reason, next_at) VALUES ('e', '', 1, 0, 0, 0, 'unverified', ?)`).run(Date.UTC(2026, 11, 23, 20, 5));
+    await open('threads', b);
+    await waitFor(() => expect(document.body.textContent).toMatch(/If the switch is accepted but the queued message still asks for another model, it is marked stuck and needs a resend/));
+    expect(document.body.textContent).toMatch(/if its queued message still asks for a model the preset does not list, it will be marked stuck and needs a resend/);
+    expect(document.body.textContent).not.toMatch(/it starts once the switch is accepted|it starts when a preset model can be verified/);
+  });
 });
+

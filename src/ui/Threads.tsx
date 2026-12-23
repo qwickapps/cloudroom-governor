@@ -391,11 +391,11 @@ export function Threads({ go, selected }: { go: Go; selected: string | null }) {
                           : t.stuck
                             ? `Stuck, not waiting for capacity${t.reason ? `: ${t.reason}` : ''}. It will not start by itself: remove the message and send it again, or pick a model.`
                             : t.moving
-                              ? `${heldLine(t, now)}. If it is marked stuck, remove the message and send it again, or pick a model.`
+                              ? `${heldLine(t, now)}. If it is marked stuck, remove the message and send it again (before picking a model, which pins the thread).`
                               : t.unverified
-                              ? `${heldLine(t, now)}${t.reason ? `: ${t.reason}` : ''}. Nothing is wrong with the thread: it starts when a preset model can be verified, and it holds nobody else up.`
+                              ? `${heldLine(t, now)}${t.reason ? `: ${t.reason}` : ''}. Nothing is wrong with the thread, and it holds nobody else up. It is asked again when a preset model can be verified; if its queued message still asks for a model the preset does not list, it will be marked stuck and needs a resend.`
                               : t.retry
-                              ? `${heldLine(t, now)}${t.reason ? `: ${t.reason}` : ''}. Nothing to do yet: it starts once the switch is accepted. After three refusals it is marked stuck, because the pending turn may be this message itself.`
+                              ? `${heldLine(t, now)}${t.reason ? `: ${t.reason}` : ''}. It is asked again. If the switch is accepted but the queued message still asks for another model, it is marked stuck and needs a resend; after three refusals it is marked stuck too, because the pending turn may be this message itself.`
                               : `${heldLine(t, now) ?? 'Waiting for room'}${t.reason ? `: ${t.reason}` : ''}. It starts by itself when there is room.`}
                     </p>
                   </div>
@@ -749,6 +749,8 @@ function WhyPanel({ threadId, listed, descendants, presets, titles, go, onOpen, 
   const preset = e.preset;
   const okAlts = e.alternatives.filter((a) => a.ok).slice(0, 2);
   const waiting = e.state === 'waiting';
+  // Only a capacity wait starts by itself. Switching, Held, Retrying and Stuck make no such promise, and Urgent does not help them.
+  const capacityWait = waiting && (e.waiting?.kind ?? 'capacity') === 'capacity';
   const held = e.policies.filter((p) => !p.admits);
   const sendAt = e.waiting?.sendAt ?? held.map((p) => p.retryAt).filter((x): x is number => x !== null).sort((a, b) => a - b)[0] ?? null;
 
@@ -844,13 +846,20 @@ function WhyPanel({ threadId, listed, descendants, presets, titles, go, onOpen, 
         <div className="op-stack">
           <h3 className="op-h3">What you can do</h3>
           <div className="op-options">
-            <div className="op-option">
-              <div className="op-h3">Wait</div>
-              <div className="op-small">{sendAt ? `It should start ${at(sendAt)}, once there's room. Nothing else changes.` : "It starts as soon as there's room. Nothing else changes."}</div>
-              <button type="button" className="op-btn" onClick={() => setDone('It keeps waiting.')}>
-                Keep waiting
-              </button>
-            </div>
+            {capacityWait ? (
+              <div className="op-option">
+                <div className="op-h3">Wait</div>
+                <div className="op-small">{sendAt ? `It should start ${at(sendAt)}, once there's room. Nothing else changes.` : "It starts as soon as there's room. Nothing else changes."}</div>
+                <button type="button" className="op-btn" onClick={() => setDone('It keeps waiting.')}>
+                  Keep waiting
+                </button>
+              </div>
+            ) : (
+              <div className="op-option">
+                <div className="op-h3">It needs you</div>
+                <div className="op-small">Waiting will not start it. A queued message keeps the model it was queued with and Cloudroom cannot change it. Remove the message in Cloudroom and send it again. Do that before picking a model here: a pick pins the thread, and the old message would still not follow it.</div>
+              </div>
+            )}
             {okAlts.map((a) => (
               <div className="op-option" key={`${a.lane.provider}:${a.lane.model}`}>
                 <div className="op-h3">Use {laneLabel(a.lane)}</div>
@@ -869,7 +878,7 @@ function WhyPanel({ threadId, listed, descendants, presets, titles, go, onOpen, 
                 </button>
               </div>
             ))}
-            {e.priority !== 0 && (
+            {capacityWait && e.priority !== 0 && (
               <div className="op-option">
                 <div className="op-h3">Start now as Urgent</div>
                 <div className="op-small">Uses the reserve kept for urgent work. Other threads on the same account may wait longer.</div>
@@ -1004,7 +1013,8 @@ function FocusPanel({ row, parent, machine, live, now, focusOnMount, onOpen, onB
         {row.updatedAt ? ` · active ${now - row.updatedAt < 60_000 ? 'just now' : `${forWords(now - row.updatedAt)} ago`}` : ''}
       </p>
       {reason && <p className="op-focus-reason">{reason}</p>}
-      {waiting && <p className="op-focus-reason">It starts by itself when there is room. What you can do is under Details.</p>}
+      {waiting && !row.stuck && !row.retry && !row.unverified && !row.moving && <p className="op-focus-reason">It starts by itself when there is room. What you can do is under Details.</p>}
+      {waiting && (row.stuck || row.retry || row.unverified || row.moving) && <p className="op-focus-reason">It will not necessarily start by itself. What you can do is under Details.</p>}
       <div className="op-inline">
         <button type="button" className="op-btn op-focus-ask" onClick={() => ask(`What should I do about ${name}?`, { draft: true })}>
           Ask about this thread

@@ -1,3 +1,4 @@
+import { waitInfo } from './waitkind.js';
 import { admit, allows, holdKindFor, type HoldKind } from './admission.js';
 import { type GovernorCore, type PoolKind } from './governor.js';
 import { getPreset, type CatalogModel } from './presets.js';
@@ -132,7 +133,7 @@ export interface Explanation {
   lane: Lane | null;
   /** Where the governor moved it from, when it is away from home. */
   home: Lane | null;
-  waiting: { reason: string; since: number; sendAt: number | null; stuck: boolean } | null;
+  waiting: { reason: string; since: number; sendAt: number | null; stuck: boolean; /** capacity: starts by itself; the others do not promise a start. */ kind: 'capacity' | 'retry' | 'unverified' | 'moving' | 'stuck' } | null;
   policies: PolicyCheck[];
   /** The lanes it could move to (none when pinned), and whether each could take it now. */
   alternatives: { lane: Lane; kind: PoolKind | 'ungoverned'; ok: boolean; why: string }[];
@@ -327,7 +328,7 @@ export function explain(core: GovernorCore, threadId: string, now = core.clock.n
     pinned,
     lane,
     home,
-    waiting: w ? { reason: w.reason, since: w.first_seen_at, sendAt: w.send_at, stuck: w.stuck === 1 && !(() => { const g = db.prepare(`SELECT reason, count, stuck FROM reroute_guard WHERE thread_id = ?`).get(threadId) as { reason: string | null; count: number; stuck: number } | undefined; return g?.reason === 'unverified' || (g?.reason === 'moved' && g.count <= 1 && g.stuck === 0) || (g?.reason === 'refused' && g.count < 3 && g.stuck === 0); })() } : null,
+    waiting: w ? { kind: waitInfo(db, core.settings().waiter_stale_ms, now).get(threadId)?.kind ?? 'capacity', reason: w.reason, since: w.first_seen_at, sendAt: w.send_at, stuck: w.stuck === 1 && !(() => { const g = db.prepare(`SELECT reason, count, stuck FROM reroute_guard WHERE thread_id = ?`).get(threadId) as { reason: string | null; count: number; stuck: number } | undefined; return g?.reason === 'unverified' || (g?.reason === 'moved' && g.count <= 1 && g.stuck === 0) || (g?.reason === 'refused' && g.count < 3 && g.stuck === 0); })() } : null,
     policies,
     alternatives,
     summary,

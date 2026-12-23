@@ -78,7 +78,7 @@ describe('the original queued request after the model lists recover', () => {
 });
 
 describe('explicit model choices keep the normal gates, outage or not', () => {
-  it('a spent key holds an explicit pick on a paid source; a route that does not list its lane holds it; neither blocks a bystander', async () => {
+  it('a spent key holds an explicit pick on a paid source, and a route that does not list its lane holds it with the route reason', async () => {
     const w = await fleet();
     w.core.setThreadPreset('pick1', 'lightweight');
     w.core.setThreadPreset('pick2', 'lightweight');
@@ -98,3 +98,39 @@ describe('explicit model choices keep the normal gates, outage or not', () => {
     expect(leased(w)).toEqual([]);
   });
 });
+
+describe('a hand pick after the original message is stuck', () => {
+  it('pinning the thread to the pick never lets the old message start on a third model: it waits to be removed, and the pick is honoured', async () => {
+    const w = await fleet();
+    w.core.setThreadPreset('wi', 'lightweight');
+    w.clock.advance(6_000);
+    expect(reasonOf(await w.core.decide(asks('wi', 'claude-opus-5-6')))).toMatch(/moved to claude-code \(claude-haiku-5-5\)/);
+    w.clock.advance(6_000);
+    expect(reasonOf(await w.core.decide(asks('wi', 'claude-opus-5-6')))).toMatch(/remove it and send it again/); // stuck
+    // A person picks a model by hand (the path Choose model and a thread move use): it pins the thread to the pick.
+    await w.core.moveThread('wi', { provider: 'claude-code', model: 'claude-haiku-5-5' }, 'you');
+    expect(w.db.prepare('SELECT pinned FROM thread_class WHERE thread_id = ?').get('wi')).toMatchObject({ pinned: 1 });
+    for (const gap of [6_000, 60_000, 20 * 60_000]) {
+      w.clock.advance(gap);
+      const d = await w.core.decide(asks('wi', 'claude-opus-5-6')); // the ORIGINAL message, unchanged, asked again
+      expect(d.action).toBe('wait');
+      expect(reasonOf(d)).toMatch(/remove it and send it again: the thread was set to claude-code \(claude-haiku-5-5\) by a pick, and this queued message asks for claude-code \(claude-opus-5-6\), which Cloudroom cannot change/);
+    }
+    expect(leased(w)).toEqual([]);
+    expect(w.db.prepare(`SELECT COUNT(*) AS n FROM governor_events WHERE kind = 'admitted'`).get()).toMatchObject({ n: 0 });
+    // After removing it, a message that follows the pick starts once; a message that is itself an explicit pick keeps its own gates.
+    w.clock.advance(6_000);
+    expect((await w.core.decide(asks('wi', 'claude-haiku-5-5'))).action).toBe('proceed');
+    expect(leased(w)).toEqual(['wi']);
+  });
+  it('a person who picked in Cloudroom (an explicit pick on a message) is not blocked by their own earlier choice', async () => {
+    const w = await fleet();
+    w.core.setThreadPreset('wi', 'lightweight');
+    w.clock.advance(6_000);
+    expect((await w.core.decide({ ...asks('wi', 'claude-opus-5-6'), pinned: true })).action).toBe('proceed'); // an explicit pick sets the thread
+    w.db.prepare(`DELETE FROM leases WHERE thread_id = 'wi'`).run();
+    w.clock.advance(6_000);
+    expect((await w.core.decide(asks('wi', 'claude-opus-5-6'))).action).toBe('proceed'); // the thread's default now is the pick, so a follow-up carries it
+  });
+});
+

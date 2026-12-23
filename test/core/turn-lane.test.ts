@@ -20,14 +20,16 @@ const asks = (id: string, model: string) => input(id, { providerId: 'claude-code
 const lease = (w: Awaited<ReturnType<typeof fleet>>, id: string) => w.db.prepare('SELECT turn_provider, turn_model FROM leases WHERE thread_id = ?').get(id);
 
 describe('the turn that runs versus the thread setting', () => {
-  it('an explicit pick on a thread Optimus set to Haiku is admitted for the pick, and both lanes are recorded; the thread setting is no promise about the next message', async () => {
+  it('a message for the preset\'s second model, on a thread Optimus set to its first, is admitted for what it asked and both lanes are recorded; the thread setting is no promise about the next message', async () => {
     const w = await fleet();
-    w.core.setThreadPreset('wi', 'lightweight');
+    upsertPreset(w.db, { id: 'both', lanes: 'claude-code:claude-haiku-5-5, claude-code:claude-opus-5-6' }, w.clock.t);
+    w.core.setThreadPreset('wi', 'both');
     w.clock.advance(6_000);
+    // A message that asks for the second model by default is moved to the first (ranking), so the thread is set to Haiku.
     expect(await w.core.decide(asks('wi', 'claude-opus-5-6'))).toMatchObject({ action: 'wait', reason: expect.stringMatching(/moved to claude-code \(claude-haiku-5-5\)/) });
     w.clock.advance(6_000);
-    // A new message names its own model (an explicit pick): it is admitted for that model; the thread stays set to Haiku.
-    expect((await w.core.decide({ ...asks('wi', 'claude-opus-5-6'), pinned: true })).action).toBe('proceed');
+    // The same message asked again: the second model is on the preset, so it takes its own checks on its own lane and the thread stays set to Haiku.
+    expect((await w.core.decide(asks('wi', 'claude-opus-5-6'))).action).toBe('proceed');
     expect(lease(w, 'wi')).toEqual({ turn_provider: 'claude-code', turn_model: 'claude-opus-5-6' });
     const ev = (w.db.prepare(`SELECT detail FROM governor_events WHERE kind = 'admitted' AND thread_id = 'wi'`).get() as { detail: string }).detail;
     expect(ev).toMatch(/admitted for claude-code \(claude-opus-5-6\); thread set to claude-code \(claude-haiku-5-5\)/);

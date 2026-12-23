@@ -637,6 +637,14 @@ export class GovernorCore {
     // and may move to an alternative lane when its own can't take it. A thread whose provider
     // or model was picked is never moved.
     const pinned = this.notePin(input, now);
+    // A thread set by a pick (here by hand or an explicit pick) follows its pick. A queued message that is not itself an explicit pick keeps
+    // the model it was queued with and cannot follow: it must not run on a third model that is neither the pick nor the preset.
+    if (pinned && !input.pinned) {
+      const set = this.db.prepare(`SELECT set_provider, set_model FROM thread_class WHERE thread_id = ?`).get(input.threadId) as { set_provider: string | null; set_model: string | null } | undefined;
+      if (set?.set_provider && !covers({ provider: set.set_provider, model: set.set_model }, { provider: input.providerId, model: input.model })) {
+        return this.hold(waiter, `remove it and send it again: the thread was set to ${laneName({ provider: set.set_provider, model: set.set_model })} by a pick, and this queued message asks for ${laneName({ provider: input.providerId, model: input.model })}, which Cloudroom cannot change`, now + 60_000, now, true);
+      }
+    }
     const agentWork = !input.fromComposer && input.initiator !== 'user';
     const overCap = agentWork ? this.threadOverDayCap(input.threadId, policies, now, settings, host) : null;
     // A thread with a preset has handed the choice of model to the governor, whoever sends the
@@ -1342,7 +1350,7 @@ export class GovernorCore {
       const stale = !!this.threadPreset(input.threadId);
       if (!covers(placed, current) && !stale) {
         this.db.prepare(`DELETE FROM thread_lanes WHERE thread_id = ?`).run(input.threadId);
-        this.db.prepare(`UPDATE thread_class SET pinned = 1 WHERE thread_id = ?`).run(input.threadId);
+        this.db.prepare(`UPDATE thread_class SET pinned = 1, set_provider = ?, set_model = ? WHERE thread_id = ?`).run(current.provider, current.model, input.threadId);
         this.event('lane_manual', {
           thread_id: input.threadId,
           detail: `switched to ${laneName(current)} by hand (the governor had it on ${laneName(placed)}); kept there, ${laneName({ provider: row.home_provider, model: row.home_model })} is no longer its home`,
@@ -1356,7 +1364,7 @@ export class GovernorCore {
       }
     }
     if (input.pinned) {
-      this.db.prepare(`UPDATE thread_class SET pinned = 1 WHERE thread_id = ?`).run(input.threadId);
+      this.db.prepare(`UPDATE thread_class SET pinned = 1, set_provider = ?, set_model = ? WHERE thread_id = ?`).run(current.provider, current.model, input.threadId);
       if (row) this.db.prepare(`DELETE FROM thread_lanes WHERE thread_id = ?`).run(input.threadId);
       return true;
     }
