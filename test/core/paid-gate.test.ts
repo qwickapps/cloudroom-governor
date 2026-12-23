@@ -365,15 +365,16 @@ describe('paid keys hold on every path', () => {
       const none = harness();
       expect(await none.go('plain', 'acp-hermes', { model: null })).toBeNull();
     });
-    it('31: a thread that already ran on a model keeps it when the model is omitted, so a spent key holds it', async () => {
+    it('31: a previously admitted model never proves what an omitted model runs: free -> omitted with a spent key at P0 is held', async () => {
       const w = harness();
       setKey(w.db, { id: 'k', label: 'Router key', source: 'openrouter', daily_usd: 5, turn_reserve_usd: 0.1, reader: 'none' }, w.clock.t);
       w.fresh();
       w.core.setThreadPriority('t', 0, 'director');
-      expect(await w.go('t', 'acp-hermes', { model: 'openrouter/vendor/model-x' })).toBeNull();
+      expect(await w.go('t', 'acp-hermes', { model: 'freevendor/model-a:free' })).toBeNull(); // admitted on a free model
       await w.core.threadEnded('t', 'thread idle');
-      w.fresh({ usage_daily: 5 });
-      expect(await w.go('t', 'acp-hermes', { model: null })).toMatch(/Router key.*daily cap/);
+      w.fresh({ usage_daily: 5 }); // the default may now be a paid model, and the key is spent
+      expect(await w.go('t', 'acp-hermes', { model: null })).toMatch(/no model chosen yet/);
+      expect(await w.go('t', 'acp-hermes', { model: 'freevendor/model-a:free' })).toBeNull(); // pinned to the free model: runs
     });
   });
 
@@ -414,17 +415,15 @@ describe('paid keys hold on every path', () => {
       setRoute(w.db, { id: 'r', label: 'Route', project: 'proj-a', exclusive: false, steps: [{ label: 'free by model', kind: 'normal', model: 'free-*' }, { label: 'harness', kind: 'normal', provider: 'acp-hermes' }] }, w.clock.t);
       expect(await w.go('h', 'acp-hermes', { model: 'freevendor/model-a' })).toMatch(/cannot tell, so harness waits/);
     });
-    it('35 (3): an omitted model reuses the last model the thread was admitted on, not one it was merely asked for', async () => {
+    it('35 (3): an omitted model is held whatever the thread ran or was asked for before; a paid model admitted earlier changes nothing', async () => {
       const w = harness();
       setKey(w.db, { id: 'k', label: 'Router key', source: 'openrouter', daily_usd: 5, turn_reserve_usd: 0.1, reader: 'none' }, w.clock.t);
       w.fresh();
       w.core.setThreadPriority('t', 0, 'director');
       expect(await w.go('t', 'acp-hermes', { model: 'openrouter/vendor/model-x' })).toBeNull();
       await w.core.threadEnded('t', 'thread idle');
-      setRoute(w.db, { id: 'r', label: 'Paid only', project: 'proj-a', exclusive: true, steps: [{ label: 'paid', kind: 'normal', provider: 'acp-hermes', model: 'openrouter/*' }] }, w.clock.t);
-      expect(await w.go('t', 'acp-hermes', { model: 'freevendor/m:free' })).toMatch(/not on this route/); // asked for, never admitted
       w.fresh({ usage_daily: 5 });
-      expect(await w.go('t', 'acp-hermes', { model: null })).toMatch(/Router key.*daily cap/);
+      expect(await w.go('t', 'acp-hermes', { model: null })).toMatch(/no model chosen yet/);
     });
     it('36 (4): a turn that ended unseen is counted before a later message replaces it', async () => {
       const w = harness();
