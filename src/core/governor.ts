@@ -1283,7 +1283,7 @@ export class GovernorCore {
       const count = guard.count + 1;
       const delay = [5_000, 15_000, 60_000, 300_000][Math.min(count - 2, 3)]!;
       const stale = current.model !== null && catalogKnown(this.db, current.provider) && !this.db.prepare(`SELECT 1 FROM model_caps WHERE provider = ? AND model = ? AND in_catalog = 1`).get(current.provider, current.model);
-      const reason = `remove it and send it again, or pick a model: the thread is set to ${laneName(target)}, this queued message asks for ${laneName(current)}${stale ? ' (not listed)' : ''} and Cloudroom cannot change it`;
+      const reason = `remove it and send it again (before picking a model, which pins the thread): the thread is set to ${laneName(target)}, this queued message asks for ${laneName(current)}${stale ? ' (not listed)' : ''} and Cloudroom cannot change it`;
       this.db.prepare(`UPDATE reroute_guard SET count = ?, last_at = ?, stuck = ? WHERE thread_id = ?`).run(count, now, count >= 3 ? 1 : guard.stuck, input.threadId);
       if (count >= 3 && !guard.stuck) this.event('reroute_stuck', { thread_id: input.threadId, priority, detail: reason });
       return waitOutside(reason, now + delay);
@@ -1306,7 +1306,7 @@ export class GovernorCore {
         : `${preset.name} is its preset, but moving it to ${laneName(target)} failed (${msg(err).slice(0, 80)}); asking again in ${Math.round(delay / 1000)} s. It will not start on ${laneName(current)}, which ${preset.name} does not list`;
       if (count >= 3 && !(guard && guard.stuck)) {
         this.db.prepare(`UPDATE reroute_guard SET stuck = 1 WHERE thread_id = ?`).run(input.threadId);
-        this.event('reroute_stuck', { thread_id: input.threadId, priority, detail: `${why}. If this is the thread's first message, the message itself is the pending turn: remove it and send it again, or pick a model` });
+        this.event('reroute_stuck', { thread_id: input.threadId, priority, detail: `${why}. If this is the thread's first message, the message itself is the pending turn: remove it and send it again (before picking a model, which pins the thread)` });
       }
       return waitOutside(why, now + delay);
     }

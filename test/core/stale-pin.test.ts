@@ -65,15 +65,19 @@ describe('a stale queued message on a preset thread moved to the second lane: ne
     expect(state(w)).toEqual({ pinned: 0, preset: 'two', opusTurns: 0 });
   });
 
-  it('c) no re-ask for more than ten minutes (sleep, restart)', async () => {
+  it('c) the unchanged request replayed after a gap longer than ten minutes, and at three hours, is never inferred as a pin and never starts off preset', async () => {
     const w = await fleet();
     await secondLaneMove(w);
-    w.clock.advance(45 * 60_000);
-    for (let i = 0; i < 3; i++) {
-      expect((await w.core.decide(stale())).action).toBe('wait');
-      w.clock.advance(6_000);
+    for (const gap of [11 * 60_000, 45 * 60_000, 3 * 3_600_000, 3 * 3_600_000 + 1_000, 40 * 86_400_000]) {
+      w.clock.advance(gap);
+      for (let i = 0; i < 2; i++) {
+        expect((await w.core.decide(stale())).action).toBe('wait');
+        w.clock.advance(6_000);
+      }
+      expect(state(w)).toEqual({ pinned: 0, preset: 'two', opusTurns: 0 });
+      expect(leased(w)).toEqual([]);
     }
-    expect(state(w)).toEqual({ pinned: 0, preset: 'two', opusTurns: 0 });
+    expect(w.db.prepare(`SELECT COUNT(*) AS n FROM governor_events WHERE kind = 'lane_manual' AND thread_id = 'wi'`).get()).toMatchObject({ n: 0 });
   });
 
   it('only an explicit pick pins such a thread', async () => {

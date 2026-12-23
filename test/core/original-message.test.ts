@@ -41,7 +41,7 @@ describe('the original queued request after the model lists recover', () => {
     expect(reasonOf(moved)).toMatch(/moved to claude-code \(claude-haiku-5-5\)/);
     const copy = explain(w.core, 'wi').summary;
     expect(copy).toMatch(/cannot follow a switch/);
-    expect(copy).toMatch(/marked stuck and needs a resend or a model pick/);
+    expect(copy).toMatch(/marked stuck and needs a resend/);
     expect(copy).not.toMatch(/starts when|will start|recover/i);
     expect(heldLine({ governed: 'waiting', since: w.clock.now() - 4_000, provider: 'claude-code', model: 'claude-haiku-5-5', moving: true }, w.clock.now())).toMatch(/cannot follow a model change.*marked stuck if it still asks for another model/);
     // Asked again, unchanged, over minutes (and after a long gap): stuck, with the blocker and the supported action.
@@ -55,14 +55,14 @@ describe('the original queued request after the model lists recover', () => {
         d = await w.core.decide(asks('wi', 'claude-opus-5-6'));
       }
       expect(d.action).toBe('wait');
-      expect(reasonOf(d)).toMatch(/remove it and send it again, or pick a model: the thread is set to claude-code \(claude-haiku-5-5\), this queued message asks for claude-code \(claude-opus-5-6\) and Cloudroom cannot change it/);
+      expect(reasonOf(d)).toMatch(/remove it and send it again \(before picking a model, which pins the thread\): the thread is set to claude-code \(claude-haiku-5-5\), this queued message asks for claude-code \(claude-opus-5-6\) and Cloudroom cannot change it/);
       // A bystander on the preset starts at once, exactly once, and is never held up behind it.
       w.clock.advance(1_000);
       const by = await w.core.decide(asks('bystander', 'claude-haiku-5-5'));
       expect(by.action).toBe('proceed');
     }
     expect(waitInfo(w.db, 600_000, w.clock.now()).get('wi')).toMatchObject({ kind: 'stuck' });
-    expect(explain(w.core, 'wi').summary).toMatch(/will not start by itself: remove the message and send it again, or pick a model/);
+    expect(explain(w.core, 'wi').summary).toMatch(/will not start by itself: remove the message and send it again \(before picking a model, which pins the thread\)/);
     expect(explain(w.core, 'wi').waiting).toMatchObject({ stuck: true });
     // Never started off the preset, never pinned, never twice.
     expect(leased(w)).toEqual(['bystander']);

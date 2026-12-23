@@ -389,7 +389,7 @@ export function Threads({ go, selected }: { go: Go; selected: string | null }) {
                         : stateOf(t) === 'failed'
                           ? 'Its last turn failed in Cloudroom: open the thread to see why and try again.'
                           : t.stuck
-                            ? `Stuck, not waiting for capacity${t.reason ? `: ${t.reason}` : ''}. It will not start by itself: remove the message and send it again, or pick a model.`
+                            ? `Stuck, not waiting for capacity${t.reason ? `: ${t.reason}` : ''}. It will not start by itself: remove the message and send it again (before picking a model, which pins the thread).`
                             : t.moving
                               ? `${heldLine(t, now)}. If it is marked stuck, remove the message and send it again (before picking a model, which pins the thread).`
                               : t.unverified
