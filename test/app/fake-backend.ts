@@ -47,6 +47,10 @@ type BackendOptions = {
   /** A paid key's secret and the HTTP call to its provider (fakes; never a real key or call). */
   keySecret?: (slot: string) => Promise<string | undefined>;
   keyFetch?: FetchLike;
+  /** Fixture rows written once the database is open. */
+  seed?: (db: import('../../src/core/schema.js').DB) => void;
+  /** Claude Code lists a replacement of Sonnet 5.5 (5.6) in its catalog. */
+  claudeModels?: boolean;
 };
 
 /** A real plugin backend in the SDK's fake host; the pages talk to it through rpc. */
@@ -98,6 +102,8 @@ async function backend(opts: BackendOptions = {}) {
           if (opts.machine && environmentId === 'env-worker' && projectId === 'project-worker')
             // Codex's real list there leaves codex-mini out; an empty list would prove nothing.
             return { providers: [{ id: providerId, available: true }], modelLoadError: null, models: providerId === 'gateway' ? [{ model: 'litellm/qwen', isDefault: true, routeProviderId: 'litellm' }] : providerId === 'codex' ? [{ model: 'gpt-6-astra', isDefault: true }] : [], selectedOnlyModels: [] };
+          if (opts.claudeModels && providerId === 'claude-code')
+            return { models: [{ model: 'claude-opus-5-5', displayName: 'Opus 5.5', contextWindow: 1_000_000 }, { model: 'claude-sonnet-5-6', displayName: 'Sonnet 5.6', contextWindow: 200_000 }, { model: 'claude-haiku-5-5', displayName: 'Haiku 5.5', contextWindow: 200_000 }] };
           if (providerId === 'codex')
             return { models: [
               { model: 'gpt-6-astra', displayName: '6.3-Astra', isDefault: true },
@@ -153,7 +159,7 @@ async function backend(opts: BackendOptions = {}) {
       } as never,
     },
   });
-  await createPlugin({ clock, complete: opts.complete ?? null, seedPolicies: TEST_POLICIES, ...(opts.keySecret ? { keySecret: opts.keySecret } : {}), ...(opts.keyFetch ? { keyFetch: opts.keyFetch } : {}) })(host.bb);
+  await createPlugin({ clock, complete: opts.complete ?? null, seedPolicies: TEST_POLICIES, ...(opts.keySecret ? { keySecret: opts.keySecret } : {}), ...(opts.seed ? { seed: opts.seed } : {}), ...(opts.keyFetch ? { keyFetch: opts.keyFetch } : {}) })(host.bb);
   const hook = host.harness.registrations.hooks['message.dispatch']!;
   const dispatch = (id: string, over: { parent?: string; origin?: string; title?: string; permissionMode?: 'accept-edits' | 'auto' | 'full'; host?: string } = {}) => {
     if (!listed.some((t) => t.id === id))

@@ -36,7 +36,7 @@ import {
   PolicyError,
   upsertPolicy,
 } from './src/core/policies.js';
-import { MIGRATIONS, seedPolicies, type SeedPolicy } from './src/core/schema.js';
+import { type DB, MIGRATIONS, seedPolicies, type SeedPolicy } from './src/core/schema.js';
 import { DEFAULT_SETTINGS, getSettings, parseSettingValue, SETTING_KEYS, SettingsError, updateSettings } from './src/core/settings.js';
 import { snapshot } from './src/core/stats.js';
 import { PRIORITY_LABELS, ROLES, type Priority, type Role } from './src/core/types.js';
@@ -678,6 +678,8 @@ export interface PluginOptions {
   complete?: Complete | null;
   /** The policies a new install starts with (tests seed an example fleet). Default: SEED_POLICIES. */
   seedPolicies?: readonly SeedPolicy[];
+  /** Tests only: fixture rows written once the database is open (catalog reads, outcome counts). */
+  seed?: (db: DB) => void;
 }
 
 /** Cloudroom's one-shot JSON completion, when this host offers it. */
@@ -788,6 +790,7 @@ export function createPlugin(options: PluginOptions = {}) {
     const db = bb.storage.database();
     bb.storage.migrate(db, MIGRATIONS);
     seedPolicies(db, clock.now(), options.seedPolicies);
+    options.seed?.(db);
     const port = options.port ? options.port(bb) : sdkPort(bb, clock);
     async function descendants(threadId: string) {
       const r = await bb.sdk.threads.experimental_listDescendants({ threadIds: [threadId], includeArchived: true, includeHidden: true });

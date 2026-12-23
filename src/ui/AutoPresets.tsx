@@ -143,18 +143,18 @@ export function AutoPresets() {
         <form className="op-stack" style={{ gap: 8 }} aria-label={`Edit ${draft.id}`} onSubmit={(e) => e.preventDefault()}>
           <label className="op-field">
             <span>Mode of {draft.id}</span>
-            <select value={draft.mode} onChange={(e) => setDraft({ ...draft, mode: e.target.value as 'auto' | 'manual' })}>
+            <select className="op-select" value={draft.mode} onChange={(e) => setDraft({ ...draft, mode: e.target.value as 'auto' | 'manual' })}>
               <option value="auto">Auto: keep it up to date from the catalogs</option>
               <option value="manual">Manual: use the list exactly as written</option>
             </select>
           </label>
           <label className="op-field">
             <span>Ordered overrides (tried first, in this order, as provider:model, comma-separated)</span>
-            <input value={draft.order} onChange={(e) => setDraft({ ...draft, order: e.target.value })} />
+            <input className="op-input" value={draft.order} onChange={(e) => setDraft({ ...draft, order: e.target.value })} />
           </label>
           <label className="op-field">
             <span>Never use (provider:model, comma-separated)</span>
-            <input value={draft.exclude} onChange={(e) => setDraft({ ...draft, exclude: e.target.value })} />
+            <input className="op-input" value={draft.exclude} onChange={(e) => setDraft({ ...draft, exclude: e.target.value })} />
           </label>
           <div className="op-row">
             <button type="button" className="op-btn" onClick={() => void showPreview()}>Preview the change</button>
@@ -173,11 +173,11 @@ export function AutoPresets() {
       <form className="op-row" style={{ flexWrap: 'wrap', gap: 8 }} aria-label="Record feedback or a verified result" onSubmit={(e) => e.preventDefault()}>
         <label className="op-field">
           <span>Thread id the result is about</span>
-          <input value={fb.thread} onChange={(e) => setFb({ ...fb, thread: e.target.value })} />
+          <input className="op-input" value={fb.thread} onChange={(e) => setFb({ ...fb, thread: e.target.value })} />
         </label>
         <label className="op-field">
           <span>What happened</span>
-          <select value={fb.kind} onChange={(e) => setFb({ ...fb, kind: e.target.value })}>
+          <select className="op-select" value={fb.kind} onChange={(e) => setFb({ ...fb, kind: e.target.value })}>
             {SIGNAL_KINDS.map((s) => (
               <option key={s} value={s}>{s.replace('-', ' ')}</option>
             ))}

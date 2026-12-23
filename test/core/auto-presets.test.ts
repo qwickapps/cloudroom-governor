@@ -3,6 +3,8 @@
 import { describe, expect, it } from 'vitest';
 import { autoLanes, compareVersion, effective, failureKind, parseModel, recordCompleted, recordFailure, recordSignal, statsFor } from '../../src/core/auto.js';
 import { upsertPolicy } from '../../src/core/policies.js';
+import { saveReading, setKey } from '../../src/core/keys.js';
+import { setRoute } from '../../src/core/routes.js';
 import { getPreset, upsertPreset } from '../../src/core/presets.js';
 import { input, setup } from '../helpers.js';
 
@@ -190,5 +192,46 @@ describe('what auto presets never do', () => {
     w.core.setThreadPreset('pin', 'smart');
     expect((await w.core.decide(pinned)).action).toBe('proceed');
     expect(w.cloud.moved.filter((m) => m.threadId === 'pin')).toEqual([]);
+  });
+});
+
+describe('per-machine catalogs and the two route policies from #49', () => {
+  it('the same preset resolves differently on machines whose catalogs differ', () => {
+    const w = setup();
+    const a = new Map([['claude-code', [{ model: 'claude-sonnet-5-6' }, { model: 'claude-opus-5-5' }]]]);
+    const b = new Map([['claude-code', [{ model: 'claude-sonnet-5-5' }, { model: 'claude-opus-5-5' }]]]);
+    const names = (m: typeof a) => autoLanes(w.db, getPreset(w.db, 'smart')!, m as never).map((x) => x.lane.model);
+    expect(names(a)).toContain('claude-sonnet-5-6');
+    expect(names(b)).toContain('claude-sonnet-5-5');
+    expect(names(b)).not.toContain('claude-sonnet-5-6');
+  });
+
+  it('policy 1: a lane auto adds inherits the route and the paid key: urgent-only waits for routine work, and a spent key holds P0', async () => {
+    const w = setup();
+    for (const [id, provider] of [['p-free', 'acp-free-local'], ['p-paid', 'pay-api']] as const) upsertPolicy(w.db, { id, display_name: id, provider, model_pattern: '*', max_concurrent: 4, reserved_slots: 0, min_launch_interval_ms: 0 }, w.clock.t);
+    setKey(w.db, { id: 'k', label: 'Key', source: 'pay-api', daily_usd: 1, turn_reserve_usd: 0.1, reader: 'none' }, w.clock.t);
+    setRoute(w.db, { id: 'r', label: 'Free then paid', project: 'proj-a', exclusive: false, steps: [{ label: 'free', kind: 'normal', provider: 'acp-free-local' }, { label: 'paid', kind: 'emergency-only', provider: 'pay-api', key_id: 'k' }] }, w.clock.t);
+    upsertPreset(w.db, { id: 'pp', lanes: 'pay-api:paid-1', mode: 'auto' }, w.clock.t);
+    const newer = new Map([['pay-api', [{ model: 'paid-1' }, { model: 'paid-2' }]]]);
+    expect(autoLanes(w.db, getPreset(w.db, 'pp')!, newer as never).map((x) => `${x.lane.model}|${x.origin}`)).toEqual(['paid-1|base', 'paid-2|peer']);
+    const on = (id: string, model: string) => ({ ...input(id, { providerId: 'pay-api', model, projectId: 'proj-a', initiator: 'agent', parentThreadId: 'lead' }), pinned: true });
+    w.clock.advance(MIN);
+    expect((await w.core.decide(on('routine', 'paid-2')))).toMatchObject({ action: 'wait', reason: expect.stringMatching(/free can take this work|urgent work only/) });
+    w.core.setThreadPriority('urgent', 0, 'director');
+    saveReading(w.db, { key_id: 'k', at: w.clock.t, origin: 'provider', usage_daily: 1, usage_weekly: null, usage_monthly: null, limit: null, limit_remaining: null, limit_reset: null, effective_remaining: null, effective_scope: null, effective_resets_at: null, is_free_tier: null, free_requests_used: null, free_requests_limit: null, error: null });
+    w.clock.advance(MIN);
+    expect((await w.core.decide(on('urgent', 'paid-2')))).toMatchObject({ action: 'wait' });
+  });
+
+  it('policy 2: with an exclusive allowlist, a personal lane auto would list is still refused, even at P0', async () => {
+    const w = setup();
+    for (const [id, provider] of [['p-local', 'acp-hermes-lead'], ['p-ent', 'claude-code'], ['p-personal', 'codex']] as const) upsertPolicy(w.db, { id, display_name: id, provider, model_pattern: '*', max_concurrent: 4, reserved_slots: 0, min_launch_interval_ms: 0 }, w.clock.t);
+    setRoute(w.db, { id: 'r', label: 'Allowlist', project: 'proj-a', exclusive: true, steps: [{ label: 'local', kind: 'normal', provider: 'acp-hermes-lead', model: 'custom:qwen4*' }, { label: 'enterprise', kind: 'last-resort', provider: 'claude-code' }] }, w.clock.t);
+    upsertPreset(w.db, { id: 'mixed', lanes: 'acp-hermes-lead:custom:qwen4-think:default_model, claude-code:claude-opus-5-5, codex:gpt-6-astra', mode: 'auto' }, w.clock.t);
+    expect(autoLanes(w.db, getPreset(w.db, 'mixed')!).some((x) => x.lane.provider === 'codex')).toBe(true); // auto lists it...
+    w.core.setThreadPriority('p0', 0, 'director');
+    w.clock.advance(MIN);
+    const d = await w.core.decide({ ...input('p0', { providerId: 'codex', model: 'gpt-6-astra', projectId: 'proj-a', initiator: 'agent', parentThreadId: 'lead' }), pinned: true });
+    expect(d).toMatchObject({ action: 'wait', reason: expect.stringMatching(/not on this route/) }); // ...the route still refuses it
   });
 });
