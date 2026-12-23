@@ -265,6 +265,7 @@ describe('routing with the Pi model sources', () => {
     setKey(w.db, { id: 'k-or', label: 'OpenRouter key', source: 'openrouter', daily_usd: 5, reader: 'none' }, w.clock.t);
     saveReading(w.db, reading(w.clock.t - MIN, { key_id: 'k-or', usage_daily: 1 }));
     expect(await go('u2', 'openrouter/vendor/model-x')).toBeNull();
+    await w.core.threadEnded('u2', 'thread idle'); // with no turn reserve, turns on a key run one at a time
     saveReading(w.db, reading(w.clock.t - MIN, { key_id: 'k-or', usage_daily: 5 }));
     expect(await go('u3', 'openrouter/vendor/model-x')).toMatch(/spent|cap/i);
     expect(await go('f3', 'openrouter/vendor/model-x:free')).toMatch(/not on this route/); // the paid-only route does not include free ids
