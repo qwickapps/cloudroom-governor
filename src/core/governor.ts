@@ -329,18 +329,11 @@ export class GovernorCore {
   }
 
   /**
-   * A harness (Pi, an ACP agent) that is sent no model runs whichever default it resolves, and that model decides who is
-   * paid. When the thread ran before on this provider, that model is used; otherwise it stays unknown (see `modelUnknown`).
+   * A harness (Pi, an ACP agent) sent no model runs whichever default it resolves next, and an earlier model proves nothing
+   * about it. While a paid key or a pay-per-use source exists, what it would spend cannot be told, so it is held.
    */
-  private withKnownModel(input: DispatchInput): DispatchInput {
-    if (input.model?.trim() || !isAcpProvider(input.providerId)) return input;
-    const row = this.db.prepare(`SELECT provider, model FROM last_admitted WHERE thread_id = ?`).get(input.threadId) as { provider: string | null; model: string | null } | undefined;
-    return row?.provider === input.providerId && row.model?.trim() ? { ...input, model: row.model } : input;
-  }
-
-  /** A harness with no known model while a paid key or a pay-per-use source exists: what it would spend cannot be told. */
   private modelUnknown(input: DispatchInput): boolean {
-    if (input.model?.trim() || !isAcpProvider(input.providerId)) return false;
+    if (input.model?.trim() || !(isAcpProvider(input.providerId) || input.providerId === 'pi')) return false;
     return listKeys(this.db).length > 0 || !!this.db.prepare(`SELECT 1 FROM upstreams WHERE kind = 'api' LIMIT 1`).get();
   }
 
@@ -539,8 +532,6 @@ export class GovernorCore {
 
   /** A message was admitted on a keyed lane: its turn holds a reserve on the key until it ends. */
   private noteKeyTurn(input: DispatchInput, measured: boolean, now: number): void {
-    // What the thread was last let run, so a later message that names no model reuses that, not the last one it merely asked for.
-    this.db.prepare(`INSERT OR REPLACE INTO last_admitted (thread_id, provider, model) VALUES (?, ?, ?)`).run(input.threadId, input.providerId, input.model);
     // A turn moving to another lane ends on the old one (its unseen end is counted now, never dropped).
     endKeyTurn(this.db, input.threadId, now);
     this.db
@@ -573,7 +564,7 @@ export class GovernorCore {
       await this.readTokens(raw.threadId);
       endKeyTurn(this.db, raw.threadId, this.clock.now());
     }
-    const input = this.withKnownModel(raw);
+    const input = raw;
     const now = this.clock.now();
     const settings = this.settings();
     if (input.permissionMode) this.permissionModes.set(input.threadId, input.permissionMode);
