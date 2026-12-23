@@ -346,6 +346,73 @@ export class GovernorCore {
     return { capable, room, why: null };
   }
 
+  /** The source a lane is paid through: the source in a harness model's id, or the provider itself when it is native. */
+  private laneSource(provider: string | null, model: string | null): string | null {
+    if (!provider) return null;
+    return sourceOf(provider, model) ?? provider;
+  }
+
+  /**
+   * The paid key that covers a lane for this thread, or why none does. The owner declares the mapping
+   * (source, project, machine); Optimus cannot see which key a harness really uses. A key declared for
+   * another project or machine is never borrowed (no fresh budget in another scope), and two keys that
+   * could both pay make the mapping ambiguous. A lane with no key declared for its source is not a paid lane
+   * here, unless its source is set to pay-per-use, in which case it has no budget mapped.
+   */
+  private keyFor(input: DispatchInput, lane: { provider: string | null; model: string | null; source?: string | null; machine?: string | null; key_id?: string | null; label?: string }): { key: PaidKey | null; block: string | null } {
+    const src = lane.source ?? this.laneSource(lane.provider, lane.model?.replace(/\*$/, '') || null);
+    const label = lane.label ?? src ?? 'this lane';
+    const host = lane.machine ?? input.hostId ?? null;
+    const project = input.projectId ?? null;
+    const declared = src ? listKeys(this.db).filter((k) => k.enabled && k.source === src) : [];
+    const here = declared.filter((k) => (k.project === null || k.project === project) && (k.machine === null || k.machine === host));
+    if (lane.key_id) {
+      const named = getKey(this.db, lane.key_id);
+      if (!named) return { key: null, block: `${label}: its budget key is missing` };
+      if (named.project !== null && named.project !== project) return { key: null, block: `${named.label} is not for this project` };
+      if (named.machine !== null && named.machine !== host) return { key: null, block: `${named.label} is not for this machine` };
+      if (here.length > 1) return { key: null, block: `${label}: more than one key could pay for it (${here.map((k) => k.label).join(', ')}), so its budget is ambiguous` };
+      return { key: named, block: null };
+    }
+    if (here.length === 1) return { key: here[0]!, block: null };
+    if (here.length > 1) return { key: null, block: `${label}: more than one key could pay for it (${here.map((k) => k.label).join(', ')}), so its budget is ambiguous` };
+    if (declared.length) return { key: null, block: `${label}: its paid key is declared for another project or machine, so there is no budget for this work` };
+    const row = src ? getSource(this.db, src) : undefined;
+    if (row?.kind === 'api') return { key: null, block: `${label}: it is pay-per-use and no budget key is mapped to ${src}` };
+    return { key: null, block: null };
+  }
+
+  private stepBudget(input: DispatchInput, step: RouteStep, now: number, settings: GovernorSettings): { permits: boolean; why?: string | null } {
+    const { key, block } = this.keyFor(input, step);
+    if (block) return { permits: false, why: block };
+    if (!key) return { permits: true };
+    const status = keyStatus(key, getReading(this.db, key.id), now, { inflight: this.keyInflight(key), staleMs: settings.quota_stale_ms });
+    return { permits: status.admits, why: status.reason };
+  }
+
+  /** Whether an automatic move to this lane is allowed by its paid key (a lane with no key declared is unchanged). */
+  keyAllows(input: DispatchInput, lane: Lane, now: number, settings: GovernorSettings): boolean {
+    const src = this.laneSource(lane.provider, lane.model);
+    if (!src || !listKeys(this.db).some((k) => k.enabled && k.source === src)) return true;
+    const { key, block } = this.keyFor(input, { provider: lane.provider, model: lane.model });
+    if (block || !key) return false;
+    return keyStatus(key, getReading(this.db, key.id), now, { inflight: this.keyInflight(key), staleMs: settings.quota_stale_ms }).admits;
+  }
+
+  /** Whether the account a step would run as is the one the owner named. Unknown or different never counts. */
+  private stepIdentity(input: DispatchInput, step: RouteStep): { ok: boolean; why?: string | null } {
+    if (!step.account) return { ok: true };
+    const host = step.machine ?? input.hostId ?? null;
+    const modelBase = step.model?.replace(/\*$/, '') || null;
+    const policies = step.provider ? this.policiesFor(step.provider, modelBase) : [];
+    const accounts = [...new Set(policies.map((p) => this.accountOf(p, host)).filter((a): a is string => !!a))];
+    const found = accounts.length === 1 ? accounts[0]! : null;
+    const unsure = found === null || /^[a-z0-9._-]+@host_/i.test(found) || found === `${step.provider}@${host}`;
+    if (unsure) return { ok: false, why: `${step.label}: the account it runs as can't be confirmed${accounts.length > 1 ? ' (more than one account is reported)' : ''}, and it must be ${step.account}` };
+    if (found.toLowerCase() !== step.account.toLowerCase()) return { ok: false, why: `${step.label}: it runs as a different account than ${step.account}` };
+    return { ok: true };
+  }
+
   private routeVeto(input: DispatchInput, priority: Priority, now: number, settings: GovernorSettings): string | null {
     const route = this.routeOf(input);
     if (!route) return null;
@@ -357,15 +424,8 @@ export class GovernorCore {
       lane: this.laneRef(lane, input.hostId ?? null),
       urgent: priority === 0,
       state: (step) => this.routeState(input, step, priority, now, settings, lanes),
-      budget: (step) => {
-        if (!step.key_id) return { permits: true };
-        const key = getKey(this.db, step.key_id);
-        if (!key) return { permits: false, why: `${step.label}: its budget key is missing` };
-        if (key.project !== null && key.project !== (input.projectId ?? null)) return { permits: false, why: `${key.label} is not for this project` };
-        if (key.machine !== null && key.machine !== (input.hostId ?? null)) return { permits: false, why: `${key.label} is not for this machine` };
-        const status = keyStatus(key, getReading(this.db, key.id), now, { inflight: this.keyInflight(key), staleMs: settings.quota_stale_ms });
-        return { permits: status.admits, why: status.reason };
-      },
+      budget: (step) => this.stepBudget(input, step, now, settings),
+      identity: (step) => this.stepIdentity(input, step),
     });
     if (verdict.action === 'allow') return null;
     if (verdict.action === 'outside') {
@@ -943,7 +1003,7 @@ export class GovernorCore {
     const catalog = await this.catalogForPreset(input.threadId, preset, host);
     const candidates = this.presetCandidates(preset, host, catalog, current, input.permissionMode ?? null);
     if (catalog && !catalog.get(current.provider)?.length && candidates.some(c => covers(c.lane, current))) return null;
-    const cands = candidates.filter(c => c.usable && this.routeAllows(input, c.lane));
+    const cands = candidates.filter(c => c.usable && this.routeAllows(input, c.lane) && this.keyAllows(input, c.lane, now, s));
     if (!cands.length) return null;
     const own = cands.filter((c) => !c.stepDown);
     const first = (own[0] ?? cands[0])!.lane;
@@ -1063,7 +1123,7 @@ export class GovernorCore {
     const homePolicy = matchPolicies(listPolicies(this.db, { enabledOnly: true }), home.provider, home.model)[0];
     const own = [home, ...parseLanes(homePolicy?.fallbacks ?? '')];
     const lanes: Lane[] = [...own, ...parseLanes(s.spread_lanes)].filter(
-      (l, i, all) => !covers(l, current) && all.findIndex((x) => sameLane(x, l)) === i && this.routeAllows(input, l),
+      (l, i, all) => !covers(l, current) && all.findIndex((x) => sameLane(x, l)) === i && this.routeAllows(input, l) && this.keyAllows(input, l, now, s),
     );
     // A spread lane is chosen only once verified on the thread's machine; its own fallbacks keep the old judgement.
     const spread = (l: Lane) => !own.some((x) => sameLane(x, l));

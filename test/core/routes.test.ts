@@ -6,7 +6,7 @@ import { evaluateRoute, listRoutes, routeFor, setRoute, stepMatches, type LaneRe
 import { memoryDb } from '../helpers.js';
 
 const lane = (provider: string, model: string | null = null, machine: string | null = null, source: string | null = null): LaneRef => ({ provider, model, machine, source });
-const step = (pos: number, o: Partial<RouteStep>): RouteStep => ({ pos, label: o.label ?? `Step ${pos + 1}`, kind: 'normal', provider: null, model: null, source: null, machine: null, key_id: null, ...o });
+const step = (pos: number, o: Partial<RouteStep>): RouteStep => ({ pos, label: o.label ?? `Step ${pos + 1}`, kind: 'normal', provider: null, model: null, source: null, machine: null, key_id: null, account: null, ...o });
 const route = (o: Partial<Route>, steps: RouteStep[]): Route => ({ id: 'r', label: 'Project route', project: 'proj-a', preset: null, exclusive: false, enabled: true, updated_at: 0, steps, ...o });
 
 /** A world: which steps are capable and have room, and which keys permit. */

@@ -152,6 +152,17 @@ describe('a provider that reports no spend: Optimus estimates from tokens, and s
   });
 });
 
+describe('one inference key has one budget', () => {
+  it('refuses to declare the same secret again for another scope, which would hand it a fresh budget', () => {
+    const db = memoryDb();
+    setKey(db, { id: 'a', label: 'Key A', source: 'openrouter', reader: 'openrouter', secret_slot: 'paid_key_secret_1', project: 'proj-a', daily_usd: 1 }, NOW);
+    expect(() => setKey(db, { id: 'b', source: 'openrouter', reader: 'openrouter', secret_slot: 'paid_key_secret_1', project: 'proj-b', daily_usd: 9 }, NOW)).toThrow(/Key A already uses that secret: one key has one budget/);
+    // Editing the same key is fine, and another slot is another key.
+    expect(setKey(db, { id: 'a', label: 'Key A', source: 'openrouter', reader: 'openrouter', secret_slot: 'paid_key_secret_1', daily_usd: 2 }, NOW).daily_usd).toBe(2);
+    expect(setKey(db, { id: 'c', source: 'openrouter', reader: 'openrouter', secret_slot: 'paid_key_secret_2', project: 'proj-b' }, NOW).id).toBe('c');
+  });
+});
+
 describe('storage', () => {
   it('saves, lists and reads back a key and its reading, and validates amounts', () => {
     const db = memoryDb();

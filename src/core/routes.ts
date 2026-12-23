@@ -29,6 +29,8 @@ export interface RouteStep {
   source: string | null;
   machine: string | null;
   key_id: string | null;
+  /** The account this step must run as (for example an enterprise account), when the owner names one. */
+  account: string | null;
 }
 
 export interface Route {
@@ -70,6 +72,11 @@ export interface StepState {
   room: boolean;
   why?: string | null;
 }
+export interface IdentityState {
+  /** Whether the account the step would run as is the one the owner named. Unknown never counts. */
+  ok: boolean;
+  why?: string | null;
+}
 export interface BudgetState {
   /** Whether the step's key permits spending now. A step with no key is always permitted. */
   permits: boolean;
@@ -82,6 +89,8 @@ export interface RouteContext {
   urgent: boolean;
   state: (step: RouteStep) => StepState;
   budget: (step: RouteStep) => BudgetState;
+  /** Whether the step's account is confirmed (default: nothing to confirm). */
+  identity?: (step: RouteStep) => IdentityState;
 }
 
 export type RouteVerdict =
@@ -94,6 +103,8 @@ const name = (s: RouteStep) => s.label || `step ${s.pos + 1}`;
 /** Whether a step could take this work right now, and if not why not. */
 function taking(step: RouteStep, ctx: RouteContext): { ok: boolean; why: string } {
   if (step.kind === 'emergency-only' && !ctx.urgent) return { ok: false, why: `${name(step)} is for explicitly urgent work only` };
+  const idn = ctx.identity?.(step) ?? { ok: true };
+  if (!idn.ok) return { ok: false, why: idn.why ?? `${name(step)}: its account can't be confirmed` };
   const st = ctx.state(step);
   if (!st.capable) return { ok: false, why: st.why ?? `${name(step)} isn't capable of this work` };
   if (!st.room) return { ok: false, why: st.why ?? `${name(step)} has no room` };
@@ -118,6 +129,8 @@ export function evaluateRoute(route: Route, ctx: RouteContext): RouteVerdict {
   if (step.kind === 'emergency-only' && !ctx.urgent) {
     return { action: 'wait', step, reason: `${name(step)} is for explicitly urgent work only; routine work waits for an earlier step` };
   }
+  const idn = ctx.identity?.(step) ?? { ok: true };
+  if (!idn.ok) return { action: 'wait', step, reason: idn.why ?? `${name(step)}: its account can't be confirmed` };
   const st = ctx.state(step);
   if (!st.capable) return { action: 'wait', step, reason: st.why ?? `${name(step)} isn't capable of this work` };
   const b = ctx.budget(step);
@@ -175,7 +188,7 @@ export function normalizeRoute(input: RouteInput): Omit<Route, 'updated_at'> {
   const steps = input.steps.map((s, pos): RouteStep => {
     const kind = (s.kind ?? 'normal') as StepKind;
     if (!STEP_KINDS.includes(kind)) throw new RouteError(`a step kind is one of ${STEP_KINDS.join(', ')}`);
-    const step = { pos, label: s.label?.trim() || `Step ${pos + 1}`, kind, provider: s.provider?.trim() || null, model: s.model?.trim() || null, source: s.source?.trim() || null, machine: s.machine?.trim() || null, key_id: s.key_id?.trim() || null };
+    const step = { pos, label: s.label?.trim() || `Step ${pos + 1}`, kind, provider: s.provider?.trim() || null, model: s.model?.trim() || null, source: s.source?.trim() || null, machine: s.machine?.trim() || null, key_id: s.key_id?.trim() || null, account: s.account?.trim() || null };
     if (step.provider === null && step.model === null && step.source === null && step.machine === null) throw new RouteError(`${step.label} names no lane: set a provider, model, source or machine`);
     return step;
   });
@@ -192,8 +205,8 @@ export function setRoute(db: DB, input: RouteInput, now: number): Route {
        ON CONFLICT(id) DO UPDATE SET label=excluded.label, project=excluded.project, preset=excluded.preset, exclusive=excluded.exclusive, enabled=excluded.enabled, updated_at=excluded.updated_at`,
     ).run(id, r.label, r.project, r.preset, r.exclusive ? 1 : 0, r.enabled ? 1 : 0, now);
     db.prepare(`DELETE FROM route_steps WHERE route_id = ?`).run(id);
-    const ins = db.prepare(`INSERT INTO route_steps (route_id, pos, label, kind, provider, model, source, machine, key_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`);
-    for (const s of steps) ins.run(id, s.pos, s.label, s.kind, s.provider, s.model, s.source, s.machine, s.key_id);
+    const ins = db.prepare(`INSERT INTO route_steps (route_id, pos, label, kind, provider, model, source, machine, key_id, account) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+    for (const s of steps) ins.run(id, s.pos, s.label, s.kind, s.provider, s.model, s.source, s.machine, s.key_id, s.account);
   })();
   return getRoute(db, id)!;
 }

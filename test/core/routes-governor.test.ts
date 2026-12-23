@@ -6,6 +6,8 @@ import { saveReading, setKey, type KeyReading } from '../../src/core/keys.js';
 import { upsertPolicy } from '../../src/core/policies.js';
 import { upsertPreset } from '../../src/core/presets.js';
 import { setRoute } from '../../src/core/routes.js';
+import { setSource } from '../../src/core/upstreams.js';
+import { getSettings } from '../../src/core/settings.js';
 import { input, setup } from '../helpers.js';
 
 const MIN = 60_000;
@@ -156,5 +158,80 @@ describe('policy 2: allowlist local Qwen4 -> enterprise Claude with a monthly al
     for (const i of outside) expect(waited(await core.decide(i)), i.threadId).toMatch(/not on this route, and the route allows no other lane/);
     // And a retry of any of them is the same.
     expect(waited(await core.decide({ ...outside[0]!, attempt: 'start-turn' }))).toMatch(/not on this route/);
+  });
+});
+
+// The key mapping is the owner's, so a missing, ambiguous or borrowed mapping, an unconfirmed enterprise
+// identity, stale usage and an exhausted cap each stop automatic paid use, even for explicitly urgent (P0) work.
+describe('acceptance: no automatic paid use on a mapping or identity Optimus cannot confirm, even for P0', () => {
+  function paidOnly(step: Record<string, unknown> = {}) {
+    const w = world();
+    upsertPolicy(w.db, { id: 'p-pay', display_name: 'p-pay', provider: 'pay-api', model_pattern: '*', max_concurrent: 4, reserved_slots: 0 }, w.clock.t);
+    setRoute(w.db, { id: 'only-paid', label: 'Paid only', project: 'proj-a', exclusive: true, steps: [{ label: 'paid-api', kind: 'emergency-only', provider: 'pay-api', ...step }] }, w.clock.t);
+    w.core.setThreadPriority('u1', 0, 'director');
+    return w;
+  }
+  const urgent = (id = 'u1') => input(id, lane('pay-api'));
+
+  it('a pay-per-use lane with no budget key mapped waits', async () => {
+    const w = paidOnly();
+    setSource(w.db, { id: 'pay-api', kind: 'api' }, w.clock.t);
+    expect(waited(await w.core.decide(urgent()))).toMatch(/pay-per-use and no budget key is mapped to pay-api/);
+  });
+
+  it('a step naming a key that does not exist waits', async () => {
+    const w = paidOnly({ key_id: 'nope' });
+    expect(waited(await w.core.decide(urgent()))).toMatch(/its budget key is missing/);
+  });
+
+  it('two keys that could both pay make the mapping ambiguous, so it waits, whichever is named', async () => {
+    const w = paidOnly({ key_id: 'k-a' });
+    for (const id of ['k-a', 'k-b']) setKey(w.db, { id, label: `Key ${id}`, source: 'pay-api', daily_usd: 5, reader: 'none' }, w.clock.t);
+    saveReading(w.db, reading(w.clock.t - MIN, { key_id: 'k-a' }));
+    saveReading(w.db, reading(w.clock.t - MIN, { key_id: 'k-b' }));
+    expect(waited(await w.core.decide(urgent()))).toMatch(/more than one key could pay for it \(Key k-a, Key k-b\), so its budget is ambiguous/);
+  });
+
+  it("a key declared for another project is never borrowed: this project gets no fresh budget from it", async () => {
+    const w = paidOnly({ key_id: 'k-b' });
+    setKey(w.db, { id: 'k-b', label: 'Key for project B', source: 'pay-api', project: 'proj-b', daily_usd: 5, reader: 'none' }, w.clock.t);
+    saveReading(w.db, reading(w.clock.t - MIN, { key_id: 'k-b' }));
+    expect(waited(await w.core.decide(urgent()))).toMatch(/Key for project B is not for this project/);
+    // Without naming it, the only key declared for the source is the other project's: still no budget here.
+    const unnamed = paidOnly();
+    setKey(unnamed.db, { id: 'k-b', label: 'Key for project B', source: 'pay-api', project: 'proj-b', daily_usd: 5, reader: 'none' }, unnamed.clock.t);
+    saveReading(unnamed.db, reading(unnamed.clock.t - MIN, { key_id: 'k-b' }));
+    expect(waited(await unnamed.core.decide(urgent()))).toMatch(/declared for another project or machine/);
+  });
+
+  it('automatic moves (preset routing and fallbacks) respect the key as well: no key for the scope, no reading or no cap left means no move', () => {
+    const { core, db, clock } = world();
+    const settings = getSettings(db);
+    const paid = { providerId: 'pay-api', model: 'model-x' };
+    const to = { provider: 'pay-api', model: 'model-x' };
+    expect(core.keyAllows(input('t', { ...paid, projectId: 'proj-a' }), to, clock.t, settings)).toBe(true); // no key declared for it: unchanged
+    setKey(db, { id: 'k-b', label: 'Key B', source: 'pay-api', project: 'proj-b', daily_usd: 5, reader: 'none' }, clock.t);
+    expect(core.keyAllows(input('t', { ...paid, projectId: 'proj-a' }), to, clock.t, settings)).toBe(false); // declared for another project
+    expect(core.keyAllows(input('t', { ...paid, projectId: 'proj-b' }), to, clock.t, settings)).toBe(false); // no reading
+    saveReading(db, reading(clock.t - MIN, { key_id: 'k-b', usage_daily: 1 }));
+    expect(core.keyAllows(input('t', { ...paid, projectId: 'proj-b' }), to, clock.t, settings)).toBe(true);
+    saveReading(db, reading(clock.t - MIN, { key_id: 'k-b', usage_daily: 5 }));
+    expect(core.keyAllows(input('t', { ...paid, projectId: 'proj-b' }), to, clock.t, settings)).toBe(false); // spent
+  });
+
+  it('enterprise work waits unless the account it would run as on that machine is confirmed to be the one named', async () => {
+    const w = world();
+    upsertPolicy(w.db, { id: 'p-claude', display_name: 'Claude', provider: 'claude-code', model_pattern: '*', max_concurrent: 4, reserved_slots: 0 }, w.clock.t);
+    setRoute(w.db, { id: 'ent', label: 'Enterprise route', project: 'proj-a', exclusive: true, steps: [{ label: 'enterprise-claude', kind: 'last-resort', provider: 'claude-code', account: 'enterprise-acct' }] }, w.clock.t);
+    const ask = (id: string) => w.core.decide(input(id, lane('claude-code', { hostId: 'host-1' })));
+    const say = (account: string) => w.db.prepare(`INSERT OR REPLACE INTO host_accounts (provider, host, account, email, at) VALUES ('claude-code', 'host-1', ?, NULL, ?)`).run(account, w.clock.t);
+    // Nothing says which account that machine is signed in to: unconfirmed, so it waits (P0 too).
+    expect(waited(await ask('e-1'))).toMatch(/the account it runs as can't be confirmed, and it must be enterprise-acct/);
+    // The machine is signed in to a different account: it waits, and says so.
+    say('personal-acct');
+    expect(waited(await ask('e-2'))).toMatch(/runs as a different account than enterprise-acct/);
+    // The named account: it may run.
+    say('enterprise-acct');
+    expect(waited(await ask('e-3'))).toBeNull();
   });
 });

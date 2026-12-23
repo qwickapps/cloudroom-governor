@@ -15,6 +15,13 @@ const utc = (ms: number) => new Date(ms).toISOString().replace('T', ' ').slice(0
 const mins = (ms: number) => (ms < 90_000 ? 'just now' : `${Math.round(ms / 60_000)} min ago`);
 const num = (v: string): number | null => (v.trim() === '' ? null : Number(v));
 
+const slotWords = (slot: string) => `Optimus's setting "Paid key secret ${slot.replace('paid_key_secret_', '')}"`;
+
+/** Whether the numbers behind a cap are the provider's measurement or Optimus's estimate. */
+export function basisWords(s: KeyStatus): string {
+  return s.origin === 'provider' ? 'measured by the provider' : s.origin === 'estimate' ? 'estimated by Optimus' : 'not measured';
+}
+
 /** Where a key's numbers come from, and how old they are, in plain words. */
 export function sourceWords(s: KeyStatus): string {
   if (s.origin === 'none') return 'No reading yet';
@@ -69,14 +76,21 @@ export function PaidKeys({ onSet }: { onSet: (title: string, ops: ChangeOp[], do
                 {key.label} <Pill tone={status.admits ? 'ok' : 'warn'}>{status.admits ? 'Can start work' : 'Held'}</Pill>
               </div>
               <div className="op-small">
-                Pays for {key.source}
-                {key.project ? ` · project ${key.project}` : ''}
-                {key.machine ? ` · machine ${key.machine}` : ''}
+                Your mapping: this key pays for {key.source}
+                {key.project ? ` · only in project ${key.project}` : ' · in every project'}
+                {key.machine ? ` · only on machine ${key.machine}` : ' · on every machine'}
+              </div>
+              <div className="op-muted">
+                {key.reader === 'openrouter'
+                  ? `Optimus reads this key's own usage with the inference key you put in ${key.secret_slot ? slotWords(key.secret_slot) : 'a secret setting (none named yet)'}. It cannot see which key a harness really uses: the mapping above is yours.`
+                  : key.reader === 'estimate'
+                    ? `No usage endpoint: Optimus adds up tokens at ${key.price_per_mtok_usd === null ? 'a price you set' : `$${key.price_per_mtok_usd} per million tokens`}. It cannot see which key a harness really uses: the mapping above is yours.`
+                    : 'Its spend is not read, so it never counts as budget that permits.'}
               </div>
               <ul className="op-small" aria-label={`Caps of ${key.label}`} style={{ margin: '4px 0', paddingInlineStart: 18 }}>
                 {status.caps.map((c) => (
                   <li key={c.window}>
-                    {c.window[0]!.toUpperCase() + c.window.slice(1)}: {c.used === null ? 'spend not reported' : `${usd(c.used)} of ${usd(c.cap)} used · ${usd(Math.max(0, c.remaining ?? 0))} left`} · resets {utc(c.resetsAt)} · Optimus checks this cap
+                    {c.window[0]!.toUpperCase() + c.window.slice(1)}: {c.used === null ? 'spend not reported' : `${usd(c.used)} of ${usd(c.cap)} used · ${usd(Math.max(0, c.remaining ?? 0))} left`} · resets {utc(c.resetsAt)} · Optimus checks this cap · {basisWords(status)}
                   </li>
                 ))}
                 {status.provider && (
@@ -133,7 +147,7 @@ export function PaidKeys({ onSet }: { onSet: (title: string, ops: ChangeOp[], do
                 {r.steps.map((s) => (
                   <li key={s.pos}>
                     {s.label}
-                    {s.kind === 'last-resort' ? ' (last resort)' : s.kind === 'emergency-only' ? ' (explicitly urgent work only)' : ''}: {[s.provider, s.model, s.machine ? `on ${s.machine}` : null, s.key_id ? `key ${s.key_id}` : null].filter(Boolean).join(' · ')}
+                    {s.kind === 'last-resort' ? ' (last resort)' : s.kind === 'emergency-only' ? ' (explicitly urgent work only)' : ''}: {[s.provider, s.model, s.machine ? `on ${s.machine}` : null, s.key_id ? `key ${s.key_id}` : null, s.account ? `only as ${s.account}` : null].filter(Boolean).join(' · ')}
                   </li>
                 ))}
               </ol>
@@ -180,7 +194,7 @@ function KeyForm({ onSet }: { onSet: (title: string, ops: ChangeOp[], done: stri
         </label>
         {f.reader === 'openrouter' && (
           <label className="op-field">
-            <span className="op-small">Which Optimus secret setting holds the key</span>
+            <span className="op-small">Which Optimus secret setting holds the inference key itself (the exact key your harness uses)</span>
             <select className="op-select" value={f.slot} onChange={set('slot')}>
               {[1, 2, 3, 4].map((n) => (
                 <option key={n} value={`paid_key_secret_${n}`}>{`Paid key secret ${n}`}</option>
@@ -229,15 +243,15 @@ function KeyForm({ onSet }: { onSet: (title: string, ops: ChangeOp[], done: stri
   );
 }
 
-/** One step per line: kind | name | provider | model | machine | key. Empty parts are skipped; kind is normal, last-resort or emergency-only. */
+/** One step per line: kind | name | provider | model | machine | key | account. Empty parts are skipped; kind is normal, last-resort or emergency-only. */
 export function parseSteps(text: string) {
   return text
     .split('\n')
     .map((l) => l.trim())
     .filter(Boolean)
     .map((line) => {
-      const [kind, label, provider, model, machine, key] = line.split('|').map((x) => x.trim());
-      return { kind: (kind || 'normal') as 'normal' | 'last-resort' | 'emergency-only', label: label || undefined, provider: provider || null, model: model || null, machine: machine || null, key_id: key || null };
+      const [kind, label, provider, model, machine, key, account] = line.split('|').map((x) => x.trim());
+      return { kind: (kind || 'normal') as 'normal' | 'last-resort' | 'emergency-only', label: label || undefined, provider: provider || null, model: model || null, machine: machine || null, key_id: key || null, account: account || null };
     });
 }
 
@@ -261,7 +275,7 @@ function RouteForm({ onSet }: { onSet: (title: string, ops: ChangeOp[], done: st
           </label>
         ))}
         <label className="op-field">
-          <span className="op-small">Steps, best first, one per line: kind | name | provider | model | machine | key (kind is normal, last-resort or emergency-only)</span>
+          <span className="op-small">Steps, best first, one per line: kind | name | provider | model | machine | key | account (kind is normal, last-resort or emergency-only; account is the identity the step must run as)</span>
           <textarea className="op-input" rows={5} value={f.steps} onChange={(e) => setF({ ...f, steps: e.target.value })} />
         </label>
         <label className="op-inline">

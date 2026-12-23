@@ -17,6 +17,21 @@ async function withKey() {
 }
 
 describe('Settings: paid keys and project routes', () => {
+  it('says whether an allowance is measured by the provider or only estimated by Optimus, or not measured at all', async () => {
+    const b = await backend();
+    await b.host.harness.callRpc('changes.apply', { title: 'k', ops: [
+      { kind: 'paidKey', input: { id: 'est', label: 'Estimated key', source: 'acme', monthly_usd: 100, reader: 'estimate', price_per_mtok_usd: 15 } },
+      { kind: 'paidKey', input: { id: 'none', label: 'Unmeasured key', source: 'acme2', monthly_usd: 100, reader: 'none' } },
+    ] });
+    await b.host.harness.callRpc('keys.refresh', { id: 'est' });
+    await open('settings', b);
+    const est = await screen.findByTestId('key-est');
+    await waitFor(() => expect(est.textContent).toMatch(/Monthly: \$0\.00 of \$100\.00 used · \$100\.00 left · resets .* · Optimus checks this cap · estimated by Optimus/));
+    expect(est.textContent).toMatch(/Optimus adds up tokens at \$15 per million tokens/);
+    expect(est.textContent).toMatch(/Optimus's own estimate \(tokens × your price\), not the provider's number/);
+    expect((await screen.findByTestId('key-none')).textContent).toMatch(/Monthly: spend not reported .* not measured/);
+  });
+
   it('shows each cap with spend, what is left and its reset, the source and age of the numbers, and who enforces what', async () => {
     const b = await withKey();
     await open('settings', b);
@@ -43,7 +58,9 @@ describe('Settings: paid keys and project routes', () => {
     expect(text).toMatch(/Daily: \$0\.80 of \$2\.00 used · \$0\.95 left/);
     expect(text).toMatch(/Weekly: \$2\.10 of \$10\.00 used · \$7\.65 left/);
     expect(text).toMatch(/Monthly: \$8\.50 of \$30\.00 used · \$21\.25 left/);
-    expect(text).toMatch(/resets \d{4}-\d\d-\d\d \d\d:\d\d UTC · Optimus checks this cap/);
+    expect(text).toMatch(/resets \d{4}-\d\d-\d\d \d\d:\d\d UTC · Optimus checks this cap · measured by the provider/);
+    expect(text).toMatch(/Your mapping: this key pays for openrouter · in every project · on every machine/);
+    expect(text).toMatch(/with the inference key you put in Optimus's setting "Paid key secret 1"\. It cannot see which key a harness really uses: the mapping above is yours\./);
     expect(text).toMatch(/The provider's own limit: \$41\.50 left \(monthly\).*the provider enforces this one/);
     expect(text).toMatch(/From the provider's key endpoint · read just now/);
     expect(text).toMatch(/0 running · \$0\.25 held back for them and the next turn/);

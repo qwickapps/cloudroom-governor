@@ -407,6 +407,7 @@ export const MIGRATIONS: string[] = [
     source TEXT,
     machine TEXT,
     key_id TEXT,
+    account TEXT,
     PRIMARY KEY (route_id, pos)
   )`,
 ];

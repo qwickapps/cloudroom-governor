@@ -141,6 +141,12 @@ export function normalizeKey(input: Partial<PaidKey> & { id: string; source: str
 export function setKey(db: DB, input: Partial<PaidKey> & { id: string; source: string }, now: number): PaidKey {
   const row = normalizeKey(input, now);
   const id = row.id;
+  // One inference key has one budget. The provider reports spend for the whole key, so declaring the same
+  // secret again for another project or machine would hand it a fresh budget in that scope.
+  if (row.secret_slot) {
+    const other = listKeys(db).find((k) => k.id !== id && k.secret_slot === row.secret_slot);
+    if (other) throw new KeyError(`${other.label} already uses that secret: one key has one budget, so it cannot be declared again for another scope`);
+  }
   db.prepare(
     `INSERT INTO paid_keys (id, label, source, machine, project, daily_usd, weekly_usd, monthly_usd, turn_reserve_usd, reader, price_per_mtok_usd, secret_slot, enabled, updated_at)
      VALUES (@id, @label, @source, @machine, @project, @daily_usd, @weekly_usd, @monthly_usd, @turn_reserve_usd, @reader, @price_per_mtok_usd, @secret_slot, @enabled, @now)
