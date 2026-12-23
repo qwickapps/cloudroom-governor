@@ -58,8 +58,10 @@ export function sourceOf(provider: string, model: string | null): string | null 
   else if (m.includes(':')) prefix = m.split(':')[0]!.toLowerCase();
   if (!prefix) return provider;
   if (prefix === 'opencode' && /(^|[-_.])free($|[-_.])/i.test(m.split('/').slice(1).join('/'))) return 'opencode-free';
-  // OpenRouter marks its free models with a `:free` suffix; its paid ones stay apart.
-  if (prefix === 'openrouter' && /:free$/i.test(m)) return 'openrouter-free';
+  // OpenRouter marks its free models with a `:free` suffix, and its free router (upstream id
+  // openrouter/free, `openrouter/openrouter/free` in Pi) is free by that exact id. Its other routers
+  // (auto, auto-code, pareto-code, fusion) can pick paid models, and everything else stays paid.
+  if (prefix === 'openrouter' && (/:free$/i.test(m) || m.toLowerCase() === 'openrouter/openrouter/free')) return 'openrouter-free';
   return prefix;
 }
 
