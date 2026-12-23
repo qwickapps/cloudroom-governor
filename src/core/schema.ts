@@ -410,6 +410,13 @@ export const MIGRATIONS: string[] = [
     account TEXT,
     PRIMARY KEY (route_id, pos)
   )`,
+  // Turns running on a paid key, whether or not a lease holds them, so every one holds a reserve until it ends.
+  `CREATE TABLE IF NOT EXISTS key_turns (
+    thread_id TEXT PRIMARY KEY,
+    key_id TEXT NOT NULL,
+    started_at INTEGER NOT NULL,
+    measured INTEGER NOT NULL DEFAULT 0
+  )`,
 ];
 
 /** One policy as seeded. */

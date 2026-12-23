@@ -139,7 +139,10 @@ export function normalizeKey(input: Partial<PaidKey> & { id: string; source: str
 }
 
 export function setKey(db: DB, input: Partial<PaidKey> & { id: string; source: string }, now: number): PaidKey {
-  const row = normalizeKey(input, now);
+  // A field the edit leaves out keeps its value (an explicit null clears it), as the change preview shows.
+  const prev = getKey(db, input.id.trim());
+  const given = Object.fromEntries(Object.entries(input).filter(([, v]) => v !== undefined));
+  const row = normalizeKey({ ...(prev ?? {}), ...given } as Partial<PaidKey> & { id: string; source: string }, now);
   const id = row.id;
   // One inference key has one budget. The provider reports spend for the whole key, so declaring the same
   // secret again for another project or machine would hand it a fresh budget in that scope.
@@ -158,8 +161,7 @@ export function setKey(db: DB, input: Partial<PaidKey> & { id: string; source: s
 }
 
 export function deleteKey(db: DB, id: string): void {
-  db.prepare(`DELETE FROM key_readings WHERE key_id = ?`).run(id);
-  db.prepare(`DELETE FROM key_spend WHERE key_id = ?`).run(id);
+  // The key's recorded spend and last reading stay: removing a key (or undoing it) never wipes what was spent.
   db.prepare(`DELETE FROM paid_keys WHERE id = ?`).run(id);
 }
 
@@ -348,4 +350,58 @@ export async function readOpenRouterKey(fetchImpl: FetchLike, secret: string, ke
 
 function failed(keyId: string, now: number, error: string): KeyReading {
   return { key_id: keyId, at: now, origin: 'provider', usage_daily: null, usage_weekly: null, usage_monthly: null, limit: null, limit_remaining: null, limit_reset: null, effective_remaining: null, effective_scope: null, effective_resets_at: null, is_free_tier: null, free_requests_used: null, free_requests_limit: null, error };
+}
+
+
+// ---------------------------------------------------------------- turns in flight and spend not yet read
+
+/** Turns running now on a key, other than `except` (a thread being admitted again holds one reserve, not two). */
+export function keyTurns(db: DB, keyId: string, except?: string | null): number {
+  return (db.prepare(`SELECT COUNT(*) AS n FROM key_turns WHERE key_id = ? AND thread_id IS NOT ?`).get(keyId, except ?? null) as { n: number }).n;
+}
+
+export function startKeyTurn(db: DB, threadId: string, keyId: string, measured: boolean, now: number): void {
+  db.prepare(`INSERT OR REPLACE INTO key_turns (thread_id, key_id, started_at, measured) VALUES (?, ?, ?, ?)`).run(threadId, keyId, now, measured ? 1 : 0);
+}
+
+/**
+ * A turn on a key ended: it stops holding a reserve and its spend is counted at once, not at the next poll.
+ * Tokens that were measured already recorded an estimate; every other turn counts the key's turn reserve.
+ */
+export function endKeyTurn(db: DB, threadId: string, now: number): void {
+  const t = db.prepare(`SELECT key_id, measured FROM key_turns WHERE thread_id = ?`).get(threadId) as { key_id: string; measured: number } | undefined;
+  if (!t) return;
+  db.prepare(`DELETE FROM key_turns WHERE thread_id = ?`).run(threadId);
+  const key = getKey(db, t.key_id);
+  if (!key) return;
+  const counted = key.reader === 'estimate' && t.measured === 1;
+  if (!counted && (key.turn_reserve_usd ?? 0) > 0) db.prepare(`INSERT INTO key_spend (key_id, at, usd, tokens) VALUES (?, ?, ?, 0)`).run(key.id, now, key.turn_reserve_usd);
+}
+
+/** Turns that never reported an end (a crash) stop holding a reserve and count their reserve after this long. */
+export function expireKeyTurns(db: DB, now: number, maxAgeMs: number): void {
+  for (const r of db.prepare(`SELECT thread_id FROM key_turns WHERE started_at < ?`).all(now - maxAgeMs) as { thread_id: string }[]) endKeyTurn(db, r.thread_id, now);
+}
+
+/**
+ * The reading admission uses: an estimate key is read from its recorded spend as of now, and a provider's
+ * reading counts what Optimus has spent since it was taken (the provider has not seen that yet).
+ */
+export function effectiveReading(db: DB, key: PaidKey, now: number): KeyReading | undefined {
+  if (key.reader === 'estimate') return estimateReading(db, key.id, now);
+  const r = getReading(db, key.id);
+  if (!r || r.error) return r;
+  const since = (from: number) => (db.prepare(`SELECT COALESCE(SUM(usd), 0) AS s FROM key_spend WHERE key_id = ? AND at > ? AND at >= ?`).get(key.id, r.at, from) as { s: number }).s;
+  const all = since(0);
+  if (!(all > 0)) return r;
+  const add = (v: number | null, w: CapWindow) => (v === null ? null : v + since(windowStart(w, now)));
+  const less = (v: number | null) => (v === null ? null : v - all);
+  return {
+    ...r,
+    usage_daily: add(r.usage_daily, 'daily'),
+    usage_weekly: add(r.usage_weekly, 'weekly'),
+    usage_monthly: add(r.usage_monthly, 'monthly'),
+    limit_remaining: less(r.limit_remaining),
+    effective_remaining: less(r.effective_remaining),
+  };
 }

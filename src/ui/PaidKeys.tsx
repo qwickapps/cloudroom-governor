@@ -61,8 +61,9 @@ export function PaidKeys({ onSet }: { onSet: (title: string, ops: ChangeOp[], do
           Paid keys and project routes
         </h2>
         <p className="op-small">
-          A paid key gets daily, weekly and monthly USD caps that you choose. Optimus checks them when a message starts and keeps a share back for each turn already running on the key, so work started together shares the same
-          cap. It cannot stop a turn that is already running: only the provider enforces its own limit.
+          A paid key gets daily, weekly and monthly USD caps that you choose. Optimus checks them whenever a message starts on a lane that key pays for, with or without a route. While a turn runs on the key, Optimus holds
+          the key's turn reserve for it, and a finished turn counts at once, not at the next read. With no turn reserve set, nothing is held back, so turns started together can pass a cap together. It cannot stop a turn that is
+          already running: only the provider enforces its own limit.
         </p>
       </div>
       <ErrorNote error={keys.error} />
