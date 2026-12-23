@@ -1209,25 +1209,51 @@ export class GovernorCore {
       return null;
     }
     target = pick;
-    // One move per thread and target: when the thread was already set to this lane and the message still arrives on another
-    // provider/model pair (a stale pair the hook cannot rewrite), asking again changes nothing. Wait with a growing delay and
-    // say so once, so the operator can pick a model, instead of looping forever.
+    // Moves that cannot work are never retried in a loop and never let the message start off its preset:
+    // - a move already made, while the (queued) message still asks for another model: the hook cannot rewrite a message's model and
+    //   Cloudroom cannot change a queued message's model, so asking again changes nothing;
+    // - a move Cloudroom refuses (HTTP 409: the thread's turn is pending or running): ask again after a growing delay.
+    // Both hold, say why, ask for a pick once, and leave the queue so they never hold up other work.
     const targetKey = `${target.provider}:${target.model}`;
-    const guard = this.db.prepare(`SELECT * FROM reroute_guard WHERE thread_id = ?`).get(input.threadId) as { target: string; count: number; last_at: number; stuck: number } | undefined;
-    if (guard && guard.target === targetKey && now - guard.last_at < 10 * 60_000) {
+    const guard = this.db.prepare(`SELECT * FROM reroute_guard WHERE thread_id = ?`).get(input.threadId) as { target: string; count: number; last_at: number; stuck: number; reason: string | null; next_at: number | null } | undefined;
+    const waitOutside = (reason: string, sendAt: number): Decision => {
+      const d = this.hold(waiter, reason, sendAt, now);
+      this.removeWaiter(input.threadId);
+      return d;
+    };
+    if (guard && guard.target === targetKey && guard.reason === 'refused' && guard.next_at !== null && now < guard.next_at) {
+      return waitOutside(`${preset.name} is its preset, but Cloudroom will not switch a thread while its turn is pending or running; asking again in ${Math.ceil((guard.next_at - now) / 1000)} s. It will not start on ${laneName(current)}, which ${preset.name} does not list`, guard.next_at);
+    }
+    if (guard && guard.target === targetKey && guard.reason !== 'refused' && now - guard.last_at < 10 * 60_000) {
       const count = guard.count + 1;
       const delay = [5_000, 15_000, 60_000, 300_000][Math.min(count - 2, 3)]!;
       const stale = current.model !== null && catalogKnown(this.db, current.provider) && !this.db.prepare(`SELECT 1 FROM model_caps WHERE provider = ? AND model = ? AND in_catalog = 1`).get(current.provider, current.model);
-      const reason = `the thread is already set to ${laneName(target)}, but this message still asks for ${laneName(current)}${stale ? `, which ${current.provider} does not list` : ''}; waiting ${Math.round(delay / 1000)} s for it to take the new model`;
+      const reason = `the thread is already set to ${laneName(target)}, but this queued message still asks for ${laneName(current)}${stale ? `, which ${current.provider} does not list` : ''}; Cloudroom cannot change a queued message's model, so it will not start there. Remove it and send it again, or pick a model (asking again in ${Math.round(delay / 1000)} s)`;
       this.db.prepare(`UPDATE reroute_guard SET count = ?, last_at = ?, stuck = ? WHERE thread_id = ?`).run(count, now, count >= 3 ? 1 : guard.stuck, input.threadId);
-      if (count >= 3 && !guard.stuck) this.event('reroute_stuck', { thread_id: input.threadId, priority, detail: `${reason}; pick a model for the thread to continue (the governor will not move it again)` });
-      return this.hold(waiter, reason, now + delay, now);
+      if (count >= 3 && !guard.stuck) this.event('reroute_stuck', { thread_id: input.threadId, priority, detail: reason });
+      return waitOutside(reason, now + delay);
     }
     try {
       await this.port.updateThread(input.threadId, target.provider, target.model, preset.effort);
     } catch (err) {
+      const busy = /\b409\b|until the agent finishes/i.test(msg(err));
+      const count = guard && guard.target === targetKey && guard.reason === 'refused' ? guard.count + 1 : 1;
+      const delay = [5_000, 15_000, 60_000, 300_000][Math.min(count - 1, 3)]!;
+      this.db
+        .prepare(`INSERT INTO reroute_guard (thread_id, target, count, first_at, last_at, stuck, reason, next_at) VALUES (?, ?, ?, ?, ?, 0, 'refused', ?)
+                  ON CONFLICT(thread_id) DO UPDATE SET target = excluded.target, count = excluded.count, last_at = excluded.last_at, reason = 'refused', next_at = excluded.next_at`)
+        .run(input.threadId, targetKey, count, now, now, now + delay);
       this.event('reroute_failed', { thread_id: input.threadId, priority, detail: `to ${laneName(target)}: ${msg(err)}` });
-      return null;
+      // On a lane its preset lists, the move can wait: it runs where it is. Off the preset it must not run at all.
+      if (here) return null;
+      const why = busy
+        ? `${preset.name} is its preset, but Cloudroom will not switch a thread while its turn is pending or running; asking again in ${Math.round(delay / 1000)} s. It will not start on ${laneName(current)}, which ${preset.name} does not list`
+        : `${preset.name} is its preset, but moving it to ${laneName(target)} failed (${msg(err).slice(0, 80)}); asking again in ${Math.round(delay / 1000)} s. It will not start on ${laneName(current)}, which ${preset.name} does not list`;
+      if (count >= 3 && !(guard && guard.stuck)) {
+        this.db.prepare(`UPDATE reroute_guard SET stuck = 1 WHERE thread_id = ?`).run(input.threadId);
+        this.event('reroute_stuck', { thread_id: input.threadId, priority, detail: `${why}. If this is the thread's first message, the message itself is the pending turn: remove it and send it again, or pick a model` });
+      }
+      return waitOutside(why, now + delay);
     }
     // Its next start comes on the new lane: until then it must not hold up work on the old one.
     this.db.prepare(`UPDATE thread_class SET provider = ?, model = ? WHERE thread_id = ?`).run(target.provider, target.model, input.threadId);
@@ -1243,11 +1269,13 @@ export class GovernorCore {
         )
         .run(input.threadId, first.provider, first.model, target.provider, target.model, now);
     }
-    this.db.prepare(`INSERT INTO reroute_guard (thread_id, target, count, first_at, last_at, stuck) VALUES (?, ?, 1, ?, ?, 0) ON CONFLICT(thread_id) DO UPDATE SET target = excluded.target, count = 1, first_at = excluded.first_at, last_at = excluded.last_at, stuck = 0`).run(input.threadId, targetKey, now, now);
+    this.db.prepare(`INSERT INTO reroute_guard (thread_id, target, count, first_at, last_at, stuck, reason, next_at) VALUES (?, ?, 1, ?, ?, 0, 'moved', NULL) ON CONFLICT(thread_id) DO UPDATE SET target = excluded.target, count = 1, first_at = excluded.first_at, last_at = excluded.last_at, stuck = 0, reason = 'moved', next_at = NULL`).run(input.threadId, targetKey, now, now);
     const why2 = cands.find((c) => sameLane(c.lane, target))?.auto;
     const moreWhy = why2 && (why2.origin !== 'base' || why2.rank) ? ` (${[why2.origin !== 'base' ? why2.note : '', why2.rank].filter(Boolean).join('; ')})` : '';
     this.event('rerouted', { thread_id: input.threadId, priority, detail: `${laneName(current)} → ${laneName(target)}: ${why}${moreWhy}` });
-    return this.hold(waiter, `moved to ${laneName(target)} because ${why}`, now + 1000, now);
+    const d = this.hold(waiter, `moved to ${laneName(target)} because ${why}`, now + 1000, now);
+    this.removeWaiter(input.threadId); // waiting for its own model to take effect, not for capacity: it must not hold up others
+    return d;
   }
 
   /**

@@ -509,6 +509,9 @@ export const MIGRATIONS: string[] = [
     provider TEXT,
     model TEXT
   )`,
+  // Why a thread is held off a reroute: its move was already made ('moved') or Cloudroom refused it ('refused', retried after next_at).
+  `ALTER TABLE reroute_guard ADD COLUMN reason TEXT`,
+  `ALTER TABLE reroute_guard ADD COLUMN next_at INTEGER`,
 ];
 
 /** One policy as seeded. */
