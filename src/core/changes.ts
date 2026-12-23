@@ -10,6 +10,7 @@ import { deletePolicy, getPolicy, PolicyError, upsertPolicy, type Lane } from '.
 import { deletePreset, getPreset, PresetError, upsertPreset, type PresetInput } from './presets.js';
 import { SettingsError, updateSettings, type GovernorSettings } from './settings.js';
 import type { PolicyInput, Priority } from './types.js';
+import { getModelGrade, GRADE_NAMES, GRADES, setModelGrade, type Grade } from './grades.js';
 import { getSource, setSource, SOURCE_KINDS, sourceLabel, SourceError, type SourceKind } from './upstreams.js';
 import { deleteKey, getKey, KeyError, normalizeKey, setKey, type PaidKey } from './keys.js';
 import { deleteRoute, getRoute, normalizeRoute, RouteError, setRoute, type Route, type RouteInput } from './routes.js';
@@ -25,6 +26,7 @@ export type ChangeOp =
   /** `was` is set only on the undo of a move: the pin and home to put back. A move asked for pins the thread. */
   | { kind: 'threadMove'; threadId: string; provider: string; model: string | null; was?: HandState }
   | { kind: 'source'; id: string; sourceKind: SourceKind; quota_provider?: string | null }
+  | { kind: 'modelGrade'; provider: string; model: string; grade: Grade | null }
   | { kind: 'paidKey'; input: PaidKeyInput }
   | { kind: 'paidKeyDelete'; id: string }
   | { kind: 'route'; input: RouteInput }
@@ -214,6 +216,11 @@ export function describe(core: GovernorCore, ops: ChangeOp[]): ChangeLine[] {
         lines.push({ label: `Route ${before?.label ?? op.id}`, before: before ? routeWords(before) : 'not set', after: 'removed' });
         break;
       }
+      case 'modelGrade': {
+        const before = getModelGrade(db, op.provider, op.model);
+        lines.push({ label: `${op.model} on ${op.provider}: grade`, before: before ? `${GRADE_NAMES[before]} (set by you)` : 'worked out from the catalog', after: op.grade ? `${GRADE_NAMES[op.grade]} (set by you)` : 'worked out from the catalog' });
+        break;
+      }
       case 'source': {
         const before = getSource(db, op.id);
         lines.push({ label: `${sourceLabel(op.id)}: spent from`, before: before ? sourceKindWords(before.kind, before.quota_provider) : 'not set', after: sourceKindWords(op.sourceKind, op.quota_provider ?? null) });
@@ -334,6 +341,12 @@ export function validateOps(core: GovernorCore, ops: unknown): ChangeOp[] {
         out.push({ kind, input });
         break;
       }
+      case 'modelGrade': {
+        if (typeof raw.provider !== 'string' || typeof raw.model !== 'string' || !raw.provider || !raw.model) throw new ChangeError('a grade change needs the provider and the model');
+        if (raw.grade !== null && raw.grade !== undefined && !(GRADES as readonly string[]).includes(raw.grade as string)) throw new ChangeError(`a grade is one of ${GRADES.join(', ')}, or empty to clear it`);
+        out.push({ kind, provider: raw.provider, model: raw.model, grade: (raw.grade ?? null) as Grade | null });
+        break;
+      }
       case 'source':
         if (typeof raw.id !== 'string' || !raw.id) throw new ChangeError('a source change needs its id');
         if (!SOURCE_KINDS.includes(raw.sourceKind as SourceKind)) throw new ChangeError(`a source is one of ${SOURCE_KINDS.join(', ')}`);
@@ -396,6 +409,8 @@ function inverseOf(core: GovernorCore, op: ChangeOp): ChangeOp | null {
       const l = core.threadLane(op.threadId);
       return l ? { kind: 'threadMove', threadId: op.threadId, provider: l.provider, model: l.model, was: core.handState(op.threadId) } : null;
     }
+    case 'modelGrade':
+      return { kind: 'modelGrade', provider: op.provider, model: op.model, grade: getModelGrade(db, op.provider, op.model) };
     case 'source': {
       const prev = getSource(db, op.id);
       return { kind: 'source', id: op.id, sourceKind: prev?.kind ?? 'unknown', quota_provider: prev?.quota_provider ?? null };
@@ -444,6 +459,9 @@ function applySync(core: GovernorCore, op: ChangeOp, by: string): void {
       break;
     case 'threadMove':
       break; // async, after the rest
+    case 'modelGrade':
+      setModelGrade(db, op.provider, op.model, op.grade, now);
+      break;
     case 'source':
       setSource(db, { id: op.id, kind: op.sourceKind, quota_provider: op.quota_provider ?? null }, now);
       break;

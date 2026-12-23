@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { SIGNAL_KINDS, type ModelStats } from '../core/auto.js';
+import { GRADES, GRADE_NAMES, type Grade, type GradeView } from '../core/grades.js';
 import { Card, ErrorNote, Loading, Pill, useGov, useLive } from './shared.js';
 
 interface AutoLaneView {
@@ -40,10 +41,13 @@ export function statsWords(s: ModelStats, minEvidence: number): string[] {
   const sig = s.signals;
   const lines = [
     `${s.completed} turns finished (shown, never scored) · ${s.failedModel} model-fault failures · not scored: ${s.excludedPolicy} policy refusals, ${s.excludedOther} cancellations, outages, quota and other`,
-    `Quality signals: feedback ${sig.feedbackUp} up / ${sig.feedbackDown} down · tests ${sig.testsPass} passed / ${sig.testsFail} failed · review ${sig.reviewOk} approved / ${sig.reviewChanges} changes asked`,
+    `Quality signals (from ${s.reportingThreads} threads): feedback ${sig.feedbackUp} up / ${sig.feedbackDown} down · tests ${sig.testsPass} passed / ${sig.testsFail} failed · review ${sig.reviewOk} approved / ${sig.reviewChanges} changes asked`,
     s.score === null
-      ? `Not enough signals yet (${s.evidence.toFixed(1)} of ${minEvidence} needed): the configured order is kept`
+      ? `Not enough signals yet (${s.recentSignals} of ${minEvidence} needed, from at least 3 different threads): the configured order is kept`
       : `Score ${Math.round(s.score * 100)}% from ${s.evidence.toFixed(1)} recent signals`,
+    s.maxStreak > 0
+      ? `Longest run of completed turns on one thread: at least ${s.maxStreak} (a model change or any failed turn ends a run; turns before Optimus first saw a thread are unknown)`
+      : 'Longest run of completed turns on one thread: none seen yet',
     s.advertisedContext
       ? s.maxContext
         ? `Deepest successful turn seen: ${k(s.maxContext)} of ${k(s.advertisedContext)} advertised tokens (${Math.round((s.depthShare ?? 0) * 100)}%)`
@@ -185,6 +189,112 @@ export function AutoPresets() {
         </label>
         <button type="button" className="op-btn" disabled={!fb.thread.trim()} onClick={() => void record()}>Record</button>
       </form>
+      {note && <p className="op-small" role="status">{note}</p>}
+    </Card>
+  );
+}
+
+
+const CONTEXTS: [string, number][] = [['Any context', 0], ['32k or more', 32_000], ['128k or more', 128_000], ['1M or more', 1_000_000]];
+
+/**
+ * Every model the catalogs list, graded with the basis for the grade, and an honest "ungraded" when the evidence is not enough.
+ * Grading is discovery: a model is routed to only when a preset (or one of your overrides) names it.
+ */
+export function CatalogGrades() {
+  const rpc = useGov();
+  const [f, setF] = useState({ grade: '', provider: '', query: '', minContext: 0, sort: 'grade', offset: 0 });
+  const [note, setNote] = useState<string | null>(null);
+  const view = useLive(
+    async () =>
+      (await rpc.call('catalog.grades', { grade: (f.grade || null) as never, provider: f.provider || null, query: f.query || null, minContext: f.minContext || null, sort: f.sort as never, offset: f.offset, limit: 25 })) as GradeView,
+    [rpc, f.grade, f.provider, f.query, f.minContext, f.sort, f.offset],
+    60_000,
+  );
+  const set = (k: string, v: string | number) => setF({ ...f, [k]: v, offset: 0 });
+  const correct = async (provider: string, model: string, grade: string) => {
+    const r = (await rpc.call('grades.set', { provider, model, grade: (grade || null) as never })) as { ok: boolean; error: string | null };
+    setNote(r.ok ? `Saved the grade of ${model}. Undo it from History.` : r.error);
+    if (r.ok) view.reload();
+  };
+  const d = view.data;
+  const providers = [...new Set((d?.rows ?? []).map((r) => r.provider))];
+  return (
+    <Card className="op-stack" label="op-grades-h">
+      <div className="op-stack" style={{ gap: 6 }}>
+        <h2 id="op-grades-h" className="op-h2">
+          Models by grade
+        </h2>
+        <p className="op-small">
+          Each model in the catalogs is graded from what is known: a model of the same family as one your four grade presets list takes its grade, otherwise an advertised size sets it (never above Smart: size alone does not make a model Super Smart),
+          and a small context window caps it. With no such evidence a model is <strong>ungraded</strong>, and says what was missing. Grading only discovers models: one is routed to only when a preset or one of your overrides names it.
+          You can correct any grade; that can be undone from History.
+        </p>
+      </div>
+      <ErrorNote error={view.error} />
+      {d && (
+        <p className="op-small" aria-label="Grade counts">
+          {d.counts['super-smart'] + d.counts.smart + d.counts.average + d.counts.lightweight + d.counts.ungraded} models: {GRADES.map((g) => `${d.counts[g]} ${GRADE_NAMES[g]}`).join(' · ')} · {d.counts.ungraded} ungraded
+        </p>
+      )}
+      <form className="op-row" style={{ flexWrap: 'wrap', gap: 8 }} aria-label="Filter models" onSubmit={(e) => e.preventDefault()}>
+        <label className="op-field"><span>Grade</span>
+          <select className="op-select" value={f.grade} onChange={(e) => set('grade', e.target.value)}>
+            <option value="">Every grade</option>
+            {GRADES.map((g) => <option key={g} value={g}>{GRADE_NAMES[g]}</option>)}
+            <option value="ungraded">Ungraded</option>
+          </select>
+        </label>
+        <label className="op-field"><span>Context</span>
+          <select className="op-select" value={f.minContext} onChange={(e) => set('minContext', Number(e.target.value))}>
+            {CONTEXTS.map(([label, n]) => <option key={n} value={n}>{label}</option>)}
+          </select>
+        </label>
+        <label className="op-field"><span>Sort by</span>
+          <select className="op-select" value={f.sort} onChange={(e) => set('sort', e.target.value)}>
+            <option value="grade">Grade</option>
+            <option value="context">Context size</option>
+            <option value="name">Name</option>
+          </select>
+        </label>
+        <label className="op-field"><span>Search</span>
+          <input className="op-input" value={f.query} onChange={(e) => set('query', e.target.value)} />
+        </label>
+        {providers.length > 1 && (
+          <label className="op-field"><span>Harness</span>
+            <select className="op-select" value={f.provider} onChange={(e) => set('provider', e.target.value)}>
+              <option value="">All</option>
+              {providers.map((p) => <option key={p} value={p}>{p}</option>)}
+            </select>
+          </label>
+        )}
+      </form>
+      {!d && <Loading lines={4} />}
+      <ul className="op-small" style={{ margin: 0, paddingInlineStart: 18 }} aria-label="Graded models">
+        {d?.rows.map((r) => (
+          <li key={`${r.provider}:${r.model}`} style={{ marginBottom: 6 }}>
+            <strong>{r.model}</strong> <span className="op-muted">on {r.provider}</span>{' '}
+            <Pill tone={r.grade ? 'ok' : 'quiet'}>{r.grade ? GRADE_NAMES[r.grade] : 'Ungraded'}</Pill>{' '}
+            <Pill tone="quiet">{r.routedBy.length ? `Used by ${r.routedBy.join(', ')}` : 'Discovered only: never routed to'}</Pill>
+            <div className="op-muted">Context {r.context ? `${Math.round(r.context / 1000)}k` : 'unknown'}{r.parameters ? ` · size ${r.parameters}` : ''}{r.vision ? ' · images' : ''}</div>
+            <div className="op-muted">Basis: {r.basis.join('; ')}</div>
+            <label className="op-field" style={{ display: 'inline-flex', gap: 6 }}>
+              <span>Correct the grade of {r.model}</span>
+              <select className="op-select" value={r.source === 'operator' ? r.grade ?? '' : ''} onChange={(e) => void correct(r.provider, r.model, e.target.value)}>
+                <option value="">{r.source === 'operator' ? 'Back to the catalog\'s evidence' : 'As worked out'}</option>
+                {(GRADES as readonly Grade[]).map((g) => <option key={g} value={g}>{GRADE_NAMES[g]}</option>)}
+              </select>
+            </label>
+          </li>
+        ))}
+      </ul>
+      {d && (
+        <div className="op-row">
+          <span className="op-small">{d.total === 0 ? 'No model matches.' : `${f.offset + 1} to ${Math.min(d.total, f.offset + d.rows.length)} of ${d.total}`}</span>
+          <button type="button" className="op-btn op-btn-sm" disabled={f.offset === 0} onClick={() => setF({ ...f, offset: Math.max(0, f.offset - 25) })}>Previous</button>
+          <button type="button" className="op-btn op-btn-sm" disabled={f.offset + 25 >= d.total} onClick={() => setF({ ...f, offset: f.offset + 25 })}>Next</button>
+        </div>
+      )}
       {note && <p className="op-small" role="status">{note}</p>}
     </Card>
   );

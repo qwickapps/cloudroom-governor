@@ -808,6 +808,11 @@ try {
           put.run('codex', 'gpt-6-astra', day, 31, 1, 2, 5, 4, 1, 9, 1, 3, 0, 150000);
           put.run('claude-code', 'claude-sonnet-5-6', day, 6, 0, 0, 1, 1, 0, 2, 0, 0, 0, 90000);
           db.prepare(`INSERT OR REPLACE INTO model_caps (provider, model, in_catalog, context_window) VALUES ('claude-code', 'claude-opus-5-5', 1, 1000000), ('claude-code', 'claude-sonnet-5-6', 1, 200000), ('claude-code', 'claude-haiku-5-5', 1, 200000), ('codex', 'gpt-6-astra', 1, 400000)`).run();
+          const big = [];
+          for (let i = 0; i < 300; i++) big.push({ model: `vendor/family${i % 30}-v${1 + Math.floor(i / 30)}${i % 2 ? '-70b' : ''}`, contextWindow: [4096, 128000, 1000000][i % 3], parameters: i % 2 ? '70B' : null });
+          const ins = db.prepare(`INSERT OR REPLACE INTO model_caps (provider, model, in_catalog, context_window, parameters) VALUES ('hub', ?, 1, ?, ?)`);
+          for (const m of big) ins.run(m.model, m.contextWindow, m.parameters);
+          db.prepare(`UPDATE model_outcomes SET max_streak = 11 WHERE provider = 'codex'`).run();
           db.prepare(`INSERT OR REPLACE INTO catalog_reads (provider, host, at, status, models) VALUES ('claude-code', '', ?, 'ok', 3), ('codex', '', ?, 'failed', 0)`).run(Date.now() - 120000, Date.now() - 60000);
         },
       });
@@ -820,6 +825,13 @@ try {
       const text = await smart.innerText();
       check(`${where}: Smart is Auto and says why its lane is there`, /Auto/.test(text) && /Replaces a retired model/.test(text) && /claude-sonnet-5-5 left the catalog; claude-sonnet-5-6 is its newest same-family model/.test(text));
       check(`${where}: counts, not completion, and what is unknown`, /31 turns finished \(shown, never scored\)/.test(text) && /Tool use and maximum output: unknown/.test(text) && /Deepest successful turn seen: 150k of 400k advertised tokens \(38%\)/.test(text));
+      const grades = page.getByLabel('Grade counts');
+      await grades.waitFor();
+      check(`${where}: the whole catalog is graded, with an ungraded count`, /\d+ models: .* ungraded/.test(await grades.innerText()));
+      check(`${where}: the longest run of completed turns is shown, as at least`, /Longest run of completed turns on one thread: at least 11/.test(text));
+      await page.getByRole('form', { name: 'Filter models' }).locator('select').first().selectOption('ungraded');
+      await page.getByText(/Basis: no model of the same family/).first().waitFor();
+      check(`${where}: ungraded models say what was missing and that they are never routed to`, /Discovered only: never routed to/.test(await page.getByLabel('Graded models').innerText()));
       check(`${where}: a failed catalog read is shown as failed, not as a retirement`, /codex could not be read/.test(await page.getByLabel('Catalog reads').innerText()));
       await page.getByRole('button', { name: 'Edit Smart' }).click();
       await page.getByLabel(/Mode of smart/).selectOption('manual');

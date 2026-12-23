@@ -133,6 +133,9 @@ export interface CatalogModel {
   isDefault?: boolean | null;
   /** Permission modes its harness supports on this machine, when known. */
   permissionModes?: string[] | null;
+  /** The advertised parameter count ("70B"), when the catalog gives one. */
+  parameters?: string | null;
+  creator?: string | null;
 }
 
 export interface ModelCaps {
@@ -147,6 +150,8 @@ export interface ModelCaps {
   observed_at: number | null;
   display_name: string | null;
   is_default: number | null;
+  parameters: string | null;
+  creator: string | null;
 }
 
 /** Store a provider's catalog. Models it no longer lists stay, marked not in the catalog; tags you set stay. */
@@ -154,14 +159,15 @@ export function recordCatalog(db: DB, provider: string, models: CatalogModel[], 
   db.transaction(() => {
     db.prepare(`UPDATE model_caps SET in_catalog = 0 WHERE provider = ?`).run(provider);
     const put = db.prepare(
-      `INSERT INTO model_caps (provider, model, in_catalog, vision, context_window, local_only, efforts, observed_at, display_name, is_default, observed_from)
-       VALUES (?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?)
+      `INSERT INTO model_caps (provider, model, in_catalog, vision, context_window, local_only, efforts, observed_at, display_name, is_default, observed_from, parameters, creator)
+       VALUES (?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(provider, model) DO UPDATE SET in_catalog = 1, vision = excluded.vision, context_window = excluded.context_window,
          local_only = excluded.local_only, efforts = excluded.efforts, observed_at = excluded.observed_at,
-         display_name = excluded.display_name, is_default = excluded.is_default, observed_from = excluded.observed_from`,
+         display_name = excluded.display_name, is_default = excluded.is_default, observed_from = excluded.observed_from,
+         parameters = excluded.parameters, creator = excluded.creator`,
     );
     const b = (v: boolean | null | undefined) => (v === true ? 1 : v === false ? 0 : null);
-    for (const m of models) put.run(provider, m.model, b(m.vision), m.contextWindow ?? null, b(m.localOnly), m.efforts?.length ? m.efforts.join(',') : null, now, m.displayName?.trim() || null, b(m.isDefault), from);
+    for (const m of models) put.run(provider, m.model, b(m.vision), m.contextWindow ?? null, b(m.localOnly), m.efforts?.length ? m.efforts.join(',') : null, now, m.displayName?.trim() || null, b(m.isDefault), from, m.parameters?.trim() || null, m.creator?.trim() || null);
   })();
 }
 

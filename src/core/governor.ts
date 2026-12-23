@@ -29,7 +29,7 @@ import {
 } from './quota.js';
 import type { DB } from './schema.js';
 import { catalogKnown, defaultModel, getPreset, listPresets, laneFits, presetLanes, presetNeeds, recordCatalog, type CatalogModel, type Preset } from './presets.js';
-import { effective, failureKind, HALF_LIFE_DAYS, MARGIN, MIN_EVIDENCE, recordCompleted, recordFailure, recordSignal, statsFor, type AutoLane, type SignalKind } from './auto.js';
+import { effective, failureKind, HALF_LIFE_DAYS, MARGIN, MIN_EVIDENCE, recordCompleted, recordFailure, recordReport, statsFor, type ReportResult, type AutoLane, type SignalKind } from './auto.js';
 import { getSettings, type GovernorSettings } from './settings.js';
 import { accountWords, machineName, type MachineRef } from './machines.js';
 import { providerLabel } from './labels.js';
@@ -535,6 +535,8 @@ export class GovernorCore {
 
   /** A message was admitted on a keyed lane: its turn holds a reserve on the key until it ends. */
   private noteKeyTurn(input: DispatchInput, measured: boolean, now: number): void {
+    // The model the thread was actually let run on: outcomes and reports belong to it, not to a later message that was only held.
+    this.db.prepare(`INSERT OR REPLACE INTO last_admitted (thread_id, provider, model) VALUES (?, ?, ?)`).run(input.threadId, input.providerId, input.model);
     // A turn moving to another lane ends on the old one (its unseen end is counted now, never dropped).
     endKeyTurn(this.db, input.threadId, now);
     this.db
@@ -1027,7 +1029,12 @@ export class GovernorCore {
       target = home;
       why = 'its home lane has budget again';
     }
-    if (!target || covers(target, current)) return null;
+    if (!target || covers(target, current)) {
+      // Nothing to move: any earlier reroute loop is over (being on a listed lane is not enough: a message that keeps asking for a
+      // second lane while the first has room is exactly the loop).
+      if (!target) this.db.prepare(`DELETE FROM reroute_guard WHERE thread_id = ?`).run(input.threadId);
+      return null;
+    }
     const pick = await this.concreteLane(target);
     if (!pick) {
       this.event('reroute_failed', { thread_id: input.threadId, priority, detail: `to ${laneName(target)}: its model list hasn't been read yet, so there is no model to pick` });
@@ -1075,7 +1082,7 @@ export class GovernorCore {
   async catalogForPreset(threadId: string, preset: Preset, hostId = this.threadHost(threadId)) {
     if (!this.port.threadCatalog) return undefined;
     const down = preset.step_down && getPreset(this.db, preset.step_down);
-    const lanes = [...presetLanes(preset), ...(down ? presetLanes(down) : [])];
+    const lanes = [...presetLanes(preset), ...parseLanes(preset.auto_order), ...(down ? [...presetLanes(down), ...parseLanes(down.auto_order)] : [])];
     const providers = [...new Set(lanes.map(lane => lane.provider))];
     try {
       const got = await this.port.threadCatalog(threadId, providers, hostId);
@@ -1164,8 +1171,6 @@ export class GovernorCore {
     const first = (own[0] ?? cands[0])!.lane;
     const has = (l: Lane) => this.laneCapacity(l, input.threadId, priority, now, s, host, !!catalog).ok;
     const here = cands.find((c) => covers(c.lane, current));
-    // The thread is on a lane its preset lists again: any earlier reroute loop is over.
-    if (here) this.db.prepare(`DELETE FROM reroute_guard WHERE thread_id = ?`).run(input.threadId);
     const capacityHold = checks.some((c) => {
       if (c.load.degraded) return false;
       const k = holdKindFor(c.adm, priority);
@@ -1691,9 +1696,16 @@ export class GovernorCore {
    * person, with an event saying why. Each failed request is handled once, even if the event
    * arrives twice.
    */
+  /** The lane a thread's last admitted turn ran on, and its task. A message that was only held or moved never changes it. */
+  private outcomeLane(threadId: string): { provider: string | null; model: string | null; role: string } | undefined {
+    const role = (this.db.prepare(`SELECT role FROM thread_class WHERE thread_id = ?`).get(threadId) as { role: string } | undefined)?.role;
+    const a = this.db.prepare(`SELECT provider, model FROM last_admitted WHERE thread_id = ?`).get(threadId) as { provider: string | null; model: string | null } | undefined;
+    return a && role ? { ...a, role } : undefined;
+  }
+
   /** A turn ended normally: counted for the model it ran on, with the most context it used when Cloudroom says. Shown only, never scored. */
   private async noteOutcomeCompleted(threadId: string): Promise<void> {
-    const c = this.db.prepare(`SELECT provider, model, role FROM thread_class WHERE thread_id = ?`).get(threadId) as { provider: string | null; model: string | null; role: string } | undefined;
+    const c = this.outcomeLane(threadId);
     if (!c?.provider || !c.model) return;
     let used: number | null = null;
     try {
@@ -1701,13 +1713,13 @@ export class GovernorCore {
     } catch {
       used = null;
     }
-    recordCompleted(this.db, c.provider, c.model, c.role, this.clock.now(), used);
+    recordCompleted(this.db, c.provider, c.model, c.role, this.clock.now(), used, threadId);
   }
 
   /** Count a failed turn against the model it ran on: only what says something about the model is quality; the rest is shown, never scored. */
   private noteOutcomeFailure(f: FailedTurn, now: number): void {
-    const c = this.db.prepare(`SELECT provider, model, role FROM thread_class WHERE thread_id = ?`).get(f.threadId) as { provider: string | null; model: string | null; role: string } | undefined;
-    if (c?.provider && c.model) recordFailure(this.db, c.provider, c.model, c.role, failureKind(f.category, f.interruptionReason), now);
+    const c = this.outcomeLane(f.threadId);
+    if (c?.provider && c.model) recordFailure(this.db, c.provider, c.model, c.role, failureKind(f.category, f.interruptionReason), now, f.threadId);
   }
 
   async turnFailed(f: FailedTurn, rateLimitWindows: RateLimitWindow[] = []): Promise<void> {
@@ -2662,12 +2674,21 @@ export class GovernorCore {
     }
   }
 
-  /** Operator feedback or a verified test/review result, kept as a count for the model the thread runs on and its task type. */
-  recordOutcomeSignal(threadId: string, kind: SignalKind): { provider: string; model: string; task: string } {
-    const c = this.db.prepare(`SELECT provider, model, role FROM thread_class WHERE thread_id = ?`).get(threadId) as { provider: string | null; model: string | null; role: string } | undefined;
+  /**
+   * Operator feedback or a verified test/review result for the model a thread ran on, kept as a count. The same report for the same
+   * turn counts once; a reporting thread is capped per model per day. `reporter` is 'operator' or the reporting thread's id.
+   */
+  async recordOutcomeSignal(threadId: string, kind: SignalKind, reporter = 'operator'): Promise<{ provider: string; model: string; task: string; result: ReportResult }> {
+    const c = this.outcomeLane(threadId);
     if (!c?.provider || !c.model) throw new Error('that thread has not run on a known model yet');
-    recordSignal(this.db, c.provider, c.model, c.role, kind, this.clock.now());
-    return { provider: c.provider, model: c.model, task: c.role };
+    let ref: string;
+    try {
+      ref = (await this.port.latestTurnRequestId(threadId)) ?? `day:${Math.floor(this.clock.now() / 86_400_000)}`;
+    } catch {
+      ref = `day:${Math.floor(this.clock.now() / 86_400_000)}`;
+    }
+    const result = recordReport(this.db, { threadId, provider: c.provider, model: c.model, task: c.role, kind, ref, reporter, now: this.clock.now() });
+    return { provider: c.provider, model: c.model, task: c.role, result };
   }
 
   /** Every preset with its mode, lanes (why each is there and where it sits), local outcome counts and the catalog reads behind them. */

@@ -1,7 +1,7 @@
 // Auto presets: the reproduction of the Smart / Sonnet 5.5 -> 5.6 loop first, then each behavior. Fixtures only:
 // providers and models here are generic stand-ins, and nothing is a real account, key or prompt.
 import { describe, expect, it } from 'vitest';
-import { autoLanes, compareVersion, effective, failureKind, parseModel, recordCompleted, recordFailure, recordSignal, statsFor } from '../../src/core/auto.js';
+import { autoLanes, compareVersion, effective, failureKind, parseModel, recordCompleted, recordFailure, recordReport, statsFor } from '../../src/core/auto.js';
 import { upsertPolicy } from '../../src/core/policies.js';
 import { saveReading, setKey } from '../../src/core/keys.js';
 import { setRoute } from '../../src/core/routes.js';
@@ -58,8 +58,12 @@ const lanesOf = (w: ReturnType<typeof setup>, id: string, catalog?: Map<string, 
 
 describe('model families', () => {
   it('splits an id into family and version, ignoring snapshot dates', () => {
-    expect(parseModel('claude-sonnet-5-5')).toEqual({ stem: 'claude|sonnet', version: [5, 5] });
-    expect(parseModel('claude-sonnet-5-6-20260101')).toEqual({ stem: 'claude|sonnet', version: [5, 6] });
+    expect(parseModel('claude-sonnet-5-5')).toEqual({ stem: 'claude|sonnet', version: [5, 5], variant: null, snapshot: null });
+    expect(parseModel('claude-sonnet-5-6-20260101')).toMatchObject({ stem: 'claude|sonnet', version: [5, 6], snapshot: '20260101' });
+    expect(parseModel('claude-opus-5-6[1m]')).toMatchObject({ version: [5, 6], variant: '1m' });
+    // A dated snapshot is not a newer version: gpt-5-2025-08-07 is version 5, older than gpt-5.1.
+    expect(parseModel('gpt-5-2025-08-07')).toMatchObject({ stem: 'gpt', version: [5], snapshot: '2025-08-07' });
+    expect(compareVersion(parseModel('gpt-5.1').version!, parseModel('gpt-5-2025-08-07').version!)).toBeGreaterThan(0);
     expect(parseModel('gpt-6-astra').stem).not.toBe(parseModel('gpt-6-sol').stem);
     expect(parseModel('custom:qwen4-think:default_model').version).toBeNull();
     expect(compareVersion([5, 6], [5, 5])).toBeGreaterThan(0);
@@ -120,9 +124,12 @@ describe('outcome ranking', () => {
     return getPreset(w.db, 'p')!;
   };
   const order = (w: ReturnType<typeof setup>, task: string | null = 'worker') => effective(w.db, peers(w), undefined, task, w.clock.t).map((a) => a.lane.model);
+  let seq = 0;
+  // Each signal is a report from its own thread, as real evidence is: one thread cannot move a model.
   const signals = (w: ReturnType<typeof setup>, model: string, provider: string, up: number, down: number) => {
-    for (let i = 0; i < up; i++) recordSignal(w.db, provider, model, 'worker', 'tests-pass', w.clock.t);
-    for (let i = 0; i < down; i++) recordSignal(w.db, provider, model, 'worker', 'tests-fail', w.clock.t);
+    const one = (kind: 'tests-pass' | 'tests-fail') => recordReport(w.db, { threadId: `t${seq++}`, provider, model, task: 'worker', kind, ref: 'r', reporter: 'operator', now: w.clock.t });
+    for (let i = 0; i < up; i++) one('tests-pass');
+    for (let i = 0; i < down; i++) one('tests-fail');
   };
 
   it('keeps the configured order at a cold start and with too few signals', () => {
@@ -233,5 +240,78 @@ describe('per-machine catalogs and the two route policies from #49', () => {
     w.clock.advance(MIN);
     const d = await w.core.decide({ ...input('p0', { providerId: 'codex', model: 'gpt-6-astra', projectId: 'proj-a', initiator: 'agent', parentThreadId: 'lead' }), pinned: true });
     expect(d).toMatchObject({ action: 'wait', reason: expect.stringMatching(/not on this route/) }); // ...the route still refuses it
+  });
+});
+
+describe('reviewer findings on #51', () => {
+  it('auto never replaces or adds where a route step or a policy names the old id exactly', async () => {
+    const w = setup();
+    upsertPolicy(w.db, { id: 'p-opus', display_name: 'Opus', provider: 'claude-code', model_pattern: 'claude-opus-5-5', max_concurrent: 1, reserved_slots: 0 }, w.clock.t);
+    const catalog = new Map([['claude-code', [{ model: 'claude-opus-5-6' }, { model: 'claude-sonnet-5-5' }, { model: 'claude-sonnet-5-6' }]]]);
+    const lanes = autoLanes(w.db, getPreset(w.db, 'super-smart')!, catalog as never);
+    expect(lanes.some((l) => l.lane.model === 'claude-opus-5-6')).toBe(false); // the cap of 1 names opus-5-5
+    expect(lanes.find((l) => l.lane.model === 'claude-opus-5-5')!.note).toMatch(/is not used because a route step or a lane limit names claude-opus-5-5 exactly/);
+    // The same holds for a route step that makes the old id urgent-only.
+    const w2 = setup();
+    setRoute(w2.db, { id: 'r', label: 'R', project: 'proj-a', exclusive: false, steps: [{ label: 'urgent', kind: 'emergency-only', provider: 'claude-code', model: 'claude-opus-5-5' }] }, w2.clock.t);
+    expect(autoLanes(w2.db, getPreset(w2.db, 'super-smart')!, catalog as never).some((l) => l.lane.model === 'claude-opus-5-6')).toBe(false);
+    // A policy or step that covers both (a prefix) lets the successor in.
+    const w3 = setup();
+    setRoute(w3.db, { id: 'r', label: 'R', project: 'proj-a', exclusive: false, steps: [{ label: 'urgent', kind: 'emergency-only', provider: 'claude-code', model: 'claude-opus-*' }] }, w3.clock.t);
+    expect(autoLanes(w3.db, getPreset(w3.db, 'super-smart')!, catalog as never).some((l) => l.lane.model === 'claude-opus-5-6')).toBe(true);
+  });
+
+  it('treats dates and [1m] as variants of one version: exclusions reach them, a variant is not picked over the plain model, a date is not newer', () => {
+    const w = setup();
+    const catalog = new Map([['claude-code', [{ model: 'claude-opus-5-5' }, { model: 'claude-sonnet-5-6' }, { model: 'claude-sonnet-5-6-20261201' }, { model: 'claude-sonnet-5-6[1m]' }, { model: 'claude-haiku-5-5' }]]]);
+    upsertPreset(w.db, { id: 'smart', auto_exclude: 'claude-code:claude-sonnet-5-6' }, w.clock.t);
+    const models = (c: typeof catalog) => autoLanes(w.db, getPreset(w.db, 'smart')!, c as never).map((l) => l.lane.model);
+    expect(models(catalog).some((m) => /sonnet-5-6/.test(m ?? ''))).toBe(false); // the exclusion covers the snapshot and the variant
+    upsertPreset(w.db, { id: 'smart', auto_exclude: '' }, w.clock.t);
+    const picked = models(catalog).find((m) => /sonnet-5-6/.test(m ?? ''));
+    expect(picked).toBe('claude-sonnet-5-6'); // plain, not the [1m] tier and not the dated snapshot
+    const gpt = new Map([['codex', [{ model: 'gpt-5-2025-08-07' }, { model: 'gpt-5.1' }]]]);
+    upsertPreset(w.db, { id: 'x', lanes: 'codex:gpt-5-2024-01-01', mode: 'auto' }, w.clock.t);
+    expect(autoLanes(w.db, getPreset(w.db, 'x')!, gpt as never).find((l) => l.origin === 'successor')?.lane.model).toBe('gpt-5.1');
+  });
+
+  it('a message that keeps asking for a listed second lane while the first has room is marked stuck, not looped', async () => {
+    const w = await afterReplacement();
+    upsertPreset(w.db, { id: 'smart', mode: 'auto' }, w.clock.t);
+    w.core.setThreadPreset('t', 'smart');
+    for (let i = 0; i < 8; i++) {
+      w.clock.advance(2_000);
+      await w.core.decide(agent('codex', 'gpt-6-astra'));
+    }
+    expect(w.cloud.moved.length).toBeLessThanOrEqual(1);
+    expect((w.db.prepare(`SELECT COUNT(*) AS n FROM governor_events WHERE kind = 'reroute_stuck' AND thread_id = 't'`).get() as { n: number }).n).toBe(1);
+  });
+
+  it('one thread, or one agent, cannot move a model: scores need signals from at least three different threads', () => {
+    const w = setup();
+    for (let i = 0; i < 12; i++) recordReport(w.db, { threadId: 'same', provider: 'codex', model: 'gpt-6-astra', task: 'worker', kind: 'tests-fail', ref: `t${i}`, reporter: 'operator', now: w.clock.t });
+    const st = statsFor(w.db, 'codex', 'gpt-6-astra', 'worker', w.clock.t);
+    expect(st).toMatchObject({ recentSignals: 12, reportingThreads: 1, score: null });
+    expect(effective(w.db, getPreset(w.db, 'smart')!, undefined, 'worker', w.clock.t).map((a) => a.lane.model)[0]).toBe('claude-sonnet-5-5');
+  });
+
+  it('a demotion from exactly the minimum signals lasts while they are recent, and failures alone never demote', () => {
+    const w = setup();
+    for (let i = 0; i < 8; i++) recordReport(w.db, { threadId: `u${i}`, provider: 'codex', model: 'gpt-6-astra', task: 'worker', kind: 'tests-fail', ref: 'r', reporter: 'operator', now: w.clock.t });
+    expect(statsFor(w.db, 'codex', 'gpt-6-astra', 'worker', w.clock.t + DAY).score).not.toBeNull(); // the next day, still counted
+    for (let i = 0; i < 16; i++) recordFailure(w.db, 'claude-code', 'claude-sonnet-5-5', 'worker', failureKind('context-window-exceeded', null), w.clock.t, 'one-thread');
+    expect(statsFor(w.db, 'claude-code', 'claude-sonnet-5-5', 'worker', w.clock.t).score).toBeNull();
+  });
+
+  it('outcomes belong to the model the thread was let run on, not to a message that was only held', async () => {
+    const w = await afterReplacement();
+    w.core.setThreadPreset('o', null);
+    expect((await w.core.decide(agent('claude-code', 'claude-sonnet-5-6', 'o'))).action).toBe('proceed');
+    setRoute(w.db, { id: 'r', label: 'Free only', project: 'proj-a', exclusive: true, steps: [{ label: 'free', kind: 'normal', provider: 'acp-free-local' }] }, w.clock.t);
+    w.clock.advance(60_000);
+    await w.core.decide({ ...agent('codex', 'gpt-6-astra', 'o'), projectId: 'proj-a' }); // held: never ran
+    await w.core.turnFailed({ threadId: 'o', requestId: 'r1', category: 'context-window-exceeded', httpStatus: null, inputAccepted: true, attemptNumber: 1, interruptionReason: null, turnStartedBeforeBoot: false });
+    expect(statsFor(w.db, 'claude-code', 'claude-sonnet-5-6', null, w.clock.t).failedModel).toBe(1);
+    expect(statsFor(w.db, 'codex', 'gpt-6-astra', null, w.clock.t).failedModel).toBe(0);
   });
 });
