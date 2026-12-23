@@ -219,8 +219,9 @@ describe('acceptance: no automatic paid use on a mapping or identity Optimus can
     expect(core.keyAllows(input('t', { ...paid, projectId: 'proj-b' }), to, clock.t, settings)).toBe(false); // spent
   });
 
-  it('enterprise work waits unless the account it would run as on that machine is confirmed to be the one named', async () => {
+  it('enterprise work waits unless the account it would run as on that machine is confirmed to be the one named, P0 included', async () => {
     const w = world();
+    w.core.setThreadPriority('e-1', 0, 'director'); w.core.setThreadPriority('e-2', 0, 'director'); w.core.setThreadPriority('e-3', 0, 'director'); w.core.setThreadPriority('e-4', 0, 'director');
     upsertPolicy(w.db, { id: 'p-claude', display_name: 'Claude', provider: 'claude-code', model_pattern: '*', max_concurrent: 4, reserved_slots: 0 }, w.clock.t);
     setRoute(w.db, { id: 'ent', label: 'Enterprise route', project: 'proj-a', exclusive: true, steps: [{ label: 'enterprise-claude', kind: 'last-resort', provider: 'claude-code', account: 'enterprise-acct' }] }, w.clock.t);
     const ask = (id: string) => w.core.decide(input(id, lane('claude-code', { hostId: 'host-1' })));
@@ -233,5 +234,8 @@ describe('acceptance: no automatic paid use on a mapping or identity Optimus can
     // The named account: it may run.
     say('enterprise-acct');
     expect(waited(await ask('e-3'))).toBeNull();
+    // Confirmed long ago is not confirmed: the machine may have signed in to another account since.
+    w.clock.advance(2 * 3_600_000);
+    expect(waited(await ask('e-4'))).toMatch(/last confirmed over an hour ago/);
   });
 });

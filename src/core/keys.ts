@@ -18,6 +18,9 @@
 import { createHash } from 'node:crypto';
 import type { DB } from './schema.js';
 
+/** The secret settings a key may name (the secret itself is never typed into a key). */
+export const KEY_SECRET_SLOTS = ['paid_key_secret_1', 'paid_key_secret_2', 'paid_key_secret_3', 'paid_key_secret_4'] as const;
+
 export type CapWindow = 'daily' | 'weekly' | 'monthly';
 export const CAP_WINDOWS: CapWindow[] = ['daily', 'weekly', 'monthly'];
 
@@ -122,6 +125,8 @@ export function normalizeKey(input: Partial<PaidKey> & { id: string; source: str
   if (!['openrouter', 'estimate', 'none'].includes(reader)) throw new KeyError('reader must be openrouter, estimate or none');
   const price = usd('price_per_mtok_usd', input.price_per_mtok_usd);
   if (reader === 'estimate' && price === null) throw new KeyError('an estimated key needs a price per million tokens');
+  if (reader === 'estimate' && !((usd('turn_reserve_usd', input.turn_reserve_usd) ?? 0) > 0)) throw new KeyError('an estimated key needs a turn reserve: Optimus cannot see what a turn spends before it ends');
+  if (input.secret_slot && !(KEY_SECRET_SLOTS as readonly string[]).includes(input.secret_slot)) throw new KeyError(`a secret slot is one of ${KEY_SECRET_SLOTS.join(', ')}: name the setting, never paste the key here`);
   const row = {
     id,
     label: (input.label ?? id).trim() || id,
@@ -378,13 +383,17 @@ export function startKeyTurn(db: DB, threadId: string, keyId: string, measured: 
  */
 export function endKeyTurn(db: DB, threadId: string, now: number): void {
   db.prepare(`DELETE FROM turn_lanes WHERE thread_id = ?`).run(threadId);
-  const t = db.prepare(`SELECT key_id, measured FROM key_turns WHERE thread_id = ?`).get(threadId) as { key_id: string; measured: number } | undefined;
+  const t = db.prepare(`SELECT key_id, measured, started_at FROM key_turns WHERE thread_id = ?`).get(threadId) as { key_id: string; measured: number; started_at: number } | undefined;
   if (!t) return;
   db.prepare(`DELETE FROM key_turns WHERE thread_id = ?`).run(threadId);
   const key = getKey(db, t.key_id);
   if (!key) return;
-  const counted = key.reader === 'estimate' && t.measured === 1;
-  if (!counted && (key.turn_reserve_usd ?? 0) > 0) db.prepare(`INSERT INTO key_spend (key_id, at, usd, tokens) VALUES (?, ?, ?, 0)`).run(key.id, now, key.turn_reserve_usd);
+  const reserve = key.turn_reserve_usd ?? 0;
+  // Tokens that were measured already recorded an estimate. A turn with no recorded tokens (none reported, or a lane
+  // that is not counted) costs its reserve; with no reserve its spend is unknown (tokens = -1) until the key is read again.
+  const counted = key.reader === 'estimate' && t.measured === 1 && (db.prepare(`SELECT COUNT(*) AS n FROM key_spend WHERE key_id = ? AND at >= ? AND tokens > 0`).get(key.id, t.started_at) as { n: number }).n > 0;
+  if (counted) return;
+  db.prepare(`INSERT INTO key_spend (key_id, at, usd, tokens) VALUES (?, ?, ?, ?)`).run(key.id, now, reserve > 0 ? reserve : 0, reserve > 0 ? 0 : -1);
 }
 
 /** Turns that never reported an end (a crash) stop holding a reserve and count their reserve after this long. */
@@ -409,6 +418,11 @@ export function effectiveReading(db: DB, key: PaidKey, now: number, fps: Readonl
     if (r.secret_fp !== cur) return bad('its secret changed since the last reading, so the old reading is not used; read it again');
   }
   if (!r || r.error) return r;
+  // With no turn reserve, a turn that ended since this reading spent an unknown amount: hold the key until it is read again.
+  const unknown = (db.prepare(`SELECT COUNT(*) AS n FROM key_spend WHERE key_id = ? AND at > ? AND tokens < 0`).get(key.id, r.at) as { n: number }).n;
+  if (unknown > 0) return { ...r, usage_daily: null, usage_weekly: null, usage_monthly: null, limit_remaining: null, effective_remaining: null, error: 'a turn ended since the last reading and no turn reserve is set, so what it spent is unknown until the key is read again' };
+  const unknownSpend = (db.prepare(`SELECT COUNT(*) AS n FROM key_spend WHERE key_id = ? AND tokens < 0 AND at > ?`).get(key.id, r.at) as { n: number }).n;
+  if (unknownSpend > 0) return { ...r, usage_daily: null, usage_weekly: null, usage_monthly: null, limit_remaining: null, effective_remaining: null, error: 'a turn finished since the last reading and no turn reserve is set, so its spend is unknown until the key is read again' };
   const since = (from: number) => (db.prepare(`SELECT COALESCE(SUM(usd), 0) AS s FROM key_spend WHERE key_id = ? AND at > ? AND at >= ?`).get(key.id, r.at, from) as { s: number }).s;
   const all = since(0);
   if (!(all > 0)) return r;

@@ -9,7 +9,7 @@ const MIN = 60_000;
 const NOW = Date.UTC(2026, 11, 23, 15, 30); // Wednesday
 const key = (o: Partial<PaidKey> = {}): PaidKey => ({
   id: 'k1', label: 'Key one', source: 'openrouter', machine: null, project: null, daily_usd: 2, weekly_usd: 10, monthly_usd: 30, turn_reserve_usd: 0.5,
-  reader: 'openrouter', price_per_mtok_usd: null, secret_slot: 'slot1', enabled: true, updated_at: NOW, ...o,
+  reader: 'openrouter', price_per_mtok_usd: null, secret_slot: 'paid_key_secret_1', enabled: true, updated_at: NOW, ...o,
 });
 const reading = (o: Partial<KeyReading> = {}): KeyReading => ({
   key_id: 'k1', at: NOW - MIN, origin: 'provider', usage_daily: 0.4, usage_weekly: 3, usage_monthly: 9, limit: null, limit_remaining: null, limit_reset: null,
@@ -131,7 +131,7 @@ describe('OpenRouter GET /api/v1/key', () => {
 describe('a provider that reports no spend: Optimus estimates from tokens, and says so', () => {
   it('records estimated spend at the owner price and reads it back per window', () => {
     const db = memoryDb();
-    setKey(db, { id: 'est', source: 'acme', reader: 'estimate', price_per_mtok_usd: 4, daily_usd: 1, monthly_usd: 20 }, NOW);
+    setKey(db, { id: 'est', source: 'acme', reader: 'estimate', price_per_mtok_usd: 4, turn_reserve_usd: 0.1, daily_usd: 1, monthly_usd: 20 }, NOW);
     expect(recordEstimatedSpend(db, 'est', 250_000, NOW - 60 * MIN)).toBeCloseTo(1, 5);
     // Yesterday: counts for the month, not the day.
     recordEstimatedSpend(db, 'est', 500_000, NOW - 24 * 60 * MIN);
@@ -166,8 +166,8 @@ describe('one inference key has one budget', () => {
 describe('storage', () => {
   it('saves, lists and reads back a key and its reading, and validates amounts', () => {
     const db = memoryDb();
-    const k = setKey(db, { id: 'k1', label: 'Key one', source: 'openrouter', daily_usd: 2, reader: 'openrouter', secret_slot: 'slot1', project: 'proj-a' }, NOW);
-    expect(k).toMatchObject({ id: 'k1', daily_usd: 2, weekly_usd: null, project: 'proj-a', enabled: true, secret_slot: 'slot1' });
+    const k = setKey(db, { id: 'k1', label: 'Key one', source: 'openrouter', daily_usd: 2, reader: 'openrouter', secret_slot: 'paid_key_secret_1', project: 'proj-a' }, NOW);
+    expect(k).toMatchObject({ id: 'k1', daily_usd: 2, weekly_usd: null, project: 'proj-a', enabled: true, secret_slot: 'paid_key_secret_1' });
     saveReading(db, reading({ limit: 5, is_free_tier: true }));
     expect(getReading(db, 'k1')).toMatchObject({ usage_daily: 0.4, limit: 5, is_free_tier: true });
     expect(listKeys(db)).toHaveLength(1);
@@ -180,9 +180,9 @@ describe('estimated spend follows the tokens a thread uses', () => {
   it("is recorded on the key that pays for the thread's lane, within its project scope, and nowhere else", async () => {
     const { core, cloud, db, clock } = setup({ seed: false });
     upsertPolicy(db, { id: 'p-pay', display_name: 'p-pay', provider: 'pay-api', model_pattern: '*', max_concurrent: 4, reserved_slots: 0 }, clock.t);
-    setKey(db, { id: 'mine', source: 'pay-api', reader: 'estimate', price_per_mtok_usd: 10, project: 'proj-a', daily_usd: 5 }, clock.t);
-    setKey(db, { id: 'other-project', source: 'pay-api', reader: 'estimate', price_per_mtok_usd: 10, project: 'proj-b', daily_usd: 5 }, clock.t);
-    setKey(db, { id: 'other-source', source: 'someone-else', reader: 'estimate', price_per_mtok_usd: 10, daily_usd: 5 }, clock.t);
+    setKey(db, { id: 'mine', source: 'pay-api', reader: 'estimate', price_per_mtok_usd: 10, turn_reserve_usd: 0.1, project: 'proj-a', daily_usd: 5 }, clock.t);
+    setKey(db, { id: 'other-project', source: 'pay-api', reader: 'estimate', price_per_mtok_usd: 10, turn_reserve_usd: 0.1, project: 'proj-b', daily_usd: 5 }, clock.t);
+    setKey(db, { id: 'other-source', source: 'someone-else', reader: 'estimate', price_per_mtok_usd: 10, turn_reserve_usd: 0.1, daily_usd: 5 }, clock.t);
     cloud.tokens.set('t1', 0);
     await core.decide(input('t1', { providerId: 'pay-api', model: 'model-x', projectId: 'proj-a' }));
     cloud.tokens.set('t1', 200_000);

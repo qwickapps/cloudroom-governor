@@ -35,7 +35,7 @@ import { providerLabel } from './labels.js';
 import { repointRemovedHarnesses } from './repoint.js';
 import { getSource, noteSource, noteSourcesFor, sourceOf } from './upstreams.js';
 import { effectiveReading, endKeyTurn, expireKeyTurns, getKey, keyStatus, keyTurns, listKeys, recordEstimatedSpend, startKeyTurn, type PaidKey } from './keys.js';
-import { evaluateRoute, routeFor, stepMatches, type LaneRef, type Route, type RouteStep } from './routes.js';
+import { evaluateRoute, listRoutes, routeFor, stepMatches, type LaneRef, type Route, type RouteStep } from './routes.js';
 import type { EventKind, GovernorEvent, LeaseRow, ModelPolicy, Priority, Role, ThreadClassRow, WaiterRow } from './types.js';
 
 export interface Clock {
@@ -306,7 +306,7 @@ export class GovernorCore {
   }
 
   private laneRef(lane: Lane, host: string | null): LaneRef {
-    return { provider: lane.provider, model: lane.model, machine: host, source: sourceOf(lane.provider, lane.model) };
+    return { provider: lane.provider, model: lane.model, machine: host, source: this.laneSource(lane.provider, lane.model) === lane.provider && !sourceOf(lane.provider, lane.model) ? null : this.laneSource(lane.provider, lane.model) };
   }
 
   /** Whether routing may pick this lane for the thread: always outside a route, only a named lane inside an exclusive one. */
@@ -332,7 +332,7 @@ export class GovernorCore {
   eligibilityGoverned(input: DispatchInput): boolean {
     if (this.routeOf(input)) return true;
     const src = this.laneSource(input.providerId, input.model);
-    if (src && listKeys(this.db).some((k) => k.enabled && k.source === src)) return true;
+    if (src && listKeys(this.db).some((k) => k.source === src)) return true;
     return !!src && getSource(this.db, src)?.kind === 'api';
   }
 
@@ -341,7 +341,7 @@ export class GovernorCore {
     return keyTurns(this.db, key.id, except);
   }
 
-  private routeState(input: DispatchInput, step: RouteStep, priority: Priority, now: number, settings: GovernorSettings, presetLanesList: Lane[] | null): { capable: boolean; room: boolean; why: string | null } {
+  private routeState(input: DispatchInput, step: RouteStep, priority: Priority, now: number, settings: GovernorSettings, presetLanesList: Lane[] | null): { capable: boolean; room: boolean; unknown: boolean; why: string | null } {
     const host = step.machine ?? input.hostId ?? null;
     const provider = step.provider;
     const modelBase = step.model === null ? null : step.model.replace(/\*$/, '');
@@ -350,26 +350,28 @@ export class GovernorCore {
     if (presetLanesList && provider) {
       capable = presetLanesList.some((l) => l.provider === provider && (l.model === null || modelBase === null || (prefix ? l.model.toLowerCase().startsWith(modelBase.toLowerCase()) : l.model.toLowerCase() === modelBase.toLowerCase())));
     }
-    // A step that cannot take work (no provider named, a provider with no policy, or one that is not ready) is never
-    // "first in line": later steps and work behind it must not wait on it.
+    // A step is provably unavailable only when its provider is known not to be ready. A step Optimus cannot judge (no
+    // provider named) is "unknown": it never blocks a normal step, but a paid or urgent-only step waits behind it.
     let room = provider !== null;
+    const unknown = provider === null;
     if (provider && this.readyProviders && !this.readyProviders.has(provider)) room = false;
     if (provider && room) {
       const policies = this.policiesFor(provider, modelBase && modelBase.length ? modelBase : null);
-      if (policies.length === 0) room = false;
       // Launch pacing is a pause between starts, not a lack of room: the work still waits for this lane.
-      if (room) room = policies.every((p) => {
+      room = policies.every((p) => {
         const hold = holdKindFor(admit(p, this.load(p, now, settings, host), now), priority);
         return hold === null || hold === 'interval';
       });
     }
-    return { capable, room, why: null };
+    return { capable, room, unknown, why: null };
   }
 
   /** The source a lane is paid through: the source in a harness model's id, or the provider itself when it is native. */
   private laneSource(provider: string | null, model: string | null): string | null {
     if (!provider) return null;
-    return sourceOf(provider, model) ?? provider;
+    const src = sourceOf(provider, model) ?? provider;
+    // Hermes ids ("openrouter:vendor/model") name the vendor after the router: the router is what the key pays for.
+    return src.startsWith('custom:') || !src.includes(':') ? src : src.split(':')[0]!;
   }
 
   /**
@@ -384,11 +386,14 @@ export class GovernorCore {
     const label = lane.label ?? src ?? 'this lane';
     const host = lane.machine ?? input.hostId ?? null;
     const project = input.projectId ?? null;
-    const declared = src ? listKeys(this.db).filter((k) => k.enabled && k.source === src) : [];
-    const here = declared.filter((k) => (k.project === null || k.project === project) && (k.machine === null || k.machine === host));
+    // A key that is switched off still holds its source: turning it off must never lift its cap.
+    const declared = src ? listKeys(this.db).filter((k) => k.source === src) : [];
+    const live = declared.some((k) => k.enabled) ? declared.filter((k) => k.enabled) : declared;
+    const here = live.filter((k) => (k.project === null || k.project === project) && (k.machine === null || k.machine === host));
     if (lane.key_id) {
       const named = getKey(this.db, lane.key_id);
       if (!named) return { key: null, block: `${label}: its budget key is missing` };
+      if (src && named.source !== src) return { key: null, block: `${named.label} pays for ${named.source}, not ${src}, so it cannot be this lane's budget` };
       if (named.project !== null && named.project !== project) return { key: null, block: `${named.label} is not for this project` };
       if (named.machine !== null && named.machine !== host) return { key: null, block: `${named.label} is not for this machine` };
       if (here.length > 1) return { key: null, block: `${label}: more than one key could pay for it (${here.map((k) => k.label).join(', ')}), so its budget is ambiguous` };
@@ -420,7 +425,7 @@ export class GovernorCore {
   /** Whether an automatic move to this lane is allowed by its paid key (a lane with no key declared is unchanged). */
   keyAllows(input: DispatchInput, lane: Lane, now: number, settings: GovernorSettings): boolean {
     const src = this.laneSource(lane.provider, lane.model);
-    if (!src || !listKeys(this.db).some((k) => k.enabled && k.source === src)) return true;
+    if (!src || !listKeys(this.db).some((k) => k.source === src)) return true;
     const { key, block } = this.keyFor(input, { provider: lane.provider, model: lane.model });
     if (block || !key) return false;
     return keyStatus(key, this.readingOf(key, now), now, { inflight: this.keyInflight(key, input.threadId), staleMs: settings.quota_stale_ms }).admits;
@@ -433,6 +438,9 @@ export class GovernorCore {
     const modelBase = step.model?.replace(/\*$/, '') || null;
     const policies = step.provider ? this.policiesFor(step.provider, modelBase) : [];
     const accounts = [...new Set(policies.map((p) => this.accountOf(p, host)).filter((a): a is string => !!a))];
+    // An account last seen long ago is not confirmed: the machine may have signed in to another since.
+    const seen = host && step.provider ? (this.db.prepare(`SELECT at FROM host_accounts WHERE provider = ? AND host = ?`).get(this.quotaProviderFor(policies[0]!) ?? step.provider, host) as { at: number } | undefined) : undefined;
+    if (seen && this.clock.now() - seen.at > 3_600_000) return { ok: false, why: `${step.label}: the account on that machine was last confirmed over an hour ago, and it must be ${step.account}` };
     const found = accounts.length === 1 ? accounts[0]! : null;
     const unsure = found === null || /^[a-z0-9._-]+@host_/i.test(found) || found === `${step.provider}@${host}`;
     if (unsure) return { ok: false, why: `${step.label}: the account it runs as can't be confirmed${accounts.length > 1 ? ' (more than one account is reported)' : ''}, and it must be ${step.account}` };
@@ -468,7 +476,7 @@ export class GovernorCore {
   private paidGate(input: DispatchInput, now: number, settings: GovernorSettings): string | null {
     const lane = { provider: input.providerId, model: input.model };
     const src = this.laneSource(lane.provider, lane.model);
-    if (!src || !listKeys(this.db).some((k) => k.enabled && k.source === src)) return null;
+    if (!src || !listKeys(this.db).some((k) => k.source === src)) return null;
     const ref = this.laneRef(lane, input.hostId ?? null);
     const named = [...new Set((this.routeOf(input)?.steps ?? []).filter((st) => stepMatches(st, ref)).map((st) => st.key_id).filter((k): k is string => !!k))];
     if (named.length > 1) return `more than one route step covers this lane with different budget keys (${named.join(', ')}), so its budget is ambiguous`;
@@ -490,20 +498,21 @@ export class GovernorCore {
   /** Whether the thread's running turn already holds a reserve on the paid key this lane needs (true when the lane has no key). */
   private keyTurnCovers(input: DispatchInput): boolean {
     const src = this.laneSource(input.providerId, input.model);
-    if (!src || !listKeys(this.db).some((k) => k.enabled && k.source === src)) return true;
+    if (!src || !listKeys(this.db).some((k) => k.source === src)) return true;
     const turn = this.db.prepare(`SELECT key_id FROM key_turns WHERE thread_id = ?`).get(input.threadId) as { key_id: string } | undefined;
     return !!turn && getKey(this.db, turn.key_id)?.source === src;
   }
 
   /** A message was admitted on a keyed lane: its turn holds a reserve on the key until it ends. */
   private noteKeyTurn(input: DispatchInput, measured: boolean, now: number): void {
+    // A turn moving to another lane ends on the old one (its unseen end is counted now, never dropped).
+    endKeyTurn(this.db, input.threadId, now);
     this.db
       .prepare(`INSERT OR REPLACE INTO turn_lanes (thread_id, provider, model, host_id, project_id) VALUES (?, ?, ?, ?, ?)`)
       .run(input.threadId, input.providerId, input.model, input.hostId ?? null, input.projectId ?? null);
-    this.db.prepare(`DELETE FROM key_turns WHERE thread_id = ?`).run(input.threadId); // a move off a keyed lane stops holding its reserve
     const lane = { provider: input.providerId, model: input.model };
     const src = this.laneSource(lane.provider, lane.model);
-    if (!src || !listKeys(this.db).some((k) => k.enabled && k.source === src)) return;
+    if (!src || !listKeys(this.db).some((k) => k.source === src)) return;
     const ref = this.laneRef(lane, input.hostId ?? null);
     const named = (this.routeOf(input)?.steps ?? []).filter((st) => stepMatches(st, ref)).map((st) => st.key_id).find((k) => !!k);
     const { key } = this.keyFor(input, { ...lane, key_id: named ?? null });
@@ -554,6 +563,10 @@ export class GovernorCore {
         const veto = this.gate(input, priority, now, settings);
         if (veto) return this.routeHold(input, priority, veto, now);
         this.noteKeyTurn(input, true, now);
+      } else {
+        // The same lane the turn was admitted on rides its slot, but never past a paid key that has since been spent.
+        const spent = this.paidGate(input, now, settings);
+        if (spent) return this.routeHold(input, priority, spent, now);
       }
       return { action: 'proceed' };
     }
@@ -2036,6 +2049,7 @@ export class GovernorCore {
             .run(pid, ran);
         }
       }
+      endKeyTurn(this.db, lease.thread_id, this.clock.now());
       this.db.prepare(`DELETE FROM leases WHERE thread_id = ?`).run(lease.thread_id);
       this.db.prepare(`DELETE FROM lease_policies WHERE thread_id = ?`).run(lease.thread_id);
       this.db.prepare(`DELETE FROM reservations WHERE thread_id = ?`).run(lease.thread_id);
@@ -2589,6 +2603,13 @@ export class GovernorCore {
     const id = `ext:${req.holder.replace(/[^A-Za-z0-9._-]/g, '-').slice(0, 40)}:${now.toString(36)}${Math.floor(Math.random() * 1e6).toString(36)}`;
     // Outside work has no thread, so it is judged as a start on each lane of the account: a project route that does not
     // allow it, or a paid key without budget (or one this reservation cannot place in a scope), refuses it, any tier.
+    if (!req.project) {
+      for (const r of listRoutes(this.db)) {
+        if (!r.enabled || !r.exclusive || !r.project) continue;
+        const names = policies.some((p) => r.steps.some((st) => stepMatches(st, { provider: p.provider, model: null, machine: null, source: sourceOf(p.provider, null) })));
+        if (!names) return { ok: false, reason: `project route ${r.label} allows only its own lanes: name the project this work is for`, retryAt: null };
+      }
+    }
     const asInputs = policies.map((p) => ({ threadId: `${id}#${p.id}`, providerId: p.provider, model: null, projectId: req.project ?? null, hostId: null }) as unknown as DispatchInput);
     for (const inp of asInputs) {
       const why = this.gate(inp, priority, now, s);

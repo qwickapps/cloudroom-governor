@@ -377,7 +377,6 @@ export const MIGRATIONS: string[] = [
     is_free_tier INTEGER,
     free_requests_used REAL,
     free_requests_limit REAL,
-    secret_fp TEXT,
     error TEXT
   )`,
   `CREATE TABLE IF NOT EXISTS key_spend (
@@ -408,7 +407,6 @@ export const MIGRATIONS: string[] = [
     source TEXT,
     machine TEXT,
     key_id TEXT,
-    account TEXT,
     PRIMARY KEY (route_id, pos)
   )`,
   // Turns running on a paid key, whether or not a lease holds them, so every one holds a reserve until it ends.
@@ -426,6 +424,8 @@ export const MIGRATIONS: string[] = [
     host_id TEXT,
     project_id TEXT
   )`,
+  `ALTER TABLE route_steps ADD COLUMN account TEXT`,
+  `ALTER TABLE key_readings ADD COLUMN secret_fp TEXT`,
 ];
 
 /** One policy as seeded. */

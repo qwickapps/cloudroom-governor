@@ -70,6 +70,8 @@ export function stepMatches(step: RouteStep, lane: LaneRef): boolean {
 export interface StepState {
   capable: boolean;
   room: boolean;
+  /** Optimus cannot tell whether this step could take the work (it names no provider). */
+  unknown?: boolean;
   why?: string | null;
 }
 export interface IdentityState {
@@ -133,9 +135,13 @@ export function evaluateRoute(route: Route, ctx: RouteContext): RouteVerdict {
 
 function judge(route: Route, step: RouteStep, at: number, ctx: RouteContext): RouteVerdict {
   // Order: an earlier step that could take this work goes first, so a later one isn't used while it can.
+  const paid = step.kind !== 'normal' || !!step.key_id;
   for (const earlier of route.steps.slice(0, at)) {
+    if (stepMatches(earlier, ctx.lane)) continue; // the lane itself is judged by its own steps, not held behind an overlapping one
     const t = taking(earlier, ctx);
     if (t.ok) return { action: 'wait', step: earlier, reason: `${name(earlier)} can take this work, so it goes there first (${name(step)} comes after it)` };
+    // A paid or last-resort step opens only when every earlier step is provably unavailable, never when one cannot be judged.
+    if (paid && ctx.state(earlier).unknown) return { action: 'wait', step, reason: `${name(earlier)} may be able to take this work and Optimus cannot tell, so ${name(step)} waits` };
   }
   if (step.kind === 'emergency-only' && !ctx.urgent) {
     return { action: 'wait', step, reason: `${name(step)} is for explicitly urgent work only; routine work waits for an earlier step` };
