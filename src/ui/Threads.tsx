@@ -267,7 +267,7 @@ export function Threads({ go, selected }: { go: Go; selected: string | null }) {
     if (item.depth === 0 || !groups.length) groups.push({ root: item.row, rows: [], waiting: 0 });
     const g = groups[groups.length - 1]!;
     g.rows.push(item);
-    if (item.depth > 0 && item.row.governed === 'waiting') g.waiting++;
+    if (item.row.governed === 'waiting') g.waiting++; // the top thread too: a folded family shows no row to say it waits
   }
   const titles = new Map(rows.map(t => [t.id, shortTitle(t.title)]));
   const live = useThreadLive(matches.slice(0, 40).map(row => row.id));
@@ -327,7 +327,13 @@ export function Threads({ go, selected }: { go: Go; selected: string | null }) {
     return `On ${machineNameOf(hostId, machines.data?.machines)}`;
   };
   const presetName = (id: string | null) => (id ? (presets.data?.find((p) => p.id === id)?.name ?? id) : null);
-  const backToList = () => document.querySelector<HTMLButtonElement>(`[data-thread-row="${CSS.escape(current ?? '')}"]`)?.focus();
+  // Back to the list: the thread's own row, or, when its family is folded and the row is not there, that family's header.
+  const backToList = () => {
+    const row = document.querySelector<HTMLButtonElement>(`[data-thread-row="${CSS.escape(current ?? '')}"]`);
+    if (row) return row.focus();
+    const g = groups.find((x) => x.rows.some((r) => r.row.id === current));
+    if (g) document.querySelector<HTMLButtonElement>(`[data-family="${CSS.escape(g.root.id)}"]`)?.focus();
+  };
   return (
     <main className="op-main" data-testid="optimus-threads">
       {notice && (
@@ -443,6 +449,7 @@ export function Threads({ go, selected }: { go: Go; selected: string | null }) {
                       type="button"
                       className="op-family-toggle"
                       aria-expanded={open}
+                      data-family={g.root.id}
                       aria-controls={open ? `op-family-${g.root.id}` : undefined}
                       disabled={searching}
                       title={searching ? 'Clear the search to fold or unfold families' : undefined}

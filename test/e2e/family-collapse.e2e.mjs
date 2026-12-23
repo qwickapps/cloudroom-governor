@@ -94,7 +94,8 @@ try {
     check(`${where}: collapsed shows no rows and no Open buttons (selected parent and waiting subagent hidden)`, folded.rows === 0 && folded.openButtons === 0, JSON.stringify(folded));
     check(`${where}: collapsed has no focusable hidden controls and no blank space`, folded.otherFocusables === 0 && folded.extra <= 4, JSON.stringify(folded));
     check(`${where}: collapsed does not leave an empty region for the toggle to control`, folded.controlled === false || (await page.locator('#op-family-p').evaluate((e) => e.getBoundingClientRect().height)) === 0, JSON.stringify(folded));
-    check(`${where}: the selection panel still shows the selected parent`, (await page.locator('.op-split-detail').innerText()).includes('Optimus Lead'));
+    const detail = await page.locator('.op-split-detail').innerText();
+    check(`${where}: the selection panel still shows the selected parent itself (not a fallback to another thread)`, /Top-level thread/.test(detail) && !/Subagent of/.test(detail) && (await page.locator('#op-focus-h').innerText()) === 'Optimus Lead', detail.slice(0, 120));
     if (renders) await page.screenshot({ path: `${renders}/${theme}-2-collapsed.png` });
     // Keyboard: Tab leaves the folded family for the next thing, never into hidden rows.
     await toggle.focus();
@@ -127,10 +128,14 @@ try {
     const before = await sc();
     const lower = page.getByRole('button', { name: /^Family: Side project 4/ });
     await lower.scrollIntoViewIfNeeded();
+    const beforeFold = await sc();
+    const topBefore = await lower.evaluate((e) => Math.round(e.getBoundingClientRect().top));
     await lower.click();
     await page.waitForTimeout(200);
+    const afterFold = await sc();
+    const topAfter = await lower.evaluate((e) => Math.round(e.getBoundingClientRect().top));
     const inView = await lower.evaluate((e) => { const r = e.getBoundingClientRect(); return r.top >= 0 && r.bottom <= window.innerHeight; });
-    check(`${where}: folding a lower family keeps its header in view while scrolled`, before.canScroll && inView, JSON.stringify({ before, inView }));
+    check(`${where}: folding a lower family keeps the list where it was and its header in view`, before.canScroll && inView && Math.abs(afterFold.top - beforeFold.top) <= 1 && Math.abs(topAfter - topBefore) <= 2, JSON.stringify({ beforeFold, afterFold, topBefore, topAfter, inView }));
     await lower.click();
     // Re-expand the first family from the keyboard: all rows back, the selection kept, focus stays on the header.
     await toggle.scrollIntoViewIfNeeded();
@@ -144,6 +149,22 @@ try {
     if (renders) await page.screenshot({ path: `${renders}/${theme}-3-reexpanded.png` });
     check(`${where}: no page errors`, errors.length === 0, errors.join(' | '));
     await page.close();
+  }
+  // A phone-width panel: a waiting subagent of a FOLDED family is opened (as See details does), and Back to the list lands on that family's header.
+  for (const theme of ['light', 'dark']) {
+    const b = await fleet();
+    void b;
+    const phone = await browser.newPage({ viewport: { width: 390, height: 844 }, colorScheme: theme });
+    await phone.goto(`http://127.0.0.1:${port}/test/e2e/live/index.html?path=threads&theme=${theme}`);
+    await phone.evaluate(() => localStorage.setItem('optimus.threads.folded', JSON.stringify(['p'])));
+    await phone.goto(`http://127.0.0.1:${port}/test/e2e/live/index.html?path=threads/k3&theme=${theme}`);
+    const head = phone.getByRole('button', { name: /^Family: Optimus Lead/ });
+    await head.waitFor();
+    check(`phone ${theme}: the family is folded and the opened subagent has no row in the list`, (await head.getAttribute('aria-expanded')) === 'false' && (await phone.locator('[data-thread-row="k3"]').count()) === 0);
+    if (renders) await phone.screenshot({ path: `${renders}/${theme}-4-phone-opened.png` });
+    await phone.getByRole('button', { name: '← Back to the list' }).click();
+    check(`phone ${theme}: Back to the list puts focus on the folded family's header`, await head.evaluate((e) => e === document.activeElement), await phone.evaluate(() => `${document.activeElement?.tagName} ${document.activeElement?.textContent?.slice(0, 30)}`));
+    await phone.close();
   }
 } finally {
   await browser.close();

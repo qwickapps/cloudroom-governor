@@ -53,7 +53,8 @@
     "test": "vitest run",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "lint": "eslint .",
-    "a11y": "A11Y_SNAPSHOT_DIR=.a11y vitest run test/app/pages.test.tsx -t accessibility && node test/e2e/a11y.e2e.mjs .a11y"
+    "a11y": "A11Y_SNAPSHOT_DIR=.a11y vitest run test/app/pages.test.tsx -t accessibility && node test/e2e/a11y.e2e.mjs .a11y",
+    "e2e:family": "node test/e2e/family-collapse.e2e.mjs"
   },
   "dependencies": {
     "zod": "^4.6.7"

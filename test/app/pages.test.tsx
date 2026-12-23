@@ -333,6 +333,19 @@ describe('thread families (#19)', () => {
     expect(shownTitles()).toEqual(expect.arrayContaining(['Open Main lead', 'Open Check docs', 'Open Grandchild task', 'Open Write code', 'Open Run tests']));
   });
 
+  it('counts a waiting top thread on its folded header too, since no row is left to say it waits', async () => {
+    const b = await fleet();
+    await b.dispatch('z', { title: 'Late lead' }); // every slot is taken: the new top thread waits
+    b.listed.push({ ...makeThreadResponse({ id: 'zc', title: 'Late helper', status: 'idle' }), parentThreadId: 'z', lastActivityAt: 1 });
+    const waiting = (await b.rpc['threads.all'](null)).threads.filter((t: { id: string; governed: string | null }) => t.id === 'z' && t.governed === 'waiting');
+    expect(waiting).toHaveLength(1);
+    await open('threads', b);
+    const toggle = await screen.findByRole('button', { name: /^Family: Late lead/ });
+    expect(toggle.textContent).toContain('1 subagent, 1 waiting');
+    fireEvent.click(toggle);
+    expect(toggle.textContent).toContain('1 subagent, 1 waiting');
+  });
+
   it('shows matches and their ancestors while searching, and clearing restores each family as it was', async () => {
     await open('threads', await fleet());
     fireEvent.click(await screen.findByRole('button', { name: /^Family: Main lead/ }));
