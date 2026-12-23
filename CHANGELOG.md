@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **A folded Family is its header and counts only.** A folded family used to keep showing its top thread and every waiting subagent with their Open buttons, leaving a half-folded block you could still Tab into. Now a folded family shows nothing under its header (the counts, including how many wait, stay on it), and the choice survives a page refresh.
+
 ## 1.0.1
 
 - **Licence corrected.** 1.0.0 shipped `LICENSE-POLYFORM-SHIELD.txt` with text copied from another
