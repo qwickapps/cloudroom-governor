@@ -1230,8 +1230,11 @@ export function createPlugin(options: PluginOptions = {}) {
         const listed = [...byId.values()];
         const classOf = db.prepare(`SELECT title, provider, model, priority, preset, host_id FROM thread_class WHERE thread_id = ?`);
         const held = new Map<string, { governed: 'running' | 'waiting' | 'stopping'; since: number }>();
-        for (const l of db.prepare(`SELECT thread_id, status, acquired_at FROM leases`).all() as { thread_id: string; status: string; acquired_at: number }[])
+        const turnOf = new Map<string, { provider: string | null; model: string | null }>();
+        for (const l of db.prepare(`SELECT thread_id, status, acquired_at, turn_provider, turn_model FROM leases`).all() as { thread_id: string; status: string; acquired_at: number; turn_provider: string | null; turn_model: string | null }[]) {
           held.set(l.thread_id, { governed: l.status === 'preempting' ? 'stopping' : 'running', since: l.acquired_at });
+          if (l.turn_provider) turnOf.set(l.thread_id, { provider: l.turn_provider, model: l.turn_model });
+        }
         const waitReason = new Map<string, string | null>();
         const kinds = waitInfo(db, core.settings().waiter_stale_ms, core.clock.now());
         for (const w of db.prepare(`SELECT thread_id, first_seen_at, reason, stuck FROM waiters`).all() as { thread_id: string; first_seen_at: number; reason: string | null; stuck: number }[]) {
@@ -1262,6 +1265,9 @@ export function createPlugin(options: PluginOptions = {}) {
             needsYou: (t as { hasPendingInteraction?: boolean } | null)?.hasPendingInteraction === true,
             reason: h?.governed === 'waiting' ? (waitReason.get(id) ?? null) : null,
             stuck: h?.governed === 'waiting' && kinds.get(id)?.kind === 'stuck',
+            // The lane this turn was requested on, which the thread's own setting (provider, model) may differ from.
+            turnProvider: turnOf.get(id)?.provider ?? null,
+            turnModel: turnOf.get(id)?.model ?? null,
             retry: h?.governed === 'waiting' && kinds.get(id)?.kind === 'retry',
             retryAt: h?.governed === 'waiting' ? (kinds.get(id)?.nextAt ?? null) : null,
             ahead: h?.governed === 'waiting' && kinds.get(id)?.kind === 'capacity' ? kinds.get(id)!.ahead : null,

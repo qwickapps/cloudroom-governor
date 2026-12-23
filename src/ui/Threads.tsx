@@ -73,7 +73,7 @@ function ScrollRegion({ label, children }: { label: string; children: ReactNode 
   );
 }
 
-export function heldLine(t: { governed: string | null; since: number | null; provider: string | null; model: string | null; stuck?: boolean; retry?: boolean; retryAt?: number | null; ahead?: number | null; ignored?: number | null }, now: number): string | null {
+export function heldLine(t: { governed: string | null; since: number | null; provider: string | null; model: string | null; stuck?: boolean; retry?: boolean; retryAt?: number | null; ahead?: number | null; ignored?: number | null; turnProvider?: string | null; turnModel?: string | null }, now: number): string | null {
   if (!t.governed || t.since === null) return null;
   const span = forWords(now - t.since);
   const where = whereWords(t);
@@ -87,7 +87,12 @@ export function heldLine(t: { governed: string | null; since: number | null; pro
     return `${line}${n > 0 ? `, ${n} ${n === 1 ? 'thread' : 'threads'} ahead` : ''}${skipped > 0 ? ` (${skipped} stuck, not counted)` : ''}`;
   }
   if (t.governed === 'stopping') return 'Stopping to make room for more urgent work';
-  return where ? `Working on ${where} for ${span}` : `Working for ${span}`;
+  // The turn runs on the lane it asked for; the thread's own setting applies to its next message.
+  const turn = t.turnProvider ? whereWords({ provider: t.turnProvider, model: t.turnModel ?? null }) : null;
+  const on = turn ?? where;
+  const differs = !!turn && !!where && turn !== where;
+  const base = on ? `Working on ${on} for ${span}` : `Working for ${span}`;
+  return differs ? `${base} · the thread is set to ${where}, which applies to its next message` : base;
 }
 
 /** What a thread is doing now, one short line: "Running tests · 2 min" or "Last: Editing server.ts". */
@@ -129,6 +134,9 @@ export interface ListedRow {
   /** Cloudroom refused a switch because its turn is pending or running: Optimus asks again by itself. */
   retry?: boolean;
   retryAt?: number | null;
+  /** The lane the turn that is running now was requested on (the thread's own setting is provider/model). */
+  turnProvider?: string | null;
+  turnModel?: string | null;
   /** Threads in front of it for room on the same model, and earlier ones set aside as stuck (a capacity wait only). */
   ahead?: number | null;
   ignored?: number | null;

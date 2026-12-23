@@ -515,6 +515,14 @@ export const MIGRATIONS: string[] = [
   // A held message that is not waiting for capacity (its move was refused, or its queued message asks for another model): it
   // needs a resend or a pick, never counts as earlier work for anyone else, and the page says so.
   `ALTER TABLE waiters ADD COLUMN stuck INTEGER NOT NULL DEFAULT 0`,
+  // The lane each admitted turn was requested on: it can differ from the lane its thread is set to (a refused or skipped move),
+  // and the page says which is which.
+  `ALTER TABLE leases ADD COLUMN turn_provider TEXT`,
+  `ALTER TABLE leases ADD COLUMN turn_model TEXT`,
+  // The lane Optimus last set the thread to (a move, or a pick by hand): what its NEXT message runs on, as opposed to the lane the
+  // last message asked for.
+  `ALTER TABLE thread_class ADD COLUMN set_provider TEXT`,
+  `ALTER TABLE thread_class ADD COLUMN set_model TEXT`,
 ];
 
 /** One policy as seeded. */

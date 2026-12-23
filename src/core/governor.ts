@@ -669,7 +669,7 @@ export class GovernorCore {
           return this.hold(waiter, `waiting behind ${better.priority < priority ? `P${better.priority}` : 'earlier'} work on ${c.policy.display_name}`, null, now);
         }
       }
-      this.acquire(input.threadId, policies, priority, cls.role, now, host);
+      this.acquire(input.threadId, policies, priority, cls.role, now, host, { provider: input.providerId, model: input.model });
       this.noteKeyTurn(input, true, now);
       // On a provider back from a pause, this turn is its one try (unless another turn already is).
       this.claimTrial(input.providerId, input.threadId, now, settings);
@@ -898,17 +898,18 @@ export class GovernorCore {
     this.db.prepare(`DELETE FROM waiters WHERE thread_id = ?`).run(threadId);
   }
 
-  private acquire(threadId: string, policies: ModelPolicy[], priority: Priority, role: Role, now: number, host: string | null = null): void {
+  private acquire(threadId: string, policies: ModelPolicy[], priority: Priority, role: Role, now: number, host: string | null = null, turn: Lane | null = null): void {
     const primary = policies[0]!;
     const s = this.settings();
     this.db.transaction(() => {
       this.db
         .prepare(
-          `INSERT INTO leases (thread_id, policy_id, priority, role, acquired_at, status) VALUES (?, ?, ?, ?, ?, 'running')
+          `INSERT INTO leases (thread_id, policy_id, priority, role, acquired_at, status, turn_provider, turn_model) VALUES (?, ?, ?, ?, ?, 'running', ?, ?)
            ON CONFLICT(thread_id) DO UPDATE SET policy_id = excluded.policy_id, priority = excluded.priority, role = excluded.role,
-             acquired_at = excluded.acquired_at, status = 'running', preempt_requested_at = NULL, preempted_for = NULL, missing_since = NULL`,
+             acquired_at = excluded.acquired_at, status = 'running', preempt_requested_at = NULL, preempted_for = NULL, missing_since = NULL,
+             turn_provider = excluded.turn_provider, turn_model = excluded.turn_model`,
         )
-        .run(threadId, primary.id, priority, role, now);
+        .run(threadId, primary.id, priority, role, now, turn?.provider ?? null, turn?.model ?? null);
       this.db.prepare(`DELETE FROM lease_policies WHERE thread_id = ?`).run(threadId);
       const lp = this.db.prepare(`INSERT INTO lease_policies (thread_id, policy_id) VALUES (?, ?)`);
       const launch = this.db.prepare(
@@ -936,7 +937,16 @@ export class GovernorCore {
         .run(threadId, primary.id, role, now);
       this.removeWaiter(threadId);
     })();
-    this.event('admitted', { policy_id: primary.id, thread_id: threadId, priority, detail: policies.length > 1 ? `counts against ${policies.map((p) => p.id).join(', ')}` : null });
+    // Which lane this turn was requested on, and, when the thread is set to another, that too: the turn runs on what it asked for.
+    const row = this.db.prepare(`SELECT set_provider, set_model FROM thread_class WHERE thread_id = ?`).get(threadId) as { set_provider: string | null; set_model: string | null } | undefined;
+    const set = row?.set_provider ? { provider: row.set_provider, model: row.set_model } : undefined;
+    const differs = !!turn && !!set && !(set.provider === turn.provider && (set.model ?? null) === (turn.model ?? null));
+    const detail = [
+      turn ? `turn on ${laneName(turn)}` : null,
+      differs ? `thread is set to ${laneName({ provider: set!.provider!, model: set!.model ?? null })}, which applies to its next message` : null,
+      policies.length > 1 ? `counts against ${policies.map((p) => p.id).join(', ')}` : null,
+    ].filter(Boolean).join('; ');
+    this.event('admitted', { policy_id: primary.id, thread_id: threadId, priority, detail: detail || null });
   }
 
   /** Record the thread's current counter as its starting point, so earlier usage is never charged. */
@@ -1052,7 +1062,7 @@ export class GovernorCore {
       return null;
     }
     // Its next start comes on the new lane: until then it must not hold up work on the old one.
-    this.db.prepare(`UPDATE thread_class SET provider = ?, model = ? WHERE thread_id = ?`).run(target.provider, target.model, input.threadId);
+    this.db.prepare(`UPDATE thread_class SET provider = ?, model = ?, set_provider = ?, set_model = ? WHERE thread_id = ?`).run(target.provider, target.model, target.provider, target.model, input.threadId);
     const back = sameLane(target, home);
     if (back) {
       this.db.prepare(`DELETE FROM thread_lanes WHERE thread_id = ?`).run(input.threadId);
@@ -1254,7 +1264,7 @@ export class GovernorCore {
       return waitOutside(why, now + delay);
     }
     // Its next start comes on the new lane: until then it must not hold up work on the old one.
-    this.db.prepare(`UPDATE thread_class SET provider = ?, model = ? WHERE thread_id = ?`).run(target.provider, target.model, input.threadId);
+    this.db.prepare(`UPDATE thread_class SET provider = ?, model = ?, set_provider = ?, set_model = ? WHERE thread_id = ?`).run(target.provider, target.model, target.provider, target.model, input.threadId);
     if (sameLane(target, first)) {
       this.db.prepare(`DELETE FROM thread_lanes WHERE thread_id = ?`).run(input.threadId);
     } else {
@@ -3006,7 +3016,7 @@ export class GovernorCore {
 
   private setHandState(threadId: string, lane: Lane, was: HandState = { pinned: true, home: null }): void {
     this.db.transaction(() => {
-      this.db.prepare(`UPDATE thread_class SET provider = ?, model = ?, pinned = ? WHERE thread_id = ?`).run(lane.provider, lane.model, was.pinned ? 1 : 0, threadId);
+      this.db.prepare(`UPDATE thread_class SET provider = ?, model = ?, set_provider = ?, set_model = ?, pinned = ? WHERE thread_id = ?`).run(lane.provider, lane.model, lane.provider, lane.model, was.pinned ? 1 : 0, threadId);
       this.db.prepare(`DELETE FROM thread_lanes WHERE thread_id = ?`).run(threadId);
       if (was.home && !sameLane(was.home, lane))
         this.db

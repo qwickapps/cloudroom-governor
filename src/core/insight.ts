@@ -294,7 +294,15 @@ export function explain(core: GovernorCore, threadId: string, now = core.clock.n
   let summary: string;
   if (state === 'unknown') summary = 'The governor has not seen this thread start a turn.';
   else if (state === 'ungoverned') summary = `No policy covers ${name}, so it runs without limits.`;
-  else if (state === 'running') summary = `Running on ${name}, counted against ${policies.map((p) => p.name).join(' and ') || 'no policy'}.`;
+  else if (state === 'running') {
+    const turn = db.prepare(`SELECT turn_provider, turn_model FROM leases WHERE thread_id = ?`).get(threadId) as { turn_provider: string | null; turn_model: string | null } | undefined;
+    const turnName = turn?.turn_provider ? (turn.turn_model ? `${turn.turn_provider} (${turn.turn_model})` : turn.turn_provider) : null;
+    const setRow = db.prepare(`SELECT set_provider, set_model FROM thread_class WHERE thread_id = ?`).get(threadId) as { set_provider: string | null; set_model: string | null } | undefined;
+    const setName = setRow?.set_provider ? (setRow.set_model ? `${setRow.set_provider} (${setRow.set_model})` : setRow.set_provider) : name;
+    summary = turnName && turnName !== setName
+      ? `Running this turn on ${turnName}, which is what its message asked for; the thread is set to ${setName}, which applies to its next message. Counted against ${policies.map((p) => p.name).join(' and ') || 'no policy'}.`
+      : `Running on ${name}, counted against ${policies.map((p) => p.name).join(' and ') || 'no policy'}.`;
+  }
   else if (state === 'waiting') {
     const blocked = policies.filter((p) => !p.admits);
     const guard = w!.stuck ? (db.prepare(`SELECT reason FROM reroute_guard WHERE thread_id = ?`).get(threadId) as { reason: string | null } | undefined) : undefined;
