@@ -18,6 +18,7 @@ import { applyNew, applyProposed, ChangeError, describe, discard, forecast, list
 import { explainThread, laneOpen, modelChoices, pools, simulate, type Change } from './src/core/insight.js';
 import { PRIORITY_NAMES, shortTitle } from './src/core/labels.js';
 import { listSources, SOURCE_KINDS, sourceLabel, sourceOf } from './src/core/upstreams.js';
+import { SIGNAL_KINDS } from './src/core/auto.js';
 import { KEY_SECRET_SLOTS, estimateReading, fingerprint, getKey, getReading, keyStatus, listKeys, readOpenRouterKey, saveReading, type FetchLike, type KeyReading } from './src/core/keys.js';
 import { listRoutes } from './src/core/routes.js';
 import { LOG_GROUPS, queryLogs } from './src/core/logs.js';
@@ -118,11 +119,17 @@ export const rpcContract = defineRpcContract({
         needs: z.string().optional(),
         step_down: z.string().nullable().optional(),
         position: z.number().int().optional(),
+        mode: z.enum(['auto', 'manual']).optional(),
+        auto_order: z.string().optional(),
+        auto_exclude: z.string().optional(),
       })
       .strict(),
     output: z.any(),
   },
   'presets.delete': { input: z.object({ id: z.string() }).strict(), output: resultSchema },
+  // Read-only: each preset's mode and lanes with why each is there, local outcome counts, and the catalog reads behind them.
+  'auto.view': { input: z.null(), output: z.any() },
+  'outcomes.record': { input: z.object({ threadId: z.string().min(1), kind: z.enum(SIGNAL_KINDS) }).strict(), output: resultSchema },
   recheck: { input: z.null(), output: resultSchema },
   // Read-only: the account pools, why a thread waits, and what a change would do (nothing applies).
   pools: { input: z.null(), output: z.any() },
@@ -387,6 +394,13 @@ export function sdkPort(bb: RoomPluginApi, clock: Clock = systemClock): Cloudroo
     async latestTurnRequestId(threadId) {
       const rows = await bb.sdk.threads.events.list({ threadId, types: ['client/turn/requested'], order: 'desc', limit: '20' });
       return turnRequestIdFrom(rows);
+    },
+    async contextUsage(threadId) {
+      const rows = (await bb.sdk.threads.events.list({ threadId, types: ['thread/contextWindowUsage/updated'], order: 'desc', limit: '1' })) as { data?: { contextWindowUsage?: { snapshot?: { categories?: { kind?: string; tokens?: number }[] } } } }[];
+      const cats = rows[0]?.data?.contextWindowUsage?.snapshot?.categories;
+      if (!Array.isArray(cats)) return null;
+      const used = cats.filter((c) => c.kind === 'used' && typeof c.tokens === 'number').reduce((n, c) => n + (c.tokens ?? 0), 0);
+      return used > 0 ? used : null;
     },
     async turnWaitingOn(threadId) {
       const [thread, pending] = await Promise.all([bb.sdk.threads.get({ threadId }), bb.sdk.threads.interactions.list({ threadId })]);
@@ -690,6 +704,7 @@ export const WRITE_RPCS: Record<string, string> = {
   'threads.setPreset': "Changing a thread's preset",
   'threads.chooseModel': "Changing a thread's model",
   'models.tag': 'Tagging a model',
+  'outcomes.record': 'Recording feedback or a verified result for a model',
   'presets.upsert': 'Changing a preset',
   'presets.delete': 'Deleting a preset',
   'changes.apply': 'A change',
@@ -1132,6 +1147,16 @@ export function createPlugin(options: PluginOptions = {}) {
         await core.recheck();
         changed();
         return { ok: true, error: null };
+      },
+      'auto.view': () => core.autoView(),
+      'outcomes.record': async ({ threadId, kind }) => {
+        try {
+          core.recordOutcomeSignal(threadId, kind);
+          changed();
+          return { ok: true, error: null };
+        } catch (err) {
+          return { ok: false, error: msg(err) };
+        }
       },
       'presets.upsert': async (input) => {
         try {
@@ -1778,6 +1803,28 @@ export function buildCli(bb: RoomPluginApi, core: GovernorCore, clock: Clock, ho
             throw err;
           }
           return { exitCode: 0, stdout: `deleted ${positionals.id}\n` };
+        },
+      }),
+      outcome: cliCommand({
+        summary: 'Record operator feedback or a verified test/review result for the model a thread ran on (counts only, no text is kept)',
+        positionals: [
+          { name: 'thread', description: 'Thread id the result is about', required: true },
+          { name: 'kind', description: `One of ${SIGNAL_KINDS.join(', ')}`, required: true },
+        ] as const,
+        async run({ positionals }, ctx) {
+          const kind = positionals.kind as (typeof SIGNAL_KINDS)[number];
+          if (!(SIGNAL_KINDS as readonly string[]).includes(kind)) throw new PluginCliError(`kind is one of ${SIGNAL_KINDS.join(', ')}`, { code: 'invalid_kind' });
+          // A thread may report a verified test or review of another thread, never praise (or blame) itself or give feedback.
+          if (ctx.threadId) {
+            if (kind.startsWith('feedback')) operatorOnly(ctx, 'Operator feedback');
+            if (positionals.thread === ctx.threadId) operatorOnly(ctx, 'A result about its own work');
+          }
+          try {
+            const r = core.recordOutcomeSignal(positionals.thread, kind);
+            return { exitCode: 0, stdout: `recorded ${kind} for ${r.provider}:${r.model} (${r.task})\n` };
+          } catch (err) {
+            throw new PluginCliError(msg(err), { code: 'no_model' });
+          }
         },
       }),
       'thread-preset': cliCommand({

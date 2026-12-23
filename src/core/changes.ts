@@ -170,6 +170,9 @@ export function describe(core: GovernorCore, ops: ChangeOp[]): ChangeLine[] {
         if (op.input.effort !== undefined && op.input.effort !== p.effort) lines.push({ label: `${name}: reasoning effort`, before: p.effort ?? 'as set', after: op.input.effort ?? 'as set' });
         if (op.input.needs !== undefined && op.input.needs !== p.needs) lines.push({ label: `${name}: needs`, before: p.needs || 'none', after: op.input.needs || 'none' });
         if (op.input.step_down !== undefined && op.input.step_down !== p.step_down) lines.push({ label: `${name}: may step down to`, before: p.step_down ?? 'never', after: op.input.step_down ?? 'never' });
+        if (op.input.mode !== undefined && op.input.mode !== p.mode) lines.push({ label: `${name}: lanes`, before: p.mode === 'auto' ? 'kept up to date from the catalogs' : 'as listed by hand', after: op.input.mode === 'auto' ? 'kept up to date from the catalogs' : 'as listed by hand' });
+        if (op.input.auto_order !== undefined && op.input.auto_order !== p.auto_order) lines.push({ label: `${name}: ordered overrides`, before: lanesText(p.auto_order) || 'none', after: lanesText(op.input.auto_order) || 'none' });
+        if (op.input.auto_exclude !== undefined && op.input.auto_exclude !== p.auto_exclude) lines.push({ label: `${name}: never used`, before: lanesText(p.auto_exclude) || 'none', after: lanesText(op.input.auto_exclude) || 'none' });
         break;
       }
       case 'presetDelete':

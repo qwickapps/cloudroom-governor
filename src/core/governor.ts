@@ -28,8 +28,8 @@ import {
   type QuotaView,
 } from './quota.js';
 import type { DB } from './schema.js';
-import { catalogKnown, defaultModel, getPreset, laneFits, presetLanes, presetNeeds, recordCatalog, type CatalogModel, type Preset } from './presets.js';
-import { effective, failureKind, recordCompleted, recordFailure, type AutoLane } from './auto.js';
+import { catalogKnown, defaultModel, getPreset, listPresets, laneFits, presetLanes, presetNeeds, recordCatalog, type CatalogModel, type Preset } from './presets.js';
+import { effective, failureKind, HALF_LIFE_DAYS, MARGIN, MIN_EVIDENCE, recordCompleted, recordFailure, recordSignal, statsFor, type AutoLane, type SignalKind } from './auto.js';
 import { getSettings, type GovernorSettings } from './settings.js';
 import { accountWords, machineName, type MachineRef } from './machines.js';
 import { providerLabel } from './labels.js';
@@ -1076,11 +1076,20 @@ export class GovernorCore {
     if (!this.port.threadCatalog) return undefined;
     const down = preset.step_down && getPreset(this.db, preset.step_down);
     const lanes = [...presetLanes(preset), ...(down ? presetLanes(down) : [])];
+    const providers = [...new Set(lanes.map(lane => lane.provider))];
     try {
-      return await this.port.threadCatalog(threadId, [...new Set(lanes.map(lane => lane.provider))], hostId);
+      const got = await this.port.threadCatalog(threadId, providers, hostId);
+      for (const p of providers) this.noteCatalogRead(p, hostId, got.get(p)?.length ? 'ok' : 'empty', got.get(p)?.length ?? 0);
+      return got;
     } catch {
+      for (const p of providers) this.noteCatalogRead(p, hostId, 'failed', 0);
       return new Map<string, CatalogModel[]>();
     }
+  }
+
+  /** Remember how the last read of a provider's model list on a machine went: only an ok read can retire a model. */
+  private noteCatalogRead(provider: string, host: string | null, status: 'ok' | 'empty' | 'failed', models: number): void {
+    this.db.prepare(`INSERT INTO catalog_reads (provider, host, at, status, models) VALUES (?, ?, ?, ?, ?) ON CONFLICT(provider, host) DO UPDATE SET at = excluded.at, status = excluded.status, models = excluded.models`).run(provider, host ?? '', this.clock.now(), status, models);
   }
 
   /** The kind of work a thread does (its role), the task type outcomes are kept under. */
@@ -1504,6 +1513,7 @@ export class GovernorCore {
       for (const provider of new Set([...ready, ...(listed ?? []), ...(this.providerInfoList ?? []).map((p) => p.id)])) {
         try {
           const models = await this.port.models(provider);
+          this.noteCatalogRead(provider, null, models.length ? 'ok' : 'empty', models.length);
           if (models.length) {
             recordCatalog(this.db, provider, models, now);
             noteSourcesFor(this.db, provider, models.map((m) => m.model), now);
@@ -2650,6 +2660,28 @@ export class GovernorCore {
     for (const k of listKeys(this.db)) {
       if (k.enabled && k.reader === 'estimate' && k.source === src && (k.machine === null || k.machine === c.host_id) && (k.project === null || k.project === c.project_id)) recordEstimatedSpend(this.db, k.id, tokens, at);
     }
+  }
+
+  /** Operator feedback or a verified test/review result, kept as a count for the model the thread runs on and its task type. */
+  recordOutcomeSignal(threadId: string, kind: SignalKind): { provider: string; model: string; task: string } {
+    const c = this.db.prepare(`SELECT provider, model, role FROM thread_class WHERE thread_id = ?`).get(threadId) as { provider: string | null; model: string | null; role: string } | undefined;
+    if (!c?.provider || !c.model) throw new Error('that thread has not run on a known model yet');
+    recordSignal(this.db, c.provider, c.model, c.role, kind, this.clock.now());
+    return { provider: c.provider, model: c.model, task: c.role };
+  }
+
+  /** Every preset with its mode, lanes (why each is there and where it sits), local outcome counts and the catalog reads behind them. */
+  autoView(): unknown {
+    const now = this.clock.now();
+    const presets = listPresets(this.db).map((preset) => {
+      const lanes = this.presetCandidates(preset, null, undefined, null, undefined).filter((c) => !c.stepDown).map((c) => {
+        const st = statsFor(this.db, c.lane.provider, c.lane.model ?? '', null, now);
+        return { lane: c.lane, usable: c.usable, why: c.why, origin: c.auto?.origin ?? 'base', note: c.auto?.note ?? '', rank: c.auto?.rank ?? '', stats: st };
+      });
+      return { id: preset.id, name: preset.name, mode: preset.mode, order: preset.auto_order, exclude: preset.auto_exclude, lanes };
+    });
+    const reads = this.db.prepare(`SELECT provider, host, at, status, models FROM catalog_reads ORDER BY provider, host`).all();
+    return { presets, reads, thresholds: { minEvidence: MIN_EVIDENCE, margin: MARGIN, halfLifeDays: HALF_LIFE_DAYS } };
   }
 
   recordUsage(policyId: string, threadId: string, role: string, tokens: number, at = this.clock.now()): void {

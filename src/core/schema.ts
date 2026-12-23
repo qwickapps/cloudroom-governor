@@ -430,16 +430,12 @@ export const MIGRATIONS: string[] = [
   `ALTER TABLE key_turns ADD COLUMN price REAL`,
   `ALTER TABLE key_turns ADD COLUMN reserve REAL`,
   // Auto presets: a preset keeps its own list (manual) or has its lanes maintained from the catalogs (auto), with ordered
-  // overrides first and exclusions removed. Seeded presets still holding their original lanes become auto; edited or
+  // overrides first and exclusions removed. Seeded presets nobody has edited since (updated_at 0) become auto; edited or
   // custom ones stay manual.
   `ALTER TABLE presets ADD COLUMN mode TEXT NOT NULL DEFAULT 'manual'`,
   `ALTER TABLE presets ADD COLUMN auto_order TEXT NOT NULL DEFAULT ''`,
   `ALTER TABLE presets ADD COLUMN auto_exclude TEXT NOT NULL DEFAULT ''`,
-  `UPDATE presets SET mode = 'auto' WHERE
-     (id = 'super-smart' AND lanes = 'claude-code:claude-opus-5-5, codex:gpt-6-astra') OR
-     (id = 'smart' AND lanes = 'claude-code:claude-sonnet-5-5, codex:gpt-6-astra, claude-code:claude-opus-5-5') OR
-     (id = 'average' AND lanes = 'acp-hermes-lead:custom:qwen4-think:default_model, codex:gpt-6-astra') OR
-     (id = 'lightweight' AND lanes = 'acp-hermes-lead:custom:qwen4-local:default_model, claude-code:claude-haiku-5-5')`,
+  `UPDATE presets SET mode = 'auto' WHERE id IN ('super-smart', 'smart', 'average', 'lightweight') AND updated_at = 0`,
   // Every read of a provider's model list on a machine: ok, empty or failed. Only an ok read can retire a model.
   `CREATE TABLE IF NOT EXISTS catalog_reads (
     provider TEXT NOT NULL,
