@@ -2,12 +2,14 @@
 //  - capacity: it waits for room and starts by itself; `ahead` threads are in front of it on the same model policy
 //    (threads set aside as stuck or retrying are not counted, and shown as `ignored`);
 //  - retry: Cloudroom refused a switch (its turn is pending or running) once or twice; Optimus asks again at `nextAt` by itself;
+//  - unverified: it asks for a lane its preset does not list and no verified, eligible preset lane exists right now (a model list could
+//    not be read, or nothing eligible): held, asked again at `nextAt`, and it does not hold anyone else up;
 //  - stuck: it asks for a model its thread has been moved away from, or Cloudroom has refused the switch three times in a row (the
 //    pending turn may be this message itself, which no retry can end): it will not start by itself and needs a resend or a pick.
 import type { DB } from './schema.js';
 
 export interface WaitInfo {
-  kind: 'capacity' | 'retry' | 'stuck';
+  kind: 'capacity' | 'retry' | 'unverified' | 'stuck';
   /** Threads in front of it on the same model policy (capacity waits only). */
   ahead: number;
   /** Earlier threads on that policy set aside as stuck or retrying, so they do not hold it up. */
@@ -43,6 +45,10 @@ export function waitInfo(db: DB, staleMs: number, now: number): Map<string, Wait
   const out = new Map<string, WaitInfo>();
   for (const r of rows) {
     if (r.stuck === 1) {
+      if (r.guard_reason === 'unverified') {
+        out.set(r.thread_id, { kind: 'unverified', ahead: 0, ignored: 0, nextAt: r.next_at, refusals: 0 });
+        continue;
+      }
       const refused = r.guard_reason === 'refused';
       const repeated = refused && ((r.guard_count ?? 0) >= 3 || r.guard_stuck === 1);
       out.set(r.thread_id, refused && !repeated ? { kind: 'retry', ahead: 0, ignored: 0, nextAt: r.next_at, refusals: r.guard_count ?? 1 } : { kind: 'stuck', ahead: 0, ignored: 0, nextAt: null, refusals: refused ? (r.guard_count ?? 0) : 0 });

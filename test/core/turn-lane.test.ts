@@ -20,22 +20,18 @@ const asks = (id: string, model: string) => input(id, { providerId: 'claude-code
 const lease = (w: Awaited<ReturnType<typeof fleet>>, id: string) => w.db.prepare('SELECT turn_provider, turn_model FROM leases WHERE thread_id = ?').get(id);
 
 describe('the turn that runs versus the thread setting', () => {
-  it('a message that still asks for a model the thread was moved off runs on what it asked for (here: the model list could not be read), and Optimus records both', async () => {
+  it('an explicit pick on a thread Optimus set to Haiku is admitted for the pick, and both lanes are recorded; the thread setting is no promise about the next message', async () => {
     const w = await fleet();
     w.core.setThreadPreset('wi', 'lightweight');
     w.clock.advance(6_000);
-    // The move to the preset's model is made: the thread is now set to Haiku, the queued message still asks for Opus.
     expect(await w.core.decide(asks('wi', 'claude-opus-5-6'))).toMatchObject({ action: 'wait', reason: expect.stringMatching(/moved to claude-code \(claude-haiku-5-5\)/) });
-    expect(w.db.prepare('SELECT model FROM thread_class WHERE thread_id = ?').get('wi')).toMatchObject({ model: 'claude-haiku-5-5' });
-    // Then the preset's model list cannot be read: nothing on the preset is usable, so the message runs where it is.
-    Object.assign(w.cloud, { threadCatalog: async () => { throw new Error('model list unavailable'); } });
-    w.clock.advance(13_000);
-    const d = await w.core.decide(asks('wi', 'claude-opus-5-6'));
-    expect(d.action).toBe('proceed');
+    w.clock.advance(6_000);
+    // A new message names its own model (an explicit pick): it is admitted for that model; the thread stays set to Haiku.
+    expect((await w.core.decide({ ...asks('wi', 'claude-opus-5-6'), pinned: true })).action).toBe('proceed');
     expect(lease(w, 'wi')).toEqual({ turn_provider: 'claude-code', turn_model: 'claude-opus-5-6' });
     const ev = (w.db.prepare(`SELECT detail FROM governor_events WHERE kind = 'admitted' AND thread_id = 'wi'`).get() as { detail: string }).detail;
-    expect(ev).toMatch(/turn requested on claude-code \(claude-opus-5-6\); thread is set to claude-code \(claude-haiku-5-5\), which applies to its next message/);
-    expect(explain(w.core, 'wi').summary).toMatch(/This turn was requested on claude-code \(claude-opus-5-6\), which is what its message asked for \(Cloudroom's events do not name the model that ran\)\. The thread is set to claude-code \(claude-haiku-5-5\)/);
+    expect(ev).toMatch(/admitted for claude-code \(claude-opus-5-6\); thread set to claude-code \(claude-haiku-5-5\)/);
+    expect(explain(w.core, 'wi').summary).toMatch(/Admitted for claude-code \(claude-opus-5-6\), which is what its message asked for \(Cloudroom's events do not confirm the model that ran\)\. Thread set to claude-code \(claude-haiku-5-5\); a new message can name its own model/);
   });
 
   it('a turn on the thread\'s own lane says nothing extra', async () => {
@@ -44,14 +40,14 @@ describe('the turn that runs versus the thread setting', () => {
     w.clock.advance(6_000);
     expect((await w.core.decide(asks('ok', 'claude-haiku-5-5'))).action).toBe('proceed');
     expect(lease(w, 'ok')).toEqual({ turn_provider: 'claude-code', turn_model: 'claude-haiku-5-5' });
-    expect((w.db.prepare(`SELECT detail FROM governor_events WHERE kind = 'admitted' AND thread_id = 'ok'`).get() as { detail: string }).detail).toBe('turn requested on claude-code (claude-haiku-5-5)');
+    expect((w.db.prepare(`SELECT detail FROM governor_events WHERE kind = 'admitted' AND thread_id = 'ok'`).get() as { detail: string }).detail).toBe('admitted for claude-code (claude-haiku-5-5)');
     expect(explain(w.core, 'ok').summary).toMatch(/^Running on claude-code \(claude-haiku-5-5\)/);
   });
 
   it('the page words a running turn by the lane it asked for and names the thread setting when it differs', () => {
     const base = { governed: 'running', since: 0, provider: 'claude-code', model: 'claude-haiku-5-5' };
     const line = heldLine({ ...base, turnProvider: 'claude-code', turnModel: 'claude-opus-5-6' }, 5 * 60_000)!;
-    expect(line).toMatch(/^Turn requested on .*Opus.* for 5 min · the thread is set to .*Haiku.*, which applies to its next message$/);
+    expect(line).toMatch(/^Admitted for .*Opus.* · 5 min · Thread set to .*Haiku.*$/);
     expect(heldLine({ ...base, turnProvider: 'claude-code', turnModel: 'claude-haiku-5-5' }, 5 * 60_000)).not.toMatch(/the thread is set to/);
     expect(heldLine(base, 5 * 60_000)).toMatch(/^Working on .*Haiku.* for 5 min$/); // no recorded turn: only the thread's setting is known
   });

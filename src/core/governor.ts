@@ -942,8 +942,8 @@ export class GovernorCore {
     const set = row?.set_provider ? { provider: row.set_provider, model: row.set_model } : undefined;
     const differs = !!turn && !!set && !(set.provider === turn.provider && (set.model ?? null) === (turn.model ?? null));
     const detail = [
-      turn ? `turn requested on ${laneName(turn)}` : null,
-      differs ? `thread is set to ${laneName({ provider: set!.provider!, model: set!.model ?? null })}, which applies to its next message` : null,
+      turn ? `admitted for ${laneName(turn)}` : null,
+      differs ? `thread set to ${laneName({ provider: set!.provider!, model: set!.model ?? null })}` : null,
       policies.length > 1 ? `counts against ${policies.map((p) => p.id).join(', ')}` : null,
     ].filter(Boolean).join('; ');
     this.event('admitted', { policy_id: primary.id, thread_id: threadId, priority, detail: detail || null });
@@ -1180,7 +1180,27 @@ export class GovernorCore {
     const candidates = this.presetCandidates(preset, host, catalog, current, input.permissionMode ?? null, input.threadId);
     if (catalog && !catalog.get(current.provider)?.length && candidates.some(c => covers(c.lane, current))) return null;
     const cands = candidates.filter(c => c.usable && this.routeAllows(input, c.lane) && this.keyAllows(input, c.lane, now, s));
-    if (!cands.length) return null;
+    // An unpinned message asking for a lane the preset does not list may only start once a verified, eligible preset lane exists to
+    // move its thread to. A failed, empty or partial model list is missing data, never permission to run on the lane it asked for:
+    // it is held outside the queue (nobody waits behind it) and asked again, with the reason and the time. (A live thread that started
+    // on its requested lane with no refusal on record is consistent with this path; its cause is unconfirmed.)
+    const offPreset = !candidates.some((c) => covers(c.lane, current));
+    const holdUnverified = (detail: string): Decision => {
+      const g = this.db.prepare(`SELECT reason, count FROM reroute_guard WHERE thread_id = ?`).get(input.threadId) as { reason: string | null; count: number } | undefined;
+      const count = g?.reason === 'unverified' ? g.count + 1 : 1;
+      const delay = [15_000, 30_000, 60_000][Math.min(count - 1, 2)]!;
+      this.db
+        .prepare(`INSERT INTO reroute_guard (thread_id, target, count, first_at, last_at, stuck, reason, next_at) VALUES (?, '', ?, ?, ?, 0, 'unverified', ?)
+                  ON CONFLICT(thread_id) DO UPDATE SET target = '', count = excluded.count, last_at = excluded.last_at, stuck = 0, reason = 'unverified', next_at = excluded.next_at`)
+        .run(input.threadId, count, now, now, now + delay);
+      if (count === 1) this.event('reroute_failed', { thread_id: input.threadId, priority, detail });
+      return this.hold(waiter, `not started: no ${preset.name} model can be verified (${detail.slice(0, 50)}), and ${laneName(current)} is not on it. Asking again in ${Math.round(delay / 1000)} s`, now + delay, now, true);
+    };
+    if (!cands.length) {
+      if (offPreset) return holdUnverified(candidates.find((c) => !c.usable && c.why)?.why ?? (catalog && ![...catalog.values()].some((m) => m.length) ? "none of its model lists could be read" : "none of its models is eligible"));
+      return null;
+    }
+    if (offPreset) this.db.prepare(`DELETE FROM reroute_guard WHERE thread_id = ? AND reason = 'unverified'`).run(input.threadId);
     const own = cands.filter((c) => !c.stepDown);
     const first = (own[0] ?? cands[0])!.lane;
     const has = (l: Lane) => this.laneCapacity(l, input.threadId, priority, now, s, host, !!catalog).ok;
@@ -1216,6 +1236,7 @@ export class GovernorCore {
     if (!target || covers(target, current)) return null;
     const pick = await this.concreteLane(target);
     if (!pick) {
+      if (offPreset) return holdUnverified(`${laneName(target)}: its model list hasn't been read yet, so there is no model to pick`);
       this.event('reroute_failed', { thread_id: input.threadId, priority, detail: `to ${laneName(target)}: its model list hasn't been read yet, so there is no model to pick` });
       return null;
     }

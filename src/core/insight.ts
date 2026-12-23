@@ -300,7 +300,7 @@ export function explain(core: GovernorCore, threadId: string, now = core.clock.n
     const setRow = db.prepare(`SELECT set_provider, set_model FROM thread_class WHERE thread_id = ?`).get(threadId) as { set_provider: string | null; set_model: string | null } | undefined;
     const setName = setRow?.set_provider ? (setRow.set_model ? `${setRow.set_provider} (${setRow.set_model})` : setRow.set_provider) : name;
     summary = turnName && turnName !== setName
-      ? `This turn was requested on ${turnName}, which is what its message asked for (Cloudroom's events do not name the model that ran). The thread is set to ${setName}, which applies to its next message. Counted against ${policies.map((p) => p.name).join(' and ') || 'no policy'}.`
+      ? `Admitted for ${turnName}, which is what its message asked for (Cloudroom's events do not confirm the model that ran). Thread set to ${setName}; a new message can name its own model. Counted against ${policies.map((p) => p.name).join(' and ') || 'no policy'}.`
       : `Running on ${name}, counted against ${policies.map((p) => p.name).join(' and ') || 'no policy'}.`;
   }
   else if (state === 'waiting') {
@@ -308,7 +308,7 @@ export function explain(core: GovernorCore, threadId: string, now = core.clock.n
     const guard = w!.stuck ? (db.prepare(`SELECT reason FROM reroute_guard WHERE thread_id = ?`).get(threadId) as { reason: string | null } | undefined) : undefined;
     const guardCount = w!.stuck ? ((db.prepare(`SELECT count, stuck FROM reroute_guard WHERE thread_id = ?`).get(threadId) as { count: number; stuck: number } | undefined) ?? null) : null;
     const retry = w!.stuck === 1 && guard?.reason === 'refused' && !((guardCount?.count ?? 0) >= 3 || guardCount?.stuck === 1);
-    const when = retry ? ` Cloudroom refused the switch while its turn is pending or running. It is asked again${w!.send_at ? ` at ${new Date(w!.send_at).toISOString().slice(11, 16)} UTC` : ' shortly'}; after three refusals it is marked stuck, because the pending turn may be this message itself.` : guard?.reason === 'refused' ? ` Cloudroom refused the switch ${guardCount?.count ?? 3} times: the pending turn may be this message itself, so no retry will end it. It will not start by itself: remove the message and send it again, or pick a model.` : w!.stuck ? ' It is not waiting for capacity and will not start by itself: remove the message and send it again, or pick a model.' : w!.send_at ? ` It is asked again at ${new Date(w!.send_at).toISOString().slice(11, 16)} UTC.` : blocked.length ? ' It starts when capacity frees.' : ' It can start on its next check.';
+    const when = guard?.reason === 'unverified' ? ` Its preset's models can't be verified right now, so it does not start on the model it asked for (a missing model list is never permission). It is asked again${w!.send_at ? ` at ${new Date(w!.send_at).toISOString().slice(11, 16)} UTC` : ' shortly'} and holds nobody else up.` : retry ? ` Cloudroom refused the switch while its turn is pending or running. It is asked again${w!.send_at ? ` at ${new Date(w!.send_at).toISOString().slice(11, 16)} UTC` : ' shortly'}; after three refusals it is marked stuck, because the pending turn may be this message itself.` : guard?.reason === 'refused' ? ` Cloudroom refused the switch ${guardCount?.count ?? 3} times: the pending turn may be this message itself, so no retry will end it. It will not start by itself: remove the message and send it again, or pick a model.` : w!.stuck ? ' It is not waiting for capacity and will not start by itself: remove the message and send it again, or pick a model.' : w!.send_at ? ` It is asked again at ${new Date(w!.send_at).toISOString().slice(11, 16)} UTC.` : blocked.length ? ' It starts when capacity frees.' : ' It can start on its next check.';
     summary = `Waiting: ${w!.reason}.${when}${pinned ? ' Its model was picked, so it is never moved.' : presetRow ? ` Its preset is ${presetRow.name}: it runs on the first of its models with room.` : ''}`;
   } else summary = `Idle on ${name}; its next turn ${policies.every((p) => p.admits) ? 'could start now' : `would wait (${policies.find((p) => !p.admits)?.reason ?? 'held'})`}.`;
   if (policies.some((p) => p.kind === 'unverified') && policies.every((p) => p.kind === 'unverified')) {
@@ -326,7 +326,7 @@ export function explain(core: GovernorCore, threadId: string, now = core.clock.n
     pinned,
     lane,
     home,
-    waiting: w ? { reason: w.reason, since: w.first_seen_at, sendAt: w.send_at, stuck: w.stuck === 1 && !(() => { const g = db.prepare(`SELECT reason, count, stuck FROM reroute_guard WHERE thread_id = ?`).get(threadId) as { reason: string | null; count: number; stuck: number } | undefined; return g?.reason === 'refused' && g.count < 3 && g.stuck === 0; })() } : null,
+    waiting: w ? { reason: w.reason, since: w.first_seen_at, sendAt: w.send_at, stuck: w.stuck === 1 && !(() => { const g = db.prepare(`SELECT reason, count, stuck FROM reroute_guard WHERE thread_id = ?`).get(threadId) as { reason: string | null; count: number; stuck: number } | undefined; return g?.reason === 'unverified' || (g?.reason === 'refused' && g.count < 3 && g.stuck === 0); })() } : null,
     policies,
     alternatives,
     summary,
