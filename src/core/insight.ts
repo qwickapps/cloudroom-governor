@@ -132,7 +132,7 @@ export interface Explanation {
   lane: Lane | null;
   /** Where the governor moved it from, when it is away from home. */
   home: Lane | null;
-  waiting: { reason: string; since: number; sendAt: number | null } | null;
+  waiting: { reason: string; since: number; sendAt: number | null; stuck: boolean } | null;
   policies: PolicyCheck[];
   /** The lanes it could move to (none when pinned), and whether each could take it now. */
   alternatives: { lane: Lane; kind: PoolKind | 'ungoverned'; ok: boolean; why: string }[];
@@ -249,7 +249,7 @@ export function explain(core: GovernorCore, threadId: string, now = core.clock.n
   const db = core.db;
   const s = core.settings();
   const c = db.prepare(`SELECT * FROM thread_class WHERE thread_id = ?`).get(threadId) as ThreadClassRow | undefined;
-  const w = db.prepare(`SELECT reason, first_seen_at, send_at FROM waiters WHERE thread_id = ?`).get(threadId) as { reason: string; first_seen_at: number; send_at: number | null } | undefined;
+  const w = db.prepare(`SELECT reason, first_seen_at, send_at, stuck FROM waiters WHERE thread_id = ?`).get(threadId) as { reason: string; first_seen_at: number; send_at: number | null; stuck: number } | undefined;
   const leased = !!db.prepare(`SELECT 1 FROM leases WHERE thread_id = ?`).get(threadId);
   const laneRow = db.prepare(`SELECT * FROM thread_lanes WHERE thread_id = ?`).get(threadId) as { home_provider: string; home_model: string | null } | undefined;
   const lane: Lane | null = c?.provider ? { provider: c.provider, model: c.model } : null;
@@ -297,7 +297,7 @@ export function explain(core: GovernorCore, threadId: string, now = core.clock.n
   else if (state === 'running') summary = `Running on ${name}, counted against ${policies.map((p) => p.name).join(' and ') || 'no policy'}.`;
   else if (state === 'waiting') {
     const blocked = policies.filter((p) => !p.admits);
-    const when = w!.send_at ? ` It is asked again at ${new Date(w!.send_at).toISOString().slice(11, 16)} UTC.` : blocked.length ? ' It starts when capacity frees.' : ' It can start on its next check.';
+    const when = w!.stuck ? ' It is not waiting for capacity and will not start by itself: remove the message and send it again, or pick a model.' : w!.send_at ? ` It is asked again at ${new Date(w!.send_at).toISOString().slice(11, 16)} UTC.` : blocked.length ? ' It starts when capacity frees.' : ' It can start on its next check.';
     summary = `Waiting: ${w!.reason}.${when}${pinned ? ' Its model was picked, so it is never moved.' : presetRow ? ` Its preset is ${presetRow.name}: it runs on the first of its models with room.` : ''}`;
   } else summary = `Idle on ${name}; its next turn ${policies.every((p) => p.admits) ? 'could start now' : `would wait (${policies.find((p) => !p.admits)?.reason ?? 'held'})`}.`;
   if (policies.some((p) => p.kind === 'unverified') && policies.every((p) => p.kind === 'unverified')) {
@@ -315,7 +315,7 @@ export function explain(core: GovernorCore, threadId: string, now = core.clock.n
     pinned,
     lane,
     home,
-    waiting: w ? { reason: w.reason, since: w.first_seen_at, sendAt: w.send_at } : null,
+    waiting: w ? { reason: w.reason, since: w.first_seen_at, sendAt: w.send_at, stuck: w.stuck === 1 } : null,
     policies,
     alternatives,
     summary,

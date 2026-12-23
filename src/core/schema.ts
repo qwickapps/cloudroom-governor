@@ -512,6 +512,9 @@ export const MIGRATIONS: string[] = [
   // Why a thread is held off a reroute: its move was already made ('moved') or Cloudroom refused it ('refused', retried after next_at).
   `ALTER TABLE reroute_guard ADD COLUMN reason TEXT`,
   `ALTER TABLE reroute_guard ADD COLUMN next_at INTEGER`,
+  // A held message that is not waiting for capacity (its move was refused, or its queued message asks for another model): it
+  // needs a resend or a pick, never counts as earlier work for anyone else, and the page says so.
+  `ALTER TABLE waiters ADD COLUMN stuck INTEGER NOT NULL DEFAULT 0`,
 ];
 
 /** One policy as seeded. */

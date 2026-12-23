@@ -855,7 +855,8 @@ export class GovernorCore {
     return this.db.prepare(`SELECT * FROM waiters WHERE thread_id = ?`).get(threadId) as WaiterRow;
   }
 
-  private hold(waiter: WaiterRow, reason: string, sendAt: number | null, now: number): Decision {
+  private hold(waiter: WaiterRow, reason: string, sendAt: number | null, now: number, stuck = false): Decision {
+    this.db.prepare(`UPDATE waiters SET stuck = ? WHERE thread_id = ?`).run(stuck ? 1 : 0, waiter.thread_id);
     if ((waiter.send_at ?? null) !== sendAt) this.db.prepare(`UPDATE waiters SET send_at = ? WHERE thread_id = ?`).run(sendAt, waiter.thread_id);
     if (waiter.reason !== reason) {
       this.db.prepare(`UPDATE waiters SET reason = ? WHERE thread_id = ?`).run(reason, waiter.thread_id);
@@ -876,7 +877,7 @@ export class GovernorCore {
     const candidates = this.db
       .prepare(
         `SELECT w.*, c.provider AS c_provider, c.model AS c_model, c.host_id AS c_host FROM waiters w JOIN thread_class c ON c.thread_id = w.thread_id
-         WHERE w.thread_id != ? AND w.last_asked_at >= ?
+         WHERE w.thread_id != ? AND w.stuck = 0 AND w.last_asked_at >= ?
            AND (w.priority < ? OR (w.priority = ? AND w.first_seen_at < ?))
            AND w.thread_id NOT IN (SELECT thread_id FROM leases)
          ORDER BY w.priority, w.first_seen_at`,
@@ -1216,11 +1217,8 @@ export class GovernorCore {
     // Both hold, say why, ask for a pick once, and leave the queue so they never hold up other work.
     const targetKey = `${target.provider}:${target.model}`;
     const guard = this.db.prepare(`SELECT * FROM reroute_guard WHERE thread_id = ?`).get(input.threadId) as { target: string; count: number; last_at: number; stuck: number; reason: string | null; next_at: number | null } | undefined;
-    const waitOutside = (reason: string, sendAt: number): Decision => {
-      const d = this.hold(waiter, reason, sendAt, now);
-      this.removeWaiter(input.threadId);
-      return d;
-    };
+    // Not waiting for capacity: it stays visible as stuck, and never counts as earlier work for anyone else.
+    const waitOutside = (reason: string, sendAt: number): Decision => this.hold(waiter, reason, sendAt, now, true);
     if (guard && guard.target === targetKey && guard.reason === 'refused' && guard.next_at !== null && now < guard.next_at) {
       return waitOutside(`${preset.name} is its preset, but Cloudroom will not switch a thread while its turn is pending or running; asking again in ${Math.ceil((guard.next_at - now) / 1000)} s. It will not start on ${laneName(current)}, which ${preset.name} does not list`, guard.next_at);
     }
@@ -1273,9 +1271,8 @@ export class GovernorCore {
     const why2 = cands.find((c) => sameLane(c.lane, target))?.auto;
     const moreWhy = why2 && (why2.origin !== 'base' || why2.rank) ? ` (${[why2.origin !== 'base' ? why2.note : '', why2.rank].filter(Boolean).join('; ')})` : '';
     this.event('rerouted', { thread_id: input.threadId, priority, detail: `${laneName(current)} → ${laneName(target)}: ${why}${moreWhy}` });
-    const d = this.hold(waiter, `moved to ${laneName(target)} because ${why}`, now + 1000, now);
-    this.removeWaiter(input.threadId); // waiting for its own model to take effect, not for capacity: it must not hold up others
-    return d;
+    // Waiting for its own model to take effect, not for capacity: it must not hold up others.
+    return this.hold(waiter, `moved to ${laneName(target)} because ${why}`, now + 1000, now, true);
   }
 
   /**

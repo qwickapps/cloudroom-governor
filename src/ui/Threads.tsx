@@ -116,6 +116,8 @@ export interface ListedRow {
   needsYou?: boolean;
   /** Why Optimus holds it, when it waits. */
   reason?: string | null;
+  /** It is held, but not for capacity: it needs a resend or a pick. */
+  stuck?: boolean;
   /** Its permission mode at its last start, when Optimus saw it. */
   permissionMode?: string | null;
 }
@@ -348,7 +350,9 @@ export function Threads({ go, selected }: { go: Go; selected: string | null }) {
                         ? 'Waiting for your answer in Cloudroom: open the thread to reply.'
                         : stateOf(t) === 'failed'
                           ? 'Its last turn failed in Cloudroom: open the thread to see why and try again.'
-                          : `${heldLine(t, now) ?? 'Waiting for room'}${t.reason ? `: ${t.reason}` : ''}. It starts by itself when there is room.`}
+                          : t.stuck
+                            ? `Stuck, not waiting for capacity${t.reason ? `: ${t.reason}` : ''}. It will not start by itself.`
+                            : `${heldLine(t, now) ?? 'Waiting for room'}${t.reason ? `: ${t.reason}` : ''}. It starts by itself when there is room.`}
                     </p>
                   </div>
                   <button

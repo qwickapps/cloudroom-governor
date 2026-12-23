@@ -81,6 +81,8 @@ export interface ThreadRow {
   since: number;
   status: string;
   reason: string | null;
+  /** Held, but not for capacity: it needs a resend or a pick (its move was refused, or its queued message asks for another model). */
+  stuck?: boolean;
   tokens: number;
   /** The thread's preset, when it has one. */
   preset: string | null;
@@ -224,7 +226,7 @@ export function snapshot(gov: GovernorCore, opts: { eventsLimit?: number; hostPr
     .all() as ThreadRow[];
   const waiting = db
     .prepare(
-      `SELECT w.thread_id, w.policy_id, w.priority, w.role, c.title, c.project_id, w.first_seen_at AS since, 'waiting' AS status, w.reason, c.preset,
+      `SELECT w.thread_id, w.policy_id, w.priority, w.role, c.title, c.project_id, w.first_seen_at AS since, 'waiting' AS status, w.reason, w.stuck AS stuck, c.preset,
               COALESCE(tl.current_provider, c.provider) AS provider, CASE WHEN tl.thread_id IS NOT NULL THEN tl.current_model ELSE c.model END AS model,
               (SELECT COALESCE(SUM(u.tokens_used), 0) FROM usage_ledger u WHERE u.thread_id = w.thread_id AND u.policy_id = w.policy_id) AS tokens
        FROM waiters w LEFT JOIN thread_class c ON c.thread_id = w.thread_id LEFT JOIN thread_lanes tl ON tl.thread_id = w.thread_id

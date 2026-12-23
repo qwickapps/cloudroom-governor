@@ -98,3 +98,85 @@ describe('a queued message that keeps asking for another model after the thread 
     expect(last).toMatchObject({ action: 'wait', reason: expect.stringMatching(/queued message still asks for .*opus-5-6.*Cloudroom cannot change a queued message's model/) });
   });
 });
+
+describe('fairness and exactly-once starts after an unblock', () => {
+  it('a thread that was stuck keeps its place when it is freed: it starts before later arrivals, once, and nobody is starved or started twice', async () => {
+    const w = await fleet();
+    upsertPolicy(w.db, { id: 'claude-code', min_launch_interval_ms: 0, max_concurrent: 1, reserved_slots: 0 }, w.clock.t);
+    w.cloud.failUpdate = true;
+    for (const id of ['a', 'b', 'c', 'd']) w.core.setThreadPreset(id, 'lightweight');
+    await step(w);
+    expect((await w.core.decide(agent('a', 'claude-opus-5-6'))).action).toBe('wait'); // stuck first, earliest
+    await step(w);
+    expect((await w.core.decide(agent('b', 'claude-haiku-5-5'))).action).toBe('proceed'); // runs
+    await step(w);
+    expect((await w.core.decide(agent('c', 'claude-haiku-5-5'))).action).toBe('wait'); // waits for capacity behind b
+    w.cloud.failUpdate = false; // unblocked
+    await step(w, 300_000);
+    expect((await w.core.decide(agent('a', 'claude-opus-5-6'))).action).toBe('wait'); // moved to Haiku
+    await step(w);
+    expect((await w.core.decide(agent('a', 'claude-haiku-5-5'))).action).toBe('wait'); // now waits for capacity, not stuck
+    expect(w.db.prepare(`SELECT stuck FROM waiters WHERE thread_id = 'a'`).get()).toMatchObject({ stuck: 0 });
+    await step(w);
+    expect((await w.core.decide(agent('d', 'claude-haiku-5-5'))).action).toBe('wait'); // arrives last
+    await w.core.threadEnded('b', 'thread idle');
+    await step(w);
+    expect((await w.core.decide(agent('c', 'claude-haiku-5-5'))).action).toBe('wait'); // a was first
+    expect((await w.core.decide(agent('a', 'claude-haiku-5-5'))).action).toBe('proceed');
+    await w.core.threadEnded('a', 'thread idle');
+    await step(w);
+    expect((await w.core.decide(agent('c', 'claude-haiku-5-5'))).action).toBe('proceed'); // then c (earlier than d)
+    await w.core.threadEnded('c', 'thread idle');
+    await step(w);
+    expect((await w.core.decide(agent('d', 'claude-haiku-5-5'))).action).toBe('proceed');
+    for (const id of ['a', 'b', 'c', 'd']) expect(count(w, 'admitted', id)).toBe(1);
+    expect(w.cloud.moved.map((m) => m.model)).toEqual(['claude-haiku-5-5']); // one move, never an off-preset start
+  });
+});
+
+describe('recovery is not assumed: an idle thread, a pending first turn and a thread with no stored model are different', () => {
+  it('an idle thread is moved once, but a message that still carries the old model stays stuck: a resend does not inherit the thread\'s model by itself', async () => {
+    const w = await fleet();
+    w.core.setThreadPreset('i', 'lightweight');
+    expect((await w.core.decide(agent('i', 'claude-opus-5-6'))).action).toBe('wait');
+    expect(w.cloud.moved).toHaveLength(1);
+    for (let k = 0; k < 4; k++) {
+      await step(w);
+      // The resend carries the model the client remembered (the old one), not the thread's.
+      expect(await w.core.decide(agent('i', 'claude-opus-5-6'))).toMatchObject({ action: 'wait' });
+    }
+    expect(leases(w)).toEqual([]);
+    expect(count(w, 'admitted', 'i')).toBe(0);
+    // Only a message that carries the preset's model starts, once.
+    await step(w);
+    expect((await w.core.decide(agent('i', 'claude-haiku-5-5'))).action).toBe('proceed');
+    expect(count(w, 'admitted', 'i')).toBe(1);
+  });
+
+  it('a pending first turn with no stored model is held while Cloudroom refuses the switch, moves once it accepts, and starts exactly once on the new model', async () => {
+    const w = await fleet();
+    w.cloud.failUpdate = true;
+    w.core.setThreadPreset('p', 'lightweight');
+    const noModel = { ...agent('p', 'claude-opus-5-6'), model: null as string | null };
+    for (let k = 0; k < 3; k++) {
+      await step(w);
+      expect((await w.core.decide(noModel)).action).toBe('wait');
+    }
+    expect(leases(w)).toEqual([]);
+    w.cloud.failUpdate = false;
+    await step(w, 300_000);
+    expect((await w.core.decide(noModel)).action).toBe('wait'); // moved
+    expect(w.cloud.moved).toHaveLength(1);
+    await step(w);
+    expect((await w.core.decide(agent('p', 'claude-haiku-5-5'))).action).toBe('proceed');
+    expect(count(w, 'admitted', 'p')).toBe(1);
+  });
+
+  it('an explicit pick is the operator\'s own cost decision: it is never moved, and nothing here sets or overrides one', async () => {
+    const w = await fleet();
+    w.core.setThreadPreset('x', 'lightweight');
+    const picked = { ...agent('x', 'claude-opus-5-6'), pinned: true };
+    expect((await w.core.decide(picked)).action).toBe('proceed');
+    expect(w.cloud.moved).toEqual([]);
+  });
+});

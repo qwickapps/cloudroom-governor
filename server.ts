@@ -1232,7 +1232,9 @@ export function createPlugin(options: PluginOptions = {}) {
         for (const l of db.prepare(`SELECT thread_id, status, acquired_at FROM leases`).all() as { thread_id: string; status: string; acquired_at: number }[])
           held.set(l.thread_id, { governed: l.status === 'preempting' ? 'stopping' : 'running', since: l.acquired_at });
         const waitReason = new Map<string, string | null>();
-        for (const w of db.prepare(`SELECT thread_id, first_seen_at, reason FROM waiters`).all() as { thread_id: string; first_seen_at: number; reason: string | null }[]) {
+        const stuckIds = new Set<string>();
+        for (const w of db.prepare(`SELECT thread_id, first_seen_at, reason, stuck FROM waiters`).all() as { thread_id: string; first_seen_at: number; reason: string | null; stuck: number }[]) {
+          if (w.stuck === 1) stuckIds.add(w.thread_id);
           if (!held.has(w.thread_id)) held.set(w.thread_id, { governed: 'waiting', since: w.first_seen_at });
           waitReason.set(w.thread_id, w.reason);
         }
@@ -1259,6 +1261,7 @@ export function createPlugin(options: PluginOptions = {}) {
             // Cloudroom waits on the person (a question or a permission to grant).
             needsYou: (t as { hasPendingInteraction?: boolean } | null)?.hasPendingInteraction === true,
             reason: h?.governed === 'waiting' ? (waitReason.get(id) ?? null) : null,
+            stuck: h?.governed === 'waiting' && stuckIds.has(id),
             permissionMode: core.threadPermissionMode(id),
           };
         };

@@ -1,0 +1,45 @@
+// @vitest-environment jsdom
+// A held message that is not waiting for capacity (its move was refused, or its queued message asks for another model) is shown as
+// stuck, in the thread list, the overview and Why: never as a message that "starts by itself when there is room".
+import { cleanup, screen, waitFor, within } from '@testing-library/react';
+import { afterEach, describe, expect, it } from 'vitest';
+import type { DB } from '../../src/core/schema.js';
+import { backend, open } from './backend.js';
+
+afterEach(() => cleanup());
+
+async function fleet() {
+  let db!: DB;
+  const b = await backend({ machine: true, hermes: true, threadStatus: 'idle', seed: (d) => { db = d; } });
+  for (const id of ['a', 'b', 'c', 'd', 'e']) {
+    await b.dispatch(id, { parent: 'lead' });
+    b.clock.advance(2000);
+  }
+  return { b, db };
+}
+
+describe('stuck versus capacity', () => {
+  it('explains a stuck message as not waiting for capacity, and a capacity wait as one that starts by itself', async () => {
+    const { b, db } = await fleet();
+    db.prepare(`UPDATE waiters SET stuck = 1, reason = ? WHERE thread_id = 'd'`).run("Lightweight is its preset, but Cloudroom will not switch a thread while its turn is pending or running; asking again in 15 s");
+    const stuck = (await b.rpc['threads.explain']({ threadId: 'd' })) as { state: string; summary: string; waiting: { stuck: boolean } };
+    expect(stuck).toMatchObject({ state: 'waiting', waiting: { stuck: true } });
+    expect(stuck.summary).toMatch(/It is not waiting for capacity and will not start by itself: remove the message and send it again, or pick a model/);
+    const cap = (await b.rpc['threads.explain']({ threadId: 'e' })) as { summary: string; waiting: { stuck: boolean } };
+    expect(cap.waiting.stuck).toBe(false);
+    expect(cap.summary).not.toMatch(/not waiting for capacity/);
+  });
+
+  it('shows stuck and capacity waits differently on the Threads page and the Overview', async () => {
+    const { b, db } = await fleet();
+    db.prepare(`UPDATE waiters SET stuck = 1, reason = 'its queued message still asks for another model' WHERE thread_id = 'd'`).run();
+    await open('threads', b);
+    await waitFor(() => expect(document.body.textContent).toMatch(/Stuck, not waiting for capacity: its queued message still asks for another model\. It will not start by itself\./));
+    expect(document.body.textContent).toMatch(/It starts by itself when there is room\./); // the capacity waits keep their wording
+    cleanup();
+    await open('overview', b);
+    const rows = await screen.findAllByText(/Stuck, not waiting for capacity/);
+    expect(rows.length).toBe(1);
+    expect(within(rows[0]!.closest('.op-list-row') as HTMLElement).getByText(/its queued message still asks for another model/)).toBeTruthy();
+  });
+});
