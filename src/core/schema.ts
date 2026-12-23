@@ -344,6 +344,71 @@ export const MIGRATIONS: string[] = [
     pinned INTEGER NOT NULL DEFAULT 0,
     saved_at INTEGER NOT NULL
   )`,
+  // Paid keys: the owner's per-key USD caps, readings of their spend, and estimated spend (paid-keys feature).
+  `CREATE TABLE IF NOT EXISTS paid_keys (
+    id TEXT PRIMARY KEY,
+    label TEXT NOT NULL,
+    source TEXT NOT NULL,
+    machine TEXT,
+    project TEXT,
+    daily_usd REAL,
+    weekly_usd REAL,
+    monthly_usd REAL,
+    turn_reserve_usd REAL,
+    reader TEXT NOT NULL DEFAULT 'none',
+    price_per_mtok_usd REAL,
+    secret_slot TEXT,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    updated_at INTEGER NOT NULL
+  )`,
+  `CREATE TABLE IF NOT EXISTS key_readings (
+    key_id TEXT PRIMARY KEY,
+    at INTEGER NOT NULL,
+    origin TEXT NOT NULL,
+    usage_daily REAL,
+    usage_weekly REAL,
+    usage_monthly REAL,
+    limit_usd REAL,
+    limit_remaining REAL,
+    limit_reset TEXT,
+    effective_remaining REAL,
+    effective_scope TEXT,
+    effective_resets_at INTEGER,
+    is_free_tier INTEGER,
+    free_requests_used REAL,
+    free_requests_limit REAL,
+    error TEXT
+  )`,
+  `CREATE TABLE IF NOT EXISTS key_spend (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    key_id TEXT NOT NULL,
+    at INTEGER NOT NULL,
+    usd REAL NOT NULL,
+    tokens INTEGER NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS key_spend_by_key ON key_spend (key_id, at)`,
+  // Project routes: ordered steps per scope, with last-resort and emergency-only kinds.
+  `CREATE TABLE IF NOT EXISTS routes (
+    id TEXT PRIMARY KEY,
+    label TEXT NOT NULL,
+    project TEXT,
+    preset TEXT,
+    exclusive INTEGER NOT NULL DEFAULT 0,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    updated_at INTEGER NOT NULL
+  )`,
+  `CREATE TABLE IF NOT EXISTS route_steps (
+    route_id TEXT NOT NULL,
+    pos INTEGER NOT NULL,
+    label TEXT NOT NULL,
+    kind TEXT NOT NULL DEFAULT 'normal',
+    provider TEXT,
+    model TEXT,
+    source TEXT,
+    machine TEXT,
+    key_id TEXT,
+    PRIMARY KEY (route_id, pos)
+  )`,
 ];
 
 /** One policy as seeded. */

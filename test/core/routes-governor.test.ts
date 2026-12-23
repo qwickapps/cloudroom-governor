@@ -1,0 +1,144 @@
+// The route gate inside the governor's dispatch decision, proved end to end with generic lanes:
+// "acp-free-local" is a free local model, "claude-code" and "codex" are subscriptions, "pay-api" is a
+// pay-per-use API key. Nothing here is a real account, key or amount.
+import { describe, expect, it } from 'vitest';
+import { saveReading, setKey, type KeyReading } from '../../src/core/keys.js';
+import { upsertPolicy } from '../../src/core/policies.js';
+import { upsertPreset } from '../../src/core/presets.js';
+import { setRoute } from '../../src/core/routes.js';
+import { input, setup } from '../helpers.js';
+
+const MIN = 60_000;
+const reading = (at: number, o: Partial<KeyReading> = {}): KeyReading => ({
+  key_id: 'k', at, origin: 'provider', usage_daily: 0, usage_weekly: 0, usage_monthly: 0, limit: null, limit_remaining: null, limit_reset: null, effective_remaining: null,
+  effective_scope: null, effective_resets_at: null, is_free_tier: null, free_requests_used: null, free_requests_limit: null, error: null, ...o,
+});
+const lane = (provider: string, over = {}) => ({ providerId: provider, model: 'model-x', projectId: 'proj-a', ...over });
+const waited = (d: { action: string; reason?: string }) => (d.action === 'wait' ? d.reason! : null);
+
+function world() {
+  const w = setup({ seed: false });
+  for (const [id, provider] of [['p-free', 'acp-free-local'], ['p-sub-a', 'claude-code'], ['p-sub-b', 'codex'], ['p-pay', 'pay-api'], ['p-other', 'opencode']] as const)
+    upsertPolicy(w.db, { id, display_name: id, provider, model_pattern: '*', max_concurrent: 1, reserved_slots: 0 }, w.clock.t);
+  return w;
+}
+
+describe('policy 1: free when capable -> subscriptions -> paid API only for explicitly urgent work with budget', () => {
+  function policy1() {
+    const w = world();
+    setKey(w.db, { id: 'k-paid', label: 'Paid API key', source: 'pay-api', daily_usd: 3, reader: 'none', turn_reserve_usd: 0.5 }, w.clock.t);
+    setRoute(w.db, {
+      id: 'qwick', label: 'Project A route', project: 'proj-a', exclusive: true,
+      steps: [
+        { label: 'free-local', provider: 'acp-free-local' },
+        { label: 'sub-a', provider: 'claude-code' },
+        { label: 'sub-b', provider: 'codex' },
+        { label: 'paid-api', kind: 'emergency-only', provider: 'pay-api', key_id: 'k-paid' },
+      ],
+    }, w.clock.t);
+    return w;
+  }
+
+  it('free first; a subscription only when the free lane has no room; paid never for routine work', async () => {
+    const { core } = policy1();
+    // The free lane has room: a subscription start waits behind it, with the reason.
+    expect(waited(await core.decide(input('s1', lane('claude-code'))))).toMatch(/free-local can take this work, so it goes there first/);
+    expect(await core.decide(input('f1', lane('acp-free-local')))).toEqual({ action: 'proceed' });
+    // The free lane is now full: the subscription may start.
+    expect(await core.decide(input('s1', lane('claude-code')))).toEqual({ action: 'proceed' });
+    // The second subscription waits behind the first while the first has... no room: both are full, so it may start.
+    expect(waited(await core.decide(input('s2', lane('codex'))))).toBeNull();
+    // Everything earlier is full. Routine work on the paid API waits, and says it is for urgent work only.
+    expect(waited(await core.decide(input('r1', lane('pay-api'))))).toMatch(/explicitly urgent work only; routine work waits/);
+  });
+
+  it('urgent work reaches the paid API only with budget that permits: fresh reading, cap left; never unknown, stale or spent', async () => {
+    const { core, db, clock } = policy1();
+    for (const id of ['f1', 's1', 's2']) await core.decide(input(id, lane(id === 'f1' ? 'acp-free-local' : id === 's1' ? 'claude-code' : 'codex')));
+    core.setThreadPriority('u1', 0, 'director');
+    // No spend reading at all: the budget cannot be shown to permit it.
+    expect(waited(await core.decide(input('u1', lane('pay-api'))))).toMatch(/no spend reading/);
+    // A fresh reading with money left: it runs.
+    saveReading(db, reading(clock.t - MIN, { key_id: 'k-paid', usage_daily: 1 }));
+    expect(await core.decide(input('u1', lane('pay-api')))).toEqual({ action: 'proceed' });
+    // The key's daily cap is spent: it waits, naming the cap.
+    saveReading(db, reading(clock.t - MIN, { key_id: 'k-paid', usage_daily: 3 }));
+    core.setThreadPriority('u2', 0, 'director');
+    expect(waited(await core.decide(input('u2', lane('pay-api'))))).toMatch(/daily cap/);
+    // A reading that is too old is not trusted.
+    saveReading(db, reading(clock.t - 60 * MIN, { key_id: 'k-paid', usage_daily: 0 }));
+    expect(waited(await core.decide(input('u2', lane('pay-api'))))).toMatch(/min old/);
+  });
+
+  it('urgent work still goes to an earlier step that can take it', async () => {
+    const { core, db, clock } = policy1();
+    saveReading(db, reading(clock.t - MIN, { key_id: 'k-paid', usage_daily: 0 }));
+    core.setThreadPriority('u1', 0, 'director');
+    // Only the free lane has room; the paid lane is for when nothing earlier can take it.
+    expect(waited(await core.decide(input('u1', lane('pay-api'))))).toMatch(/can take this work, so it goes there first/);
+  });
+
+  it('keeps the accounts isolated: lanes outside the route wait, whether picked by hand, retried, or from another provider', async () => {
+    const { core } = policy1();
+    const picked = input('x1', { providerId: 'opencode', model: 'model-free', projectId: 'proj-a', fromComposer: true });
+    expect(waited(await core.decide(picked))).toMatch(/not on this route, and the route allows no other lane/);
+    // A retry is the same decision.
+    expect(waited(await core.decide({ ...picked, attempt: 'start-turn' }))).toMatch(/not on this route/);
+    // Other projects are not under this route.
+    expect(await core.decide(input('y1', lane('opencode', { projectId: 'proj-b' })))).toEqual({ action: 'proceed' });
+  });
+});
+
+describe('policy 2: allowlist local Qwen4 -> enterprise Claude with a monthly allowance, nothing else', () => {
+  function policy2() {
+    const w = world();
+    upsertPolicy(w.db, { id: 'p-qwen', display_name: 'Local Qwen', provider: 'acp-hermes-agent', model_pattern: '*qwen4*', max_concurrent: 4, reserved_slots: 0 }, w.clock.t);
+    // $100 a month for the enterprise account; the daily and weekly caps are not set.
+    setKey(w.db, { id: 'k-ent', label: 'Enterprise allowance', source: 'claude-code', machine: 'ent-host', monthly_usd: 100, reader: 'none', turn_reserve_usd: 2 }, w.clock.t);
+    setRoute(w.db, {
+      id: 'ent', label: 'Enterprise route', project: 'proj-a', exclusive: true,
+      steps: [
+        { label: 'local-qwen4', provider: 'acp-hermes-agent', model: 'qwen4*' },
+        { label: 'enterprise-claude', kind: 'last-resort', provider: 'claude-code', machine: 'ent-host', key_id: 'k-ent' },
+      ],
+    }, w.clock.t);
+    // "Heavy" work: a preset whose lanes are Claude only, so Qwen4 is not capable of it.
+    upsertPreset(w.db, { id: 'heavy', name: 'Heavy', lanes: 'claude-code', effort: 'high' }, w.clock.t);
+    return w;
+  }
+  const ent = (id: string, over = {}) => input(id, { providerId: 'claude-code', model: 'model-x', projectId: 'proj-a', hostId: 'ent-host', ...over });
+
+  it('stays on Qwen4 while Qwen4 is capable; enterprise waits behind it', async () => {
+    const { core } = policy2();
+    expect(await core.decide(input('q1', { providerId: 'acp-hermes-agent', model: 'qwen4-think', projectId: 'proj-a' }))).toEqual({ action: 'proceed' });
+    expect(waited(await core.decide(ent('e1')))).toMatch(/local-qwen4 can take this work/);
+  });
+
+  it('uses enterprise Claude when Qwen4 is insufficient for the work, within the allowance, and shows why when it is used up', async () => {
+    const { core, db, clock } = policy2();
+    core.setThreadPreset('e1', 'heavy', 'you');
+    saveReading(db, reading(clock.t - MIN, { key_id: 'k-ent', usage_monthly: 40 }));
+    // $0.. daily/weekly caps are unset, so only the monthly allowance is asked; it has money left.
+    expect(await core.decide(ent('e1'))).toEqual({ action: 'proceed' });
+    // The allowance is used up: it waits, naming the monthly cap, and nothing else is offered.
+    saveReading(db, reading(clock.t - MIN, { key_id: 'k-ent', usage_monthly: 99 }));
+    core.setThreadPreset('e2', 'heavy', 'you');
+    expect(waited(await core.decide(ent('e2')))).toMatch(/monthly cap/);
+  });
+
+  it('never falls back to a personal, free external or other account, even when the allowance is exhausted', async () => {
+    const { core, db, clock } = policy2();
+    saveReading(db, reading(clock.t - MIN, { key_id: 'k-ent', usage_monthly: 100 }));
+    core.setThreadPreset('e3', 'heavy', 'you');
+    const outside = [
+      input('o1', { providerId: 'claude-code', model: 'model-x', projectId: 'proj-a', hostId: 'personal-host' }),
+      input('o2', { providerId: 'claude-code', model: 'model-x', projectId: 'proj-a' }),
+      input('o3', { providerId: 'codex', model: 'model-x', projectId: 'proj-a' }),
+      input('o4', { providerId: 'opencode', model: 'model-free', projectId: 'proj-a', fromComposer: true }),
+      input('o5', { providerId: 'pi', model: 'openrouter/acme/x:free', projectId: 'proj-a' }),
+    ];
+    for (const i of outside) expect(waited(await core.decide(i)), i.threadId).toMatch(/not on this route, and the route allows no other lane/);
+    // And a retry of any of them is the same.
+    expect(waited(await core.decide({ ...outside[0]!, attempt: 'start-turn' }))).toMatch(/not on this route/);
+  });
+});

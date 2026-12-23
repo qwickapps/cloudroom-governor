@@ -34,6 +34,8 @@ import { accountWords, machineName, type MachineRef } from './machines.js';
 import { providerLabel } from './labels.js';
 import { repointRemovedHarnesses } from './repoint.js';
 import { getSource, noteSource, noteSourcesFor, sourceOf } from './upstreams.js';
+import { getKey, getReading, keyStatus, type PaidKey } from './keys.js';
+import { evaluateRoute, routeFor, stepMatches, type LaneRef, type Route, type RouteStep } from './routes.js';
 import type { EventKind, GovernorEvent, LeaseRow, ModelPolicy, Priority, Role, ThreadClassRow, WaiterRow } from './types.js';
 
 export interface Clock {
@@ -296,6 +298,86 @@ export class GovernorCore {
   }
 
   private decisions: Promise<unknown> = Promise.resolve();
+
+  // ---------------------------------------------------------------- project routes and paid keys
+
+  private routeOf(input: DispatchInput): Route | undefined {
+    return routeFor(this.db, input.projectId ?? null, this.threadPreset(input.threadId));
+  }
+
+  private laneRef(lane: Lane, host: string | null): LaneRef {
+    return { provider: lane.provider, model: lane.model, machine: host, source: sourceOf(lane.provider, lane.model) };
+  }
+
+  /** Whether routing may pick this lane for the thread: always outside a route, only a named lane inside an exclusive one. */
+  routeAllows(input: DispatchInput, lane: Lane): boolean {
+    const route = this.routeOf(input);
+    if (!route || !route.exclusive) return true;
+    const ref = this.laneRef(lane, input.hostId ?? null);
+    return route.steps.some((s) => stepMatches(s, ref));
+  }
+
+  /** Turns running now on a key's source (within its machine and project scope): each holds a reserve against its caps. */
+  keyInflight(key: PaidKey): number {
+    const rows = this.db
+      .prepare(`SELECT c.provider, c.model, c.host_id, c.project_id FROM leases l JOIN thread_class c ON c.thread_id = l.thread_id WHERE l.status = 'running'`)
+      .all() as { provider: string | null; model: string | null; host_id: string | null; project_id: string | null }[];
+    return rows.filter((r) => r.provider && sourceOf(r.provider, r.model) === key.source && (key.machine === null || r.host_id === key.machine) && (key.project === null || r.project_id === key.project)).length;
+  }
+
+  private routeState(input: DispatchInput, step: RouteStep, priority: Priority, now: number, settings: GovernorSettings, presetLanesList: Lane[] | null): { capable: boolean; room: boolean; why: string | null } {
+    const host = step.machine ?? input.hostId ?? null;
+    const provider = step.provider;
+    const modelBase = step.model === null ? null : step.model.replace(/\*$/, '');
+    const prefix = step.model?.endsWith('*') ?? false;
+    let capable = true;
+    if (presetLanesList && provider) {
+      capable = presetLanesList.some((l) => l.provider === provider && (l.model === null || modelBase === null || (prefix ? l.model.toLowerCase().startsWith(modelBase.toLowerCase()) : l.model.toLowerCase() === modelBase.toLowerCase())));
+    }
+    let room = true;
+    if (provider) {
+      const policies = this.policiesFor(provider, modelBase && modelBase.length ? modelBase : null);
+      // Launch pacing is a pause between starts, not a lack of room: the work still waits for this lane.
+      room = policies.every((p) => {
+        const hold = holdKindFor(admit(p, this.load(p, now, settings, host), now), priority);
+        return hold === null || hold === 'interval';
+      });
+    }
+    return { capable, room, why: null };
+  }
+
+  private routeVeto(input: DispatchInput, priority: Priority, now: number, settings: GovernorSettings): string | null {
+    const route = this.routeOf(input);
+    if (!route) return null;
+    const presetId = this.threadPreset(input.threadId);
+    const preset = presetId ? (getPreset(this.db, presetId) ?? null) : null;
+    const lanes = preset ? presetLanes(preset) : null;
+    const lane: Lane = { provider: input.providerId, model: input.model };
+    const verdict = evaluateRoute(route, {
+      lane: this.laneRef(lane, input.hostId ?? null),
+      urgent: priority === 0,
+      state: (step) => this.routeState(input, step, priority, now, settings, lanes),
+      budget: (step) => {
+        if (!step.key_id) return { permits: true };
+        const key = getKey(this.db, step.key_id);
+        if (!key) return { permits: false, why: `${step.label}: its budget key is missing` };
+        if (key.project !== null && key.project !== (input.projectId ?? null)) return { permits: false, why: `${key.label} is not for this project` };
+        if (key.machine !== null && key.machine !== (input.hostId ?? null)) return { permits: false, why: `${key.label} is not for this machine` };
+        const status = keyStatus(key, getReading(this.db, key.id), now, { inflight: this.keyInflight(key), staleMs: settings.quota_stale_ms });
+        return { permits: status.admits, why: status.reason };
+      },
+    });
+    if (verdict.action === 'allow') return null;
+    if (verdict.action === 'outside') {
+      return route.exclusive ? `${route.label}: ${input.providerId}${input.model ? `/${input.model}` : ''} is not on this route, and the route allows no other lane` : null;
+    }
+    return `${route.label}: ${verdict.reason}`;
+  }
+
+  private routeHold(input: DispatchInput, priority: Priority, reason: string, now: number): Decision {
+    this.event('held', { thread_id: input.threadId, priority, detail: reason });
+    return { action: 'wait', reason: clipReason(`${REASON_PREFIX}: ${reason}`), sendAt: now + 60_000 };
+  }
   /** Each thread's permission mode as its last message was dispatched (kept in memory only). */
   private permissionModes = new Map<string, string>();
 
@@ -314,6 +396,8 @@ export class GovernorCore {
     const primary = policies[0];
     const cls = this.classifyThread(input, primary?.id ?? null, settings, now);
     if (!primary) {
+      const veto = this.routeVeto(input, cls.priority, now, settings);
+      if (veto) return this.routeHold(input, cls.priority, veto, now);
       this.removeWaiter(input.threadId);
       return { action: 'proceed' };
     }
@@ -352,6 +436,14 @@ export class GovernorCore {
         ? await this.routePreset(input, priority, preset, checks, overCap !== null, waiter, now, settings)
         : await this.route(input, priority, checks, overCap !== null, waiter, now, settings);
       if (moved) return moved;
+    }
+    // The thread's project route: a lane outside an exclusive route never runs its work, an earlier
+    // step goes first, last-resort and urgent-only steps wait for their turn, and a paid step needs
+    // its key's budget to permit it. A hold here is re-checked every minute.
+    const routeVeto = this.routeVeto(input, priority, now, settings);
+    if (routeVeto) {
+      this.removeWaiter(input.threadId);
+      return this.routeHold(input, priority, routeVeto, now);
     }
     // Agent work on a provider that keeps failing waits for it (or for a lane to move to) rather
     // than failing there and spending retries; after a pause only one turn tries it at a time.
@@ -851,7 +943,7 @@ export class GovernorCore {
     const catalog = await this.catalogForPreset(input.threadId, preset, host);
     const candidates = this.presetCandidates(preset, host, catalog, current, input.permissionMode ?? null);
     if (catalog && !catalog.get(current.provider)?.length && candidates.some(c => covers(c.lane, current))) return null;
-    const cands = candidates.filter(c => c.usable);
+    const cands = candidates.filter(c => c.usable && this.routeAllows(input, c.lane));
     if (!cands.length) return null;
     const own = cands.filter((c) => !c.stepDown);
     const first = (own[0] ?? cands[0])!.lane;
@@ -971,7 +1063,7 @@ export class GovernorCore {
     const homePolicy = matchPolicies(listPolicies(this.db, { enabledOnly: true }), home.provider, home.model)[0];
     const own = [home, ...parseLanes(homePolicy?.fallbacks ?? '')];
     const lanes: Lane[] = [...own, ...parseLanes(s.spread_lanes)].filter(
-      (l, i, all) => !covers(l, current) && all.findIndex((x) => sameLane(x, l)) === i,
+      (l, i, all) => !covers(l, current) && all.findIndex((x) => sameLane(x, l)) === i && this.routeAllows(input, l),
     );
     // A spread lane is chosen only once verified on the thread's machine; its own fallbacks keep the old judgement.
     const spread = (l: Lane) => !own.some((x) => sameLane(x, l));
