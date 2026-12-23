@@ -33,7 +33,7 @@ import { getSettings, type GovernorSettings } from './settings.js';
 import { accountWords, machineName, type MachineRef } from './machines.js';
 import { providerLabel } from './labels.js';
 import { repointRemovedHarnesses } from './repoint.js';
-import { getSource, noteSource, noteSourcesFor, sourceOf } from './upstreams.js';
+import { getSource, isAcpProvider, noteSource, noteSourcesFor, sourceOf } from './upstreams.js';
 import { getKey, getReading, keyStatus, listKeys, recordEstimatedSpend, type PaidKey } from './keys.js';
 import { evaluateRoute, routeFor, stepMatches, type LaneRef, type Route, type RouteStep } from './routes.js';
 import type { EventKind, GovernorEvent, LeaseRow, ModelPolicy, Priority, Role, ThreadClassRow, WaiterRow } from './types.js';
@@ -257,9 +257,9 @@ export function permissionWhy(modes: readonly string[] | null | undefined, mode:
   return PERMISSION_MODES.every((m) => modes.includes(m)) ? null : `its harness supports only ${modes.join(' and ')} permission, and this thread’s mode isn’t known`;
 }
 
-/** An ACP runtime (Hermes, OpenCode, ...): Cloudroom doesn't say which account it spends. */
+/** An ACP runtime (Hermes, OpenCode, ...) or Pi: Cloudroom doesn't say which account it spends. */
 export function isAcp(provider: string): boolean {
-  return provider.startsWith('acp-');
+  return isAcpProvider(provider);
 }
 
 /** A running turn's reservation never drops below this share of a turn: turns often run long. */
@@ -385,7 +385,14 @@ export class GovernorCore {
   private stepBudget(input: DispatchInput, step: RouteStep, now: number, settings: GovernorSettings): { permits: boolean; why?: string | null } {
     const { key, block } = this.keyFor(input, step);
     if (block) return { permits: false, why: block };
-    if (!key) return { permits: true };
+    if (!key) {
+      // An emergency-only step is the owner's declared pay-per-use fallback: with no budget key behind a source that is
+      // not known to be free, local or an account, Optimus cannot tell what it would spend, so it never starts it.
+      const src = step.source ?? this.laneSource(step.provider, step.model?.replace(/\*$/, '') || null);
+      const kind = src ? getSource(this.db, src)?.kind : undefined;
+      if (step.kind === 'emergency-only' && (!kind || kind === 'api' || kind === 'unknown')) return { permits: false, why: `${step.label}: it can spend money and no budget key is mapped to ${src ?? 'it'}` };
+      return { permits: true };
+    }
     const status = keyStatus(key, getReading(this.db, key.id), now, { inflight: this.keyInflight(key), staleMs: settings.quota_stale_ms });
     return { permits: status.admits, why: status.reason };
   }

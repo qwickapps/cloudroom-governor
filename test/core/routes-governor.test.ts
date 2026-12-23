@@ -235,3 +235,38 @@ describe('acceptance: no automatic paid use on a mapping or identity Optimus can
     expect(waited(await ask('e-3'))).toBeNull();
   });
 });
+
+// With the Pi fix: Pi's OpenRouter models are a source of their own, paid unless the model id is free.
+describe('routing with the Pi model sources', () => {
+  let w: ReturnType<typeof setup>;
+  const go = async (id: string, model: string) => { w.clock.advance(MIN); return waited(await w.core.decide(input(id, pi(model)))); };
+  const pi = (model: string) => ({ providerId: 'pi', model, projectId: 'proj-a' });
+
+  it('a paid OpenRouter model on Pi needs a mapped key, and a free one does not', async () => {
+    w = setup({ seed: false });
+    for (const [id, provider] of [['p-pi', 'pi']] as const) upsertPolicy(w.db, { id, display_name: id, provider, model_pattern: '*', max_concurrent: 4, reserved_slots: 0 }, w.clock.t);
+    w.core.setThreadPriority('u1', 0, 'director');
+    setRoute(w.db, { id: 'pi-route', label: 'Pi route', project: 'proj-a', exclusive: true, steps: [
+      { label: 'free-models', kind: 'normal', provider: 'pi', source: 'openrouter-free' },
+      { label: 'paid-models', kind: 'emergency-only', provider: 'pi', source: 'openrouter' },
+    ] }, w.clock.t);
+    expect(await go('f1', 'openrouter/vendor/model-x:free')).toBeNull();
+    expect(await go('f2', 'openrouter/openrouter/free')).toBeNull();
+    // Paid: while a free model can take the work, paid waits, even for urgent work.
+    expect(await go('p1', 'openrouter/vendor/model-x')).toMatch(/free-models can take this work/);
+    expect(await go('u0', 'openrouter/vendor/model-x')).toMatch(/free-models can take this work/);
+    // With only the paid step left on the route, urgent work still needs a key mapped to openrouter.
+    setRoute(w.db, { id: 'pi-route', label: 'Pi route', project: 'proj-a', exclusive: true, steps: [{ label: 'paid-models', kind: 'emergency-only', provider: 'pi', source: 'openrouter' }] }, w.clock.t);
+    w.core.setThreadPriority('p1', 1, 'director');
+    expect(await go('p1', 'openrouter/vendor/model-x')).toMatch(/emergency|urgent/i);
+    expect(await go('u1', 'openrouter/vendor/model-x')).toMatch(/no budget key is mapped to openrouter/);
+    // With a key that has budget left, the urgent paid model may run; the free ones never touch that key.
+    for (const t of ['u2', 'u3']) w.core.setThreadPriority(t, 0, 'director');
+    setKey(w.db, { id: 'k-or', label: 'OpenRouter key', source: 'openrouter', daily_usd: 5, reader: 'none' }, w.clock.t);
+    saveReading(w.db, reading(w.clock.t - MIN, { key_id: 'k-or', usage_daily: 1 }));
+    expect(await go('u2', 'openrouter/vendor/model-x')).toBeNull();
+    saveReading(w.db, reading(w.clock.t - MIN, { key_id: 'k-or', usage_daily: 5 }));
+    expect(await go('u3', 'openrouter/vendor/model-x')).toMatch(/spent|cap/i);
+    expect(await go('f3', 'openrouter/vendor/model-x:free')).toMatch(/not on this route/); // the paid-only route does not include free ids
+  });
+});
