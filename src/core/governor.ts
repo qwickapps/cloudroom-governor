@@ -29,6 +29,7 @@ import {
 } from './quota.js';
 import type { DB } from './schema.js';
 import { catalogKnown, defaultModel, getPreset, laneFits, presetLanes, presetNeeds, recordCatalog, type CatalogModel, type Preset } from './presets.js';
+import { effective, failureKind, recordCompleted, recordFailure, type AutoLane } from './auto.js';
 import { getSettings, type GovernorSettings } from './settings.js';
 import { accountWords, machineName, type MachineRef } from './machines.js';
 import { providerLabel } from './labels.js';
@@ -123,6 +124,8 @@ export interface CloudroomPort {
    * completing (a tool call or command still running).
    */
   turnActivity(threadId: string): Promise<TurnActivity>;
+  /** Tokens of context the thread's newest turn used (from Cloudroom's context-window usage events), or null when unknown. */
+  contextUsage?(threadId: string): Promise<number | null>;
   /**
    * The request id (`client/turn/requested`) of the thread's newest turn, what `threads.retry`
    * takes as `turnRequestId`, or null when it can't be told.
@@ -476,7 +479,7 @@ export class GovernorCore {
     if (!route) return null;
     const presetId = this.threadPreset(input.threadId);
     const preset = presetId ? (getPreset(this.db, presetId) ?? null) : null;
-    const lanes = preset ? presetLanes(preset) : null;
+    const lanes = preset ? effective(this.db, preset, undefined, this.taskOf(input.threadId), now).map((a) => a.lane) : null;
     const lane: Lane = { provider: input.providerId, model: input.model };
     const verdict = evaluateRoute(route, {
       lane: this.laneRef(lane, input.hostId ?? null),
@@ -1080,15 +1083,22 @@ export class GovernorCore {
     }
   }
 
+  /** The kind of work a thread does (its role), the task type outcomes are kept under. */
+  taskOf(threadId: string): string | null {
+    return (this.db.prepare(`SELECT role FROM thread_class WHERE thread_id = ?`).get(threadId) as { role: string } | undefined)?.role ?? null;
+  }
+
   /**
    * `mode` is the thread's permission mode (null: not known); leave it out only for a view of a
    * preset not tied to a thread. A lane whose harness lacks it on the machine can't be used.
    */
-  presetCandidates(preset: Preset, host: string | null = null, catalog?: Map<string, CatalogModel[]>, current?: Lane | null, mode?: string | null): { lane: Lane; preset: string; stepDown: boolean; usable: boolean; why: string | null }[] {
-    const out: { lane: Lane; preset: string; stepDown: boolean; usable: boolean; why: string | null }[] = [];
+  presetCandidates(preset: Preset, host: string | null = null, catalog?: Map<string, CatalogModel[]>, current?: Lane | null, mode?: string | null, threadId?: string | null): { lane: Lane; preset: string; stepDown: boolean; usable: boolean; why: string | null; auto?: AutoLane }[] {
+    const out: { lane: Lane; preset: string; stepDown: boolean; usable: boolean; why: string | null; auto?: AutoLane }[] = [];
+    const task = threadId ? this.taskOf(threadId) : null;
     const visit = (p: Preset, stepDown: boolean) => {
       const needs = presetNeeds(p);
-      for (let lane of presetLanes(p)) {
+      for (const auto of effective(this.db, p, catalog, task, this.clock.now())) {
+        let lane = auto.lane;
         if (out.some((x) => sameLane(x.lane, lane))) continue;
         let why: string | null = null;
         if (catalog) {
@@ -1107,7 +1117,7 @@ export class GovernorCore {
         else if (this.readyProviders && !this.readyProviders.has(lane.provider)) why = `${lane.provider} is not ready`;
         else if (this.laneKind(lane, host) === 'unverified') why = 'its account is unknown';
         else why = laneFits(this.db, lane, needs).why;
-        out.push({ lane, preset: p.id, stepDown, usable: why === null, why });
+        out.push({ lane, preset: p.id, stepDown, usable: why === null, why, auto });
       }
     };
     visit(preset, false);
@@ -1137,7 +1147,7 @@ export class GovernorCore {
     const host = input.hostId ?? null;
     const current: Lane = { provider: input.providerId, model: input.model };
     const catalog = await this.catalogForPreset(input.threadId, preset, host);
-    const candidates = this.presetCandidates(preset, host, catalog, current, input.permissionMode ?? null);
+    const candidates = this.presetCandidates(preset, host, catalog, current, input.permissionMode ?? null, input.threadId);
     if (catalog && !catalog.get(current.provider)?.length && candidates.some(c => covers(c.lane, current))) return null;
     const cands = candidates.filter(c => c.usable && this.routeAllows(input, c.lane) && this.keyAllows(input, c.lane, now, s));
     if (!cands.length) return null;
@@ -1145,6 +1155,8 @@ export class GovernorCore {
     const first = (own[0] ?? cands[0])!.lane;
     const has = (l: Lane) => this.laneCapacity(l, input.threadId, priority, now, s, host, !!catalog).ok;
     const here = cands.find((c) => covers(c.lane, current));
+    // The thread is on a lane its preset lists again: any earlier reroute loop is over.
+    if (here) this.db.prepare(`DELETE FROM reroute_guard WHERE thread_id = ?`).run(input.threadId);
     const capacityHold = checks.some((c) => {
       if (c.load.degraded) return false;
       const k = holdKindFor(c.adm, priority);
@@ -1180,6 +1192,20 @@ export class GovernorCore {
       return null;
     }
     target = pick;
+    // One move per thread and target: when the thread was already set to this lane and the message still arrives on another
+    // provider/model pair (a stale pair the hook cannot rewrite), asking again changes nothing. Wait with a growing delay and
+    // say so once, so the operator can pick a model, instead of looping forever.
+    const targetKey = `${target.provider}:${target.model}`;
+    const guard = this.db.prepare(`SELECT * FROM reroute_guard WHERE thread_id = ?`).get(input.threadId) as { target: string; count: number; last_at: number; stuck: number } | undefined;
+    if (guard && guard.target === targetKey && now - guard.last_at < 10 * 60_000) {
+      const count = guard.count + 1;
+      const delay = [5_000, 15_000, 60_000, 300_000][Math.min(count - 2, 3)]!;
+      const stale = current.model !== null && catalogKnown(this.db, current.provider) && !this.db.prepare(`SELECT 1 FROM model_caps WHERE provider = ? AND model = ? AND in_catalog = 1`).get(current.provider, current.model);
+      const reason = `the thread is already set to ${laneName(target)}, but this message still asks for ${laneName(current)}${stale ? `, which ${current.provider} does not list` : ''}; waiting ${Math.round(delay / 1000)} s for it to take the new model`;
+      this.db.prepare(`UPDATE reroute_guard SET count = ?, last_at = ?, stuck = ? WHERE thread_id = ?`).run(count, now, count >= 3 ? 1 : guard.stuck, input.threadId);
+      if (count >= 3 && !guard.stuck) this.event('reroute_stuck', { thread_id: input.threadId, priority, detail: `${reason}; pick a model for the thread to continue (the governor will not move it again)` });
+      return this.hold(waiter, reason, now + delay, now);
+    }
     try {
       await this.port.updateThread(input.threadId, target.provider, target.model, preset.effort);
     } catch (err) {
@@ -1200,7 +1226,10 @@ export class GovernorCore {
         )
         .run(input.threadId, first.provider, first.model, target.provider, target.model, now);
     }
-    this.event('rerouted', { thread_id: input.threadId, priority, detail: `${laneName(current)} → ${laneName(target)}: ${why}` });
+    this.db.prepare(`INSERT INTO reroute_guard (thread_id, target, count, first_at, last_at, stuck) VALUES (?, ?, 1, ?, ?, 0) ON CONFLICT(thread_id) DO UPDATE SET target = excluded.target, count = 1, first_at = excluded.first_at, last_at = excluded.last_at, stuck = 0`).run(input.threadId, targetKey, now, now);
+    const why2 = cands.find((c) => sameLane(c.lane, target))?.auto;
+    const moreWhy = why2 && (why2.origin !== 'base' || why2.rank) ? ` (${[why2.origin !== 'base' ? why2.note : '', why2.rank].filter(Boolean).join('; ')})` : '';
+    this.event('rerouted', { thread_id: input.threadId, priority, detail: `${laneName(current)} → ${laneName(target)}: ${why}${moreWhy}` });
     return this.hold(waiter, `moved to ${laneName(target)} because ${why}`, now + 1000, now);
   }
 
@@ -1575,7 +1604,10 @@ export class GovernorCore {
       await this.readTokens(threadId);
       this.release(lease, why);
       // A turn that ran and ended normally: its provider works.
-      if (why === 'thread idle' && lease.status === 'running') this.providerWorks(threadId);
+      if (why === 'thread idle' && lease.status === 'running') {
+        this.providerWorks(threadId);
+        await this.noteOutcomeCompleted(threadId);
+      }
     }
     if (opts.gone) {
       // A thread that is gone can't finish a provider's try; let another turn try it.
@@ -1649,6 +1681,25 @@ export class GovernorCore {
    * person, with an event saying why. Each failed request is handled once, even if the event
    * arrives twice.
    */
+  /** A turn ended normally: counted for the model it ran on, with the most context it used when Cloudroom says. Shown only, never scored. */
+  private async noteOutcomeCompleted(threadId: string): Promise<void> {
+    const c = this.db.prepare(`SELECT provider, model, role FROM thread_class WHERE thread_id = ?`).get(threadId) as { provider: string | null; model: string | null; role: string } | undefined;
+    if (!c?.provider || !c.model) return;
+    let used: number | null = null;
+    try {
+      used = (await this.port.contextUsage?.(threadId)) ?? null;
+    } catch {
+      used = null;
+    }
+    recordCompleted(this.db, c.provider, c.model, c.role, this.clock.now(), used);
+  }
+
+  /** Count a failed turn against the model it ran on: only what says something about the model is quality; the rest is shown, never scored. */
+  private noteOutcomeFailure(f: FailedTurn, now: number): void {
+    const c = this.db.prepare(`SELECT provider, model, role FROM thread_class WHERE thread_id = ?`).get(f.threadId) as { provider: string | null; model: string | null; role: string } | undefined;
+    if (c?.provider && c.model) recordFailure(this.db, c.provider, c.model, c.role, failureKind(f.category, f.interruptionReason), now);
+  }
+
   async turnFailed(f: FailedTurn, rateLimitWindows: RateLimitWindow[] = []): Promise<void> {
     if (f.category === 'rate-limit') this.rateLimited(f.threadId, rateLimitWindows);
     const s = this.settings();
@@ -1667,6 +1718,7 @@ export class GovernorCore {
       )
       .run(f.requestId, f.threadId, policyId, f.attemptNumber, v.cls, now, v.why);
     if (claimed.changes === 0) return; // already handled
+    this.noteOutcomeFailure(f, now);
     const done = (action: string, detail: string, dueAt: number | null = null) =>
       this.db.prepare(`UPDATE recovery_attempts SET action = ?, detail = ?, due_at = ? WHERE request_id = ?`).run(action, detail, dueAt, f.requestId);
     if (countsAsOutage(f)) {

@@ -20,6 +20,12 @@ export interface Preset {
   /** A preset this one may step down to when none of its own lanes has room; null: never. */
   step_down: string | null;
   position: number;
+  /** auto: lanes are maintained from the catalogs; manual: the list is used as written. */
+  mode: 'auto' | 'manual';
+  /** Ordered overrides (comma-separated provider:model): tried first, in this order, in auto mode. */
+  auto_order: string;
+  /** Lanes (provider:model) auto mode never uses. */
+  auto_exclude: string;
   updated_at: number;
 }
 
@@ -66,6 +72,10 @@ export function validatePreset(db: DB, p: Omit<Preset, 'updated_at'>): string[] 
     else if (!getPreset(db, p.step_down)) errs.push(`step_down names no preset: ${p.step_down}`);
   }
   if (!Number.isInteger(p.position)) errs.push('position must be a whole number');
+  if (p.mode !== 'auto' && p.mode !== 'manual') errs.push('mode must be auto or manual');
+  for (const [k, v] of [['auto_order', p.auto_order], ['auto_exclude', p.auto_exclude]] as const) {
+    if (typeof v !== 'string' || parseLanes(v).some((l) => !l.model || !/^[a-z0-9][a-z0-9._-]*$/i.test(l.provider))) errs.push(`${k} must be comma-separated provider:model entries`);
+  }
   return errs;
 }
 
@@ -79,6 +89,9 @@ export function upsertPreset(db: DB, input: PresetInput, now: number): Preset {
     needs: '',
     step_down: null,
     position: (db.prepare(`SELECT COALESCE(MAX(position), -1) + 1 AS n FROM presets`).get() as { n: number }).n,
+    mode: 'manual',
+    auto_order: '',
+    auto_exclude: '',
     ...(existing ?? {}),
     ...Object.fromEntries(Object.entries(input).filter(([, v]) => v !== undefined)),
   } as Omit<Preset, 'updated_at'>;
@@ -87,11 +100,11 @@ export function upsertPreset(db: DB, input: PresetInput, now: number): Preset {
   const errs = validatePreset(db, merged);
   if (errs.length) throw new PresetError(errs.join('; '));
   db.prepare(
-    `INSERT INTO presets (id, name, description, lanes, effort, needs, step_down, position, updated_at)
-     VALUES (@id, @name, @description, @lanes, @effort, @needs, @step_down, @position, @updated_at)
+    `INSERT INTO presets (id, name, description, lanes, effort, needs, step_down, position, mode, auto_order, auto_exclude, updated_at)
+     VALUES (@id, @name, @description, @lanes, @effort, @needs, @step_down, @position, @mode, @auto_order, @auto_exclude, @updated_at)
      ON CONFLICT(id) DO UPDATE SET name = excluded.name, description = excluded.description, lanes = excluded.lanes,
        effort = excluded.effort, needs = excluded.needs, step_down = excluded.step_down, position = excluded.position,
-       updated_at = excluded.updated_at`,
+       mode = excluded.mode, auto_order = excluded.auto_order, auto_exclude = excluded.auto_exclude, updated_at = excluded.updated_at`,
   ).run({ ...merged, updated_at: now });
   return getPreset(db, input.id)!;
 }

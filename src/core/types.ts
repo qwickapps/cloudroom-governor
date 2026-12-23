@@ -118,6 +118,7 @@ export type EventKind =
   | 'quota_unavailable'
   | 'quota_paused'
   | 'rerouted'
+  | 'reroute_stuck'
   | 'returned'
   | 'reroute_failed'
   | 'no_lane'

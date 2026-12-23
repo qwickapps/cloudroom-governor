@@ -429,6 +429,54 @@ export const MIGRATIONS: string[] = [
   `ALTER TABLE key_turns ADD COLUMN tokens INTEGER NOT NULL DEFAULT 0`,
   `ALTER TABLE key_turns ADD COLUMN price REAL`,
   `ALTER TABLE key_turns ADD COLUMN reserve REAL`,
+  // Auto presets: a preset keeps its own list (manual) or has its lanes maintained from the catalogs (auto), with ordered
+  // overrides first and exclusions removed. Seeded presets still holding their original lanes become auto; edited or
+  // custom ones stay manual.
+  `ALTER TABLE presets ADD COLUMN mode TEXT NOT NULL DEFAULT 'manual'`,
+  `ALTER TABLE presets ADD COLUMN auto_order TEXT NOT NULL DEFAULT ''`,
+  `ALTER TABLE presets ADD COLUMN auto_exclude TEXT NOT NULL DEFAULT ''`,
+  `UPDATE presets SET mode = 'auto' WHERE
+     (id = 'super-smart' AND lanes = 'claude-code:claude-opus-5-5, codex:gpt-6-astra') OR
+     (id = 'smart' AND lanes = 'claude-code:claude-sonnet-5-5, codex:gpt-6-astra, claude-code:claude-opus-5-5') OR
+     (id = 'average' AND lanes = 'acp-hermes-lead:custom:qwen4-think:default_model, codex:gpt-6-astra') OR
+     (id = 'lightweight' AND lanes = 'acp-hermes-lead:custom:qwen4-local:default_model, claude-code:claude-haiku-5-5')`,
+  // Every read of a provider's model list on a machine: ok, empty or failed. Only an ok read can retire a model.
+  `CREATE TABLE IF NOT EXISTS catalog_reads (
+    provider TEXT NOT NULL,
+    host TEXT NOT NULL DEFAULT '',
+    at INTEGER NOT NULL,
+    status TEXT NOT NULL,
+    models INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (provider, host)
+  )`,
+  // Local aggregate outcomes per model id and task type, in daily buckets (counts only: no prompts, titles or secrets).
+  `CREATE TABLE IF NOT EXISTS model_outcomes (
+    provider TEXT NOT NULL,
+    model TEXT NOT NULL,
+    task TEXT NOT NULL,
+    day INTEGER NOT NULL,
+    completed INTEGER NOT NULL DEFAULT 0,
+    failed_model INTEGER NOT NULL DEFAULT 0,
+    excluded_policy INTEGER NOT NULL DEFAULT 0,
+    excluded_other INTEGER NOT NULL DEFAULT 0,
+    fb_up INTEGER NOT NULL DEFAULT 0,
+    fb_down INTEGER NOT NULL DEFAULT 0,
+    tests_pass INTEGER NOT NULL DEFAULT 0,
+    tests_fail INTEGER NOT NULL DEFAULT 0,
+    review_ok INTEGER NOT NULL DEFAULT 0,
+    review_changes INTEGER NOT NULL DEFAULT 0,
+    max_context INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (provider, model, task, day)
+  )`,
+  // The one reroute per thread and target: the guard that stops a stale message from bouncing a thread forever.
+  `CREATE TABLE IF NOT EXISTS reroute_guard (
+    thread_id TEXT PRIMARY KEY,
+    target TEXT NOT NULL,
+    count INTEGER NOT NULL,
+    first_at INTEGER NOT NULL,
+    last_at INTEGER NOT NULL,
+    stuck INTEGER NOT NULL DEFAULT 0
+  )`,
 ];
 
 /** One policy as seeded. */
