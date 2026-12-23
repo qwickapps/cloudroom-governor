@@ -1014,6 +1014,20 @@ describe('settings', () => {
     });
   });
 
+  it("lists OpenRouter, paid and free apart, for models seen on Pi, so each can be told where it is spent", async () => {
+    const paid = { ...makeThreadResponse({ id: 'p1', title: 'Pi paid', status: 'idle', providerId: 'pi' }), model: 'openrouter/acme/big-model' };
+    const free = { ...makeThreadResponse({ id: 'p2', title: 'Pi free', status: 'idle', providerId: 'pi' }), model: 'openrouter/acme/small-model:free' };
+    const b = await backend({ listed: [paid, free] });
+    await readQuota(b.host);
+    await open('settings', b);
+    await screen.findByTestId('optimus-settings');
+    const paidSelect = await screen.findByLabelText('Where OpenRouter is spent', {}, { timeout: 8000 });
+    const freeSelect = await screen.findByLabelText('Where OpenRouter free models is spent');
+    // Paid is never assumed; free starts as free.
+    expect((paidSelect as HTMLSelectElement).value).toBe('unknown');
+    expect((freeSelect as HTMLSelectElement).value).toBe('free');
+  });
+
   it('sets how hard to use each account', async () => {
     const b = await backend();
     await open('settings', b);

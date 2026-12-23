@@ -32,8 +32,12 @@ export const SOURCE_KINDS: SourceKind[] = ['account', 'local', 'free', 'api', 'u
 
 const LOCAL_PREFIXES = new Set(['ollama', 'lmstudio', 'lm-studio', 'llamacpp', 'llama.cpp', 'local', 'vllm', 'mlx']);
 
+/**
+ * A harness that is a route to many sources, not an account: the ACP harnesses (ids start `acp-`) and
+ * Pi, which reaches OpenRouter and other providers the same way but has no `acp-` prefix.
+ */
 export function isAcpProvider(provider: string): boolean {
-  return provider.startsWith('acp-');
+  return provider.startsWith('acp-') || provider === 'pi';
 }
 
 /**
@@ -54,13 +58,15 @@ export function sourceOf(provider: string, model: string | null): string | null 
   else if (m.includes(':')) prefix = m.split(':')[0]!.toLowerCase();
   if (!prefix) return provider;
   if (prefix === 'opencode' && /(^|[-_.])free($|[-_.])/i.test(m.split('/').slice(1).join('/'))) return 'opencode-free';
+  // OpenRouter marks its free models with a `:free` suffix; its paid ones stay apart.
+  if (prefix === 'openrouter' && /:free$/i.test(m)) return 'openrouter-free';
   return prefix;
 }
 
-/** A first guess for a source no one has set: local runtimes are local, OpenCode's free models are free. */
+/** A first guess for a source no one has set: local runtimes are local, OpenCode's and OpenRouter's free models are free. */
 export function guessKind(id: string): SourceKind {
   if (LOCAL_PREFIXES.has(id)) return 'local';
-  if (id === 'opencode-free') return 'free';
+  if (id === 'opencode-free' || id === 'openrouter-free') return 'free';
   return 'unknown';
 }
 
@@ -121,6 +127,7 @@ export function listSources(db: DB): SourceUse[] {
 /** A source in plain words. */
 export function sourceLabel(id: string): string {
   if (id === 'opencode-free') return 'OpenCode free models';
+  if (id === 'openrouter-free') return 'OpenRouter free models';
   if (id === 'opencode') return 'OpenCode Zen (paid)';
   if (id.startsWith('custom:')) return `Custom: ${id.slice(7)}`;
   if (id.startsWith('acp-')) {
