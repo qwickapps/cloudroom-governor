@@ -1269,6 +1269,7 @@ export function createPlugin(options: PluginOptions = {}) {
             turnProvider: turnOf.get(id)?.provider ?? null,
             turnModel: turnOf.get(id)?.model ?? null,
             retry: h?.governed === 'waiting' && kinds.get(id)?.kind === 'retry',
+            refusals: h?.governed === 'waiting' ? (kinds.get(id)?.refusals ?? 0) : 0,
             retryAt: h?.governed === 'waiting' ? (kinds.get(id)?.nextAt ?? null) : null,
             ahead: h?.governed === 'waiting' && kinds.get(id)?.kind === 'capacity' ? kinds.get(id)!.ahead : null,
             ignored: h?.governed === 'waiting' && kinds.get(id)?.kind === 'capacity' ? kinds.get(id)!.ignored : null,

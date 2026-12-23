@@ -574,7 +574,7 @@ describe('threads', () => {
     expect(screen.getByText(long)).toBeTruthy();
     // The list: the short title and one plain line, no policy or priority jargon.
     const row = screen.getByRole('button', { name: /^Can you look at the failing CI/ });
-    expect(row.textContent).toMatch(/Working on .+ for (a moment|\d+ min)/);
+    expect(row.textContent).toMatch(/(Working on|Turn requested on) .+ for (a moment|\d+ min)/);
     expect(row.textContent).not.toMatch(/priority/);
   });
 });

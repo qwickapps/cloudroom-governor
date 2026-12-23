@@ -1,8 +1,9 @@
 // Why a held thread is held, in three kinds a person acts on differently:
 //  - capacity: it waits for room and starts by itself; `ahead` threads are in front of it on the same model policy
 //    (threads set aside as stuck or retrying are not counted, and shown as `ignored`);
-//  - retry: Cloudroom refused a switch (its turn is pending or running); Optimus asks again at `nextAt` by itself;
-//  - stuck: it asks for a model its thread has been moved away from; it will not start by itself and needs a resend or a pick.
+//  - retry: Cloudroom refused a switch (its turn is pending or running) once or twice; Optimus asks again at `nextAt` by itself;
+//  - stuck: it asks for a model its thread has been moved away from, or Cloudroom has refused the switch three times in a row (the
+//    pending turn may be this message itself, which no retry can end): it will not start by itself and needs a resend or a pick.
 import type { DB } from './schema.js';
 
 export interface WaitInfo {
@@ -13,6 +14,8 @@ export interface WaitInfo {
   ignored: number;
   /** When a retry is asked again. */
   nextAt: number | null;
+  /** How many times Cloudroom refused the switch (a refused hold). */
+  refusals: number;
 }
 
 interface Row {
@@ -24,12 +27,14 @@ interface Row {
   stuck: number;
   guard_reason: string | null;
   next_at: number | null;
+  guard_count: number | null;
+  guard_stuck: number | null;
 }
 
 export function waitInfo(db: DB, staleMs: number, now: number): Map<string, WaitInfo> {
   const rows = db
     .prepare(
-      `SELECT w.thread_id, w.policy_id, w.priority, w.first_seen_at, w.last_asked_at, w.stuck, g.reason AS guard_reason, g.next_at
+      `SELECT w.thread_id, w.policy_id, w.priority, w.first_seen_at, w.last_asked_at, w.stuck, g.reason AS guard_reason, g.next_at, g.count AS guard_count, g.stuck AS guard_stuck
        FROM waiters w LEFT JOIN reroute_guard g ON g.thread_id = w.thread_id
        WHERE w.thread_id NOT IN (SELECT thread_id FROM leases)`,
     )
@@ -38,11 +43,13 @@ export function waitInfo(db: DB, staleMs: number, now: number): Map<string, Wait
   const out = new Map<string, WaitInfo>();
   for (const r of rows) {
     if (r.stuck === 1) {
-      out.set(r.thread_id, r.guard_reason === 'refused' ? { kind: 'retry', ahead: 0, ignored: 0, nextAt: r.next_at } : { kind: 'stuck', ahead: 0, ignored: 0, nextAt: null });
+      const refused = r.guard_reason === 'refused';
+      const repeated = refused && ((r.guard_count ?? 0) >= 3 || r.guard_stuck === 1);
+      out.set(r.thread_id, refused && !repeated ? { kind: 'retry', ahead: 0, ignored: 0, nextAt: r.next_at, refusals: r.guard_count ?? 1 } : { kind: 'stuck', ahead: 0, ignored: 0, nextAt: null, refusals: refused ? (r.guard_count ?? 0) : 0 });
       continue;
     }
     const before = fresh.filter((o) => o.thread_id !== r.thread_id && o.policy_id === r.policy_id && (o.priority < r.priority || (o.priority === r.priority && o.first_seen_at < r.first_seen_at)));
-    out.set(r.thread_id, { kind: 'capacity', ahead: before.filter((o) => o.stuck === 0).length, ignored: before.filter((o) => o.stuck === 1).length, nextAt: null });
+    out.set(r.thread_id, { kind: 'capacity', ahead: before.filter((o) => o.stuck === 0).length, ignored: before.filter((o) => o.stuck === 1).length, nextAt: null, refusals: 0 });
   }
   return out;
 }

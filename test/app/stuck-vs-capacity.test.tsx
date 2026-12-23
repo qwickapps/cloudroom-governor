@@ -49,10 +49,23 @@ describe('stuck versus capacity', () => {
     db.prepare(`INSERT INTO reroute_guard (thread_id, target, count, first_at, last_at, stuck, reason, next_at) VALUES ('d', 'p:m', 1, 0, 0, 0, 'refused', ?)`).run(Date.UTC(2026, 11, 23, 20, 5));
     const explained = (await b.rpc['threads.explain']({ threadId: 'd' })) as { summary: string; waiting: { stuck: boolean } };
     expect(explained.waiting.stuck).toBe(false);
-    expect(explained.summary).toMatch(/Cloudroom refused the switch.*It is not stuck: it is asked again at 20:05 UTC/);
+    expect(explained.summary).toMatch(/Cloudroom refused the switch.*It is asked again at 20:05 UTC; after three refusals it is marked stuck/);
     await open('threads', b);
-    await waitFor(() => expect(document.body.textContent).toMatch(/Switch refused for .*asking again at 20:05 UTC.*Nothing to do: it starts once the switch is accepted\./));
+    await waitFor(() => expect(document.body.textContent).toMatch(/Switch refused for .*asking again at 20:05 UTC.*Nothing to do yet: it starts once the switch is accepted\. After three refusals it is marked stuck/));
     expect(document.body.textContent).not.toMatch(/Stuck, not waiting for capacity/);
     expect(screen.getAllByText('Retrying').length).toBeGreaterThan(0);
+  });
+
+  it('three refusals in a row is Stuck, not Retrying: the pending turn may be the message itself, so it does not say Nothing to do', async () => {
+    const { b, db } = await fleet();
+    db.prepare(`UPDATE waiters SET stuck = 1, reason = 'Cloudroom will not switch a thread while its turn is pending or running', send_at = ? WHERE thread_id = 'd'`).run(Date.UTC(2026, 11, 23, 20, 5));
+    db.prepare(`INSERT INTO reroute_guard (thread_id, target, count, first_at, last_at, stuck, reason, next_at) VALUES ('d', 'p:m', 3, 0, 0, 1, 'refused', ?)`).run(Date.UTC(2026, 11, 23, 20, 5));
+    const explained = (await b.rpc['threads.explain']({ threadId: 'd' })) as { summary: string; waiting: { stuck: boolean } };
+    expect(explained.waiting.stuck).toBe(true);
+    expect(explained.summary).toMatch(/Cloudroom refused the switch 3 times: the pending turn may be this message itself, so no retry will end it/);
+    await open('threads', b);
+    await waitFor(() => expect(document.body.textContent).toMatch(/Switch refused 3 times over .*the pending turn may be this message itself, so it will not start by itself/));
+    expect(document.body.textContent).not.toMatch(/Nothing to do/);
+    expect(screen.queryByText('Retrying')).toBeNull();
   });
 });

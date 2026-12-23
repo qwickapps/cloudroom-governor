@@ -942,7 +942,7 @@ export class GovernorCore {
     const set = row?.set_provider ? { provider: row.set_provider, model: row.set_model } : undefined;
     const differs = !!turn && !!set && !(set.provider === turn.provider && (set.model ?? null) === (turn.model ?? null));
     const detail = [
-      turn ? `turn on ${laneName(turn)}` : null,
+      turn ? `turn requested on ${laneName(turn)}` : null,
       differs ? `thread is set to ${laneName({ provider: set!.provider!, model: set!.model ?? null })}, which applies to its next message` : null,
       policies.length > 1 ? `counts against ${policies.map((p) => p.id).join(', ')}` : null,
     ].filter(Boolean).join('; ');
