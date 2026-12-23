@@ -93,6 +93,8 @@ export interface RouteContext {
   budget: (step: RouteStep) => BudgetState;
   /** Whether the step's account is confirmed (default: nothing to confirm). */
   identity?: (step: RouteStep) => IdentityState;
+  /** Whether a step spends money, beyond its kind and named key (default: only those). */
+  paid?: (step: RouteStep) => boolean;
 }
 
 export type RouteVerdict =
@@ -135,7 +137,7 @@ export function evaluateRoute(route: Route, ctx: RouteContext): RouteVerdict {
 
 function judge(route: Route, step: RouteStep, at: number, ctx: RouteContext): RouteVerdict {
   // Order: an earlier step that could take this work goes first, so a later one isn't used while it can.
-  const paid = step.kind !== 'normal' || !!step.key_id;
+  const paid = step.kind !== 'normal' || !!step.key_id || (ctx.paid?.(step) ?? false);
   for (const earlier of route.steps.slice(0, at)) {
     if (stepMatches(earlier, ctx.lane)) continue; // the lane itself is judged by its own steps, not held behind an overlapping one
     const t = taking(earlier, ctx);

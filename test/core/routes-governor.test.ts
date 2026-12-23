@@ -236,8 +236,9 @@ describe('acceptance: no automatic paid use on a mapping or identity Optimus can
     say('enterprise-acct');
     expect(waited(await ask('e-3'))).toBeNull();
     // Confirmed long ago is not confirmed: the machine may have signed in to another account since.
-    w.clock.advance(2 * 3_600_000);
-    expect(waited(await ask('e-4'))).toMatch(/last confirmed over an hour ago/);
+    await w.core.threadEnded('e-3', 'thread idle');
+    w.clock.advance(13 * 3_600_000);
+    expect(waited(await ask('e-4'))).toMatch(/last confirmed over 12 hours ago/);
   });
 });
 

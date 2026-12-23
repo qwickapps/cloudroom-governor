@@ -426,6 +426,7 @@ export const MIGRATIONS: string[] = [
   )`,
   `ALTER TABLE route_steps ADD COLUMN account TEXT`,
   `ALTER TABLE key_readings ADD COLUMN secret_fp TEXT`,
+  `ALTER TABLE key_turns ADD COLUMN tokens INTEGER NOT NULL DEFAULT 0`,
 ];
 
 /** One policy as seeded. */
