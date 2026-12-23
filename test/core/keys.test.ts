@@ -193,3 +193,12 @@ describe('estimated spend follows the tokens a thread uses', () => {
     expect(estimateReading(db, 'other-source', clock.t).usage_daily).toBe(0);
   });
 });
+
+describe('no turn reserve', () => {
+  it('runs turns on the key one at a time, since a running turn\'s spend is unknown until it ends', () => {
+    const key = { id: 'k', label: 'Key', source: 's', daily_usd: 1, weekly_usd: null, monthly_usd: null, turn_reserve_usd: null } as never;
+    const reading = { key_id: 'k', at: NOW, origin: 'provider', usage_daily: 0, usage_weekly: null, usage_monthly: null, limit: null, limit_remaining: null, limit_reset: null, effective_remaining: null, effective_scope: null, effective_resets_at: null, is_free_tier: null, free_requests_used: null, free_requests_limit: null, error: null } as never;
+    expect(keyStatus({ ...(key as object), enabled: true } as never, reading, NOW, { inflight: 0, staleMs: 60_000 }).admits).toBe(true);
+    expect(keyStatus({ ...(key as object), enabled: true } as never, reading, NOW, { inflight: 1, staleMs: 60_000 })).toMatchObject({ admits: false, reason: expect.stringMatching(/no turn reserve is set, so turns on this key run one at a time/) });
+  });
+});

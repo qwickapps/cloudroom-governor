@@ -15,6 +15,7 @@
 // The secret for a key lives in a Cloudroom plugin setting marked secret: only this plugin's
 // server code can read it. Pi's own keys are never read.
 
+import { createHash } from 'node:crypto';
 import type { DB } from './schema.js';
 
 export type CapWindow = 'daily' | 'weekly' | 'monthly';
@@ -63,6 +64,8 @@ export interface KeyReading {
   free_requests_used: number | null;
   free_requests_limit: number | null;
   error: string | null;
+  /** A one-way fingerprint of the secret this reading was taken with, so a changed secret never reuses it. */
+  secret_fp?: string | null;
 }
 
 export class KeyError extends Error {}
@@ -168,10 +171,10 @@ export function deleteKey(db: DB, id: string): void {
 export function saveReading(db: DB, r: KeyReading): void {
   db.prepare(
     `INSERT OR REPLACE INTO key_readings (key_id, at, origin, usage_daily, usage_weekly, usage_monthly, limit_usd, limit_remaining, limit_reset, effective_remaining, effective_scope, effective_resets_at,
-       is_free_tier, free_requests_used, free_requests_limit, error)
+       is_free_tier, free_requests_used, free_requests_limit, error, secret_fp)
      VALUES (@key_id, @at, @origin, @usage_daily, @usage_weekly, @usage_monthly, @limit, @limit_remaining, @limit_reset, @effective_remaining, @effective_scope, @effective_resets_at,
-       @is_free_tier, @free_requests_used, @free_requests_limit, @error)`,
-  ).run({ ...r, is_free_tier: r.is_free_tier === null ? null : r.is_free_tier ? 1 : 0 });
+       @is_free_tier, @free_requests_used, @free_requests_limit, @error, @secret_fp)`,
+  ).run({ ...r, secret_fp: r.secret_fp ?? null, is_free_tier: r.is_free_tier === null ? null : r.is_free_tier ? 1 : 0 });
 }
 
 export function getReading(db: DB, keyId: string): KeyReading | undefined {
@@ -284,6 +287,8 @@ export function keyStatus(key: PaidKey, reading: KeyReading | undefined, now: nu
   }
   const tightest = candidates.length ? candidates.reduce((a, b) => (b.remaining < a.remaining ? b : a)) : null;
   const unseen = caps.filter((c) => c.used === null);
+  // With no turn reserve, a running turn's spend is unknown until it ends, so turns on the key run one at a time.
+  if (opts.inflight > 0 && !(reserveEach > 0)) return { ...base, admits: false, reason: `${key.label}: another turn is running and no turn reserve is set, so turns on this key run one at a time`, fresh, caps, provider, tightest: null };
   if (!fresh) return { ...base, admits: false, reason: `${key.label}: its spend reading is ${Math.round((age ?? 0) / 60_000)} min old; not trusted for paid work`, fresh, caps, provider, tightest };
   if (unseen.length) return { ...base, admits: false, reason: `${key.label}: its ${unseen[0]!.window} spend isn't reported, so the ${unseen[0]!.window} cap can't be checked`, fresh, caps, provider, tightest };
   if (!candidates.length) return { ...base, admits: false, reason: `${key.label} has no cap set, so there is no budget to permit`, fresh, caps, provider, tightest };
@@ -306,6 +311,9 @@ function capsOf(key: PaidKey, reading: KeyReading | undefined, now: number, rese
 }
 
 // ---------------------------------------------------------------- OpenRouter reader
+
+/** A one-way fingerprint of a secret (never the secret): enough to tell two secrets apart and notice a change. */
+export const fingerprint = (secret: string): string => createHash('sha256').update(`optimus-key:${secret}`).digest('hex').slice(0, 16);
 
 /** What OpenRouter's GET /api/v1/key returns that we read (fields the owner's key can see). */
 export function parseOpenRouterKey(json: unknown, keyId: string, now: number): KeyReading {
@@ -369,6 +377,7 @@ export function startKeyTurn(db: DB, threadId: string, keyId: string, measured: 
  * Tokens that were measured already recorded an estimate; every other turn counts the key's turn reserve.
  */
 export function endKeyTurn(db: DB, threadId: string, now: number): void {
+  db.prepare(`DELETE FROM turn_lanes WHERE thread_id = ?`).run(threadId);
   const t = db.prepare(`SELECT key_id, measured FROM key_turns WHERE thread_id = ?`).get(threadId) as { key_id: string; measured: number } | undefined;
   if (!t) return;
   db.prepare(`DELETE FROM key_turns WHERE thread_id = ?`).run(threadId);
@@ -387,9 +396,18 @@ export function expireKeyTurns(db: DB, now: number, maxAgeMs: number): void {
  * The reading admission uses: an estimate key is read from its recorded spend as of now, and a provider's
  * reading counts what Optimus has spent since it was taken (the provider has not seen that yet).
  */
-export function effectiveReading(db: DB, key: PaidKey, now: number): KeyReading | undefined {
+export function effectiveReading(db: DB, key: PaidKey, now: number, fps: ReadonlyMap<string, string | null> | null = null): KeyReading | undefined {
   if (key.reader === 'estimate') return estimateReading(db, key.id, now);
   const r = getReading(db, key.id);
+  if (key.reader === 'openrouter' && r && !r.error) {
+    const bad = (error: string): KeyReading => ({ ...r, origin: 'provider', usage_daily: null, usage_weekly: null, usage_monthly: null, limit_remaining: null, effective_remaining: null, error });
+    const cur = key.secret_slot ? (fps?.get(key.secret_slot) ?? null) : null;
+    if (!cur) return bad(`its secret in ${key.secret_slot ?? 'no slot'} can't be verified, so no reading is trusted`);
+    // Two slots holding the same actual key are one key with one budget: neither may spend as if it had its own.
+    const twin = listKeys(db).find((k) => k.id !== key.id && k.enabled && k.reader === 'openrouter' && k.secret_slot && fps?.get(k.secret_slot) === cur);
+    if (twin) return bad(`it holds the same inference key as ${twin.label}: one key has one budget, so neither is used until that is fixed`);
+    if (r.secret_fp !== cur) return bad('its secret changed since the last reading, so the old reading is not used; read it again');
+  }
   if (!r || r.error) return r;
   const since = (from: number) => (db.prepare(`SELECT COALESCE(SUM(usd), 0) AS s FROM key_spend WHERE key_id = ? AND at > ? AND at >= ?`).get(key.id, r.at, from) as { s: number }).s;
   const all = since(0);

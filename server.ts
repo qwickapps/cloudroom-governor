@@ -10,7 +10,7 @@ import {
   type RoomPluginApi,
 } from '@cloudroom-dev/plugin-sdk';
 import { z } from 'zod';
-import { clipReason, GovernorCore, msg, systemClock, type Clock, type CloudroomPort, type DispatchInput, type ListedThread } from './src/core/governor.js';
+import { clipReason, GovernorCore, msg, REASON_PREFIX, systemClock, type Clock, type CloudroomPort, type DispatchInput, type ListedThread } from './src/core/governor.js';
 import { ask, type AskTurn, type Complete } from './src/core/ask.js';
 import type { SeenThread } from './src/core/find.js';
 import { liveFrom, type ItemEvent } from './src/core/activity.js';
@@ -18,7 +18,7 @@ import { applyNew, applyProposed, ChangeError, describe, discard, forecast, list
 import { explainThread, laneOpen, modelChoices, pools, simulate, type Change } from './src/core/insight.js';
 import { PRIORITY_NAMES, shortTitle } from './src/core/labels.js';
 import { listSources, SOURCE_KINDS, sourceLabel, sourceOf } from './src/core/upstreams.js';
-import { effectiveReading, estimateReading, getKey, getReading, keyStatus, listKeys, readOpenRouterKey, saveReading, type FetchLike, type KeyReading } from './src/core/keys.js';
+import { estimateReading, fingerprint, getKey, getReading, keyStatus, listKeys, readOpenRouterKey, saveReading, type FetchLike, type KeyReading } from './src/core/keys.js';
 import { listRoutes } from './src/core/routes.js';
 import { LOG_GROUPS, queryLogs } from './src/core/logs.js';
 import { fixForCode, loadErrorWords, machineNames, machineSummary, nameMachines, needsAttention, poolWords, threadFits, type CapacityFit, type MachineCatalog, type MachineProvider, type MachineRef } from './src/core/machines.js';
@@ -898,11 +898,24 @@ export function createPlugin(options: PluginOptions = {}) {
             }
           }
         }
+        await syncKeyFps();
         const decision = await core.decide(toDispatchInput(ctx, metadata, originMetadata));
         changed();
         // Cloudroom fails a message whose wait reason is over 200 characters: never send one.
         return decision.action === 'wait' ? { ...decision, reason: clipReason(decision.reason) } : decision;
       } catch (err) {
+        // Fail open for ordinary work, so a governor bug never stalls the fleet. Not for work a route or a paid key
+        // decides, any tier and any retry: if its eligibility cannot be checked, it waits and is asked again.
+        let guarded = true;
+        try {
+          guarded = core.eligibilityGoverned(toDispatchInput(ctx, null, null));
+        } catch {
+          guarded = true;
+        }
+        if (guarded) {
+          bb.log.error(`dispatch decision failed, holding a route- or key-governed message: ${msg(err)}`);
+          return { action: 'wait', reason: clipReason(`${REASON_PREFIX}: its route or paid budget could not be checked, so it waits`), sendAt: clock.now() + 60_000 };
+        }
         bb.log.error(`dispatch decision failed, letting the message through: ${msg(err)}`);
         return { action: 'proceed' };
       }
@@ -959,23 +972,39 @@ export function createPlugin(options: PluginOptions = {}) {
     const refreshKey = async (id: string): Promise<KeyReading | null> => {
       const key = getKey(db, id);
       if (!key || !key.enabled) return null;
+      await syncKeyFps();
       const now = clock.now();
       let reading: KeyReading | null = null;
       if (key.reader === 'estimate') reading = estimateReading(db, id, now);
       else if (key.reader === 'openrouter') {
         const secret = key.secret_slot ? await keySecret(key.secret_slot).catch(() => undefined) : undefined;
         reading = secret
-          ? await readOpenRouterKey(keyFetch, secret, id, now, AbortSignal.timeout(5000))
+          ? { ...(await readOpenRouterKey(keyFetch, secret, id, now, AbortSignal.timeout(5000))), secret_fp: fingerprint(secret) }
           : { ...estimateReading(db, id, now), origin: 'provider', usage_daily: null, usage_weekly: null, usage_monthly: null, error: key.secret_slot ? `no secret is set in Optimus's ${key.secret_slot} setting` : 'no secret slot is named for this key' };
       }
       if (reading) saveReading(db, reading);
       return reading;
     };
+    /** What each secret slot holds right now, as one-way fingerprints, so a changed or shared secret is noticed before any reading is trusted. */
+    const syncKeyFps = async () => {
+      const fps = new Map<string, string | null>();
+      if (listKeys(db).some((k) => k.reader === 'openrouter')) {
+        for (const slot of KEY_SECRET_SLOTS) {
+          const secret = await keySecret(slot).catch(() => undefined);
+          fps.set(slot, secret ? fingerprint(secret) : null);
+        }
+      }
+      core.setKeyFingerprints(fps);
+    };
     let keysPolledAt = 0;
     const pollKeys = async () => {
       const now = clock.now();
-      if (now - keysPolledAt < getSettings(db).quota_poll_ms) return;
+      const st = getSettings(db);
+      // Readings must be taken more often than they go stale, whatever the two settings say.
+      const every = Math.min(st.quota_poll_ms, Math.max(10_000, Math.floor(st.quota_stale_ms / 2)));
+      if (now - keysPolledAt < every) return;
       keysPolledAt = now;
+      await syncKeyFps();
       for (const k of listKeys(db)) await refreshKey(k.id).catch((err) => bb.log.warn(`reading paid key ${k.id} failed: ${msg(err)}`));
     };
 
@@ -1076,13 +1105,14 @@ export function createPlugin(options: PluginOptions = {}) {
         ready: [...(core.readyProviderList() ?? [])],
         providers: core.providerInfoList ?? [],
       }),
-      'keys.list': () => {
+      'keys.list': async () => {
+        await syncKeyFps();
         const now = clock.now();
         const stale = getSettings(db).quota_stale_ms;
         return {
           now,
           staleMs: stale,
-          keys: listKeys(db).map((key) => ({ key, reading: getReading(db, key.id) ?? null, status: keyStatus(key, effectiveReading(db, key, now), now, { inflight: core.keyInflight(key), staleMs: stale }) })),
+          keys: listKeys(db).map((key) => ({ key, reading: getReading(db, key.id) ?? null, status: keyStatus(key, core.readingOf(key, now), now, { inflight: core.keyInflight(key), staleMs: stale }) })),
         };
       },
       'routes.list': () => ({ routes: listRoutes(db) }),
@@ -1809,10 +1839,11 @@ export function buildCli(bb: RoomPluginApi, core: GovernorCore, clock: Clock, ho
           minutes: { type: 'integer', min: 1, max: 600, description: 'Expected length; it lapses after twice this', required: true },
           holder: { type: 'string', description: 'Who holds it, e.g. hermes:coder', required: true },
           priority: { type: 'integer', min: 0, max: 3, description: 'Tier (default 2)' },
+          project: { type: 'string', description: 'The project the work is for (its route and paid keys apply; a paid account needs it)' },
         },
         async run({ options }, ctx) {
           if (options.priority === 0) operatorOnly(ctx, 'A P0 reservation');
-          const r = await core.reserve({ pool: options.pool, minutes: options.minutes, holder: options.holder, priority: (options.priority ?? 2) as Priority });
+          const r = await core.reserve({ pool: options.pool, minutes: options.minutes, holder: options.holder, priority: (options.priority ?? 2) as Priority, project: options.project ?? null });
           if (!r.ok) return { exitCode: 75, stdout: `${JSON.stringify(r)}\n` };
           return json(r);
         },
