@@ -523,6 +523,11 @@ export const MIGRATIONS: string[] = [
   // last message asked for.
   `ALTER TABLE thread_class ADD COLUMN set_provider TEXT`,
   `ALTER TABLE thread_class ADD COLUMN set_model TEXT`,
+  // When a pick (by hand or an explicit pick) last set the lane: a queued message first seen after it is a newer request, not one the pick overtook.
+  `ALTER TABLE thread_class ADD COLUMN set_at INTEGER`,
+  // The ask (provider|model) a held queued message carries, and when it was first seen: it outlives the waiter row (swept after minutes unasked), so a message queued before a pick is still recognised after a long gap.
+  `ALTER TABLE thread_class ADD COLUMN queued_ask TEXT`,
+  `ALTER TABLE thread_class ADD COLUMN queued_at INTEGER`,
 ];
 
 /** One policy as seeded. */

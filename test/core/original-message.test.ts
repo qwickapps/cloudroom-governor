@@ -55,14 +55,14 @@ describe('the original queued request after the model lists recover', () => {
         d = await w.core.decide(asks('wi', 'claude-opus-5-6'));
       }
       expect(d.action).toBe('wait');
-      expect(reasonOf(d)).toMatch(/remove it and send it again \(before picking a model, which pins the thread\): the thread is set to claude-code \(claude-haiku-5-5\), this queued message asks for claude-code \(claude-opus-5-6\) and Cloudroom cannot change it/);
+      expect(reasonOf(d)).toMatch(/remove it and send it again: the thread is set to claude-code \(claude-haiku-5-5\), this queued message asks for claude-code \(claude-opus-5-6\) and Cloudroom cannot change it/);
       // A bystander on the preset starts at once, exactly once, and is never held up behind it.
       w.clock.advance(1_000);
       const by = await w.core.decide(asks('bystander', 'claude-haiku-5-5'));
       expect(by.action).toBe('proceed');
     }
     expect(waitInfo(w.db, 600_000, w.clock.now()).get('wi')).toMatchObject({ kind: 'stuck' });
-    expect(explain(w.core, 'wi').summary).toMatch(/will not start by itself: remove the message and send it again \(before picking a model, which pins the thread\)/);
+    expect(explain(w.core, 'wi').summary).toMatch(/will not start by itself: remove the message and send it again/);
     expect(explain(w.core, 'wi').waiting).toMatchObject({ stuck: true });
     // Never started off the preset, never pinned, never twice.
     expect(leased(w)).toEqual(['bystander']);
@@ -122,6 +122,48 @@ describe('a hand pick after the original message is stuck', () => {
     w.clock.advance(6_000);
     expect((await w.core.decide(asks('wi', 'claude-haiku-5-5'))).action).toBe('proceed');
     expect(leased(w)).toEqual(['wi']);
+  });
+  it('only the message already waiting when the pick was made is held: a newer message on another model, or on no model, is not blocked by the pick', async () => {
+    for (const how of ['hand', 'explicit'] as const) {
+      const w = await fleet();
+      w.cloud.catalog.set('claude-code', [{ model: 'claude-opus-5-6' }, { model: 'claude-haiku-5-5' }, { model: 'claude-sonnet-5-6' }]);
+      await w.core.syncProviders();
+      w.core.setThreadPreset('wi', 'lightweight');
+      w.clock.advance(6_000);
+      if (how === 'hand') {
+        await w.core.decide(asks('wi', 'claude-haiku-5-5')); // the thread is seen
+        await w.core.moveThread('wi', { provider: 'claude-code', model: 'claude-haiku-5-5' }, 'you');
+      } else {
+        expect((await w.core.decide({ ...asks('wi', 'claude-haiku-5-5'), pinned: true })).action).toBe('proceed');
+        w.db.prepare('DELETE FROM leases WHERE thread_id = ?').run('wi'); // that turn ended
+        w.db.prepare('DELETE FROM waiters WHERE thread_id = ?').run('wi');
+      }
+      w.db.prepare('DELETE FROM waiters WHERE thread_id = ?').run('wi'); // the pick was made with nothing queued
+      w.clock.advance(6_000);
+      for (const model of ['claude-sonnet-5-6', null]) {
+        w.db.prepare('DELETE FROM leases WHERE thread_id = ?').run('wi');
+        w.db.prepare('DELETE FROM waiters WHERE thread_id = ?').run('wi');
+        w.clock.advance(6_000);
+        const d = await w.core.decide(asks('wi', model as string));
+        expect(reasonOf(d), `${how} ${model}`).not.toMatch(/by a pick/);
+      }
+    }
+  });
+  it('a pick ends the move or outage record: the held message is not labelled switching or unverified afterwards', async () => {
+    const w = await fleet();
+    w.core.setThreadPreset('wi', 'lightweight');
+    w.clock.advance(6_000);
+    expect(reasonOf(await w.core.decide(asks('wi', 'claude-opus-5-6')))).toMatch(/moved to claude-code \(claude-haiku-5-5\)/);
+    expect(w.db.prepare('SELECT reason FROM reroute_guard WHERE thread_id = ?').get('wi')).toMatchObject({ reason: 'moved' });
+    await w.core.moveThread('wi', { provider: 'claude-code', model: 'claude-haiku-5-5' }, 'you');
+    expect(w.db.prepare('SELECT COUNT(*) AS n FROM reroute_guard WHERE thread_id = ?').get('wi')).toMatchObject({ n: 0 });
+    w.clock.advance(25 * 3_600_000);
+    const d = await w.core.decide(asks('wi', 'claude-opus-5-6'));
+    expect(reasonOf(d)).toMatch(/remove it and send it again: the thread was set to/);
+    const info = waitInfo(w.db, 60_000, w.clock.now()).get('wi');
+    expect(info?.kind).not.toBe('moving');
+    expect(explain(w.core, 'wi').summary).not.toMatch(/has just switched/);
+    expect(leased(w)).toEqual([]);
   });
   it('a person who picked in Cloudroom (an explicit pick on a message) is not blocked by their own earlier choice', async () => {
     const w = await fleet();

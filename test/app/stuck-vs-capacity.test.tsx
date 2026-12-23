@@ -24,7 +24,7 @@ describe('stuck versus capacity', () => {
     db.prepare(`UPDATE waiters SET stuck = 1, reason = ? WHERE thread_id = 'd'`).run("Lightweight is its preset, but Cloudroom will not switch a thread while its turn is pending or running; asking again in 15 s");
     const stuck = (await b.rpc['threads.explain']({ threadId: 'd' })) as { state: string; summary: string; waiting: { stuck: boolean } };
     expect(stuck).toMatchObject({ state: 'waiting', waiting: { stuck: true } });
-    expect(stuck.summary).toMatch(/It is not waiting for capacity and will not start by itself: remove the message and send it again \(before picking a model, which pins the thread\)/);
+    expect(stuck.summary).toMatch(/It is not waiting for capacity and will not start by itself: remove the message and send it again/);
     const cap = (await b.rpc['threads.explain']({ threadId: 'e' })) as { summary: string; waiting: { stuck: boolean } };
     expect(cap.waiting.stuck).toBe(false);
     expect(cap.summary).not.toMatch(/not waiting for capacity/);
@@ -34,7 +34,7 @@ describe('stuck versus capacity', () => {
     const { b, db } = await fleet();
     db.prepare(`UPDATE waiters SET stuck = 1, reason = 'its queued message still asks for another model' WHERE thread_id = 'd'`).run();
     await open('threads', b);
-    await waitFor(() => expect(document.body.textContent).toMatch(/Stuck, not waiting for capacity: its queued message still asks for another model\. It will not start by itself: remove the message and send it again \(before picking a model, which pins the thread\)\./));
+    await waitFor(() => expect(document.body.textContent).toMatch(/Stuck, not waiting for capacity: its queued message still asks for another model\. It will not start by itself: remove the message and send it again\./));
     expect(document.body.textContent).toMatch(/It starts by itself when there is room\./); // the capacity waits keep their wording
     cleanup();
     await open('overview', b);

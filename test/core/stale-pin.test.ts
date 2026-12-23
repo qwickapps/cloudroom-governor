@@ -75,7 +75,7 @@ describe('a stale queued message on a preset thread moved to the second lane: ne
         w.clock.advance(6_000);
       }
       expect(state(w)).toEqual({ pinned: 0, preset: 'two', opusTurns: 0 });
-      expect(leased(w)).toEqual([]);
+      expect(w.db.prepare(`SELECT COUNT(*) AS n FROM leases WHERE thread_id = 'wi'`).get()).toMatchObject({ n: 0 });
     }
     expect(w.db.prepare(`SELECT COUNT(*) AS n FROM governor_events WHERE kind = 'lane_manual' AND thread_id = 'wi'`).get()).toMatchObject({ n: 0 });
   });

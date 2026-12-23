@@ -73,9 +73,9 @@ describe('the other review findings', () => {
     expect(ex.summary).toMatch(/just switched its thread to its preset's model/);
     w.clock.advance(6_000);
     const stale = await w.core.decide(asks('wi', 'claude-opus-5-6'));
-    expect(stale).toMatchObject({ action: 'wait', reason: expect.stringMatching(/remove it and send it again \(before picking a model, which pins the thread\)/) });
+    expect(stale).toMatchObject({ action: 'wait', reason: expect.stringMatching(/remove it and send it again/) });
     expect(waitInfo(w.db, 600_000, w.clock.now()).get('wi')).toMatchObject({ kind: 'stuck' });
-    expect(explain(w.core, 'wi').summary).toMatch(/will not start by itself: remove the message and send it again \(before picking a model, which pins the thread\)/);
+    expect(explain(w.core, 'wi').summary).toMatch(/will not start by itself: remove the message and send it again/);
   });
 
   it('stuck messages are not counted in a lane\'s waiting total', async () => {

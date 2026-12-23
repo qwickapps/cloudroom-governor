@@ -389,9 +389,9 @@ export function Threads({ go, selected }: { go: Go; selected: string | null }) {
                         : stateOf(t) === 'failed'
                           ? 'Its last turn failed in Cloudroom: open the thread to see why and try again.'
                           : t.stuck
-                            ? `Stuck, not waiting for capacity${t.reason ? `: ${t.reason}` : ''}. It will not start by itself: remove the message and send it again (before picking a model, which pins the thread).`
+                            ? `Stuck, not waiting for capacity${t.reason ? `: ${t.reason}` : ''}. It will not start by itself: remove the message and send it again.`
                             : t.moving
-                              ? `${heldLine(t, now)}. If it is marked stuck, remove the message and send it again (before picking a model, which pins the thread).`
+                              ? `${heldLine(t, now)}. If it is marked stuck, remove the message and send it again.`
                               : t.unverified
                               ? `${heldLine(t, now)}${t.reason ? `: ${t.reason}` : ''}. Nothing is wrong with the thread, and it holds nobody else up. It is asked again when a preset model can be verified; if its queued message still asks for a model the preset does not list, it will be marked stuck and needs a resend.`
                               : t.retry
