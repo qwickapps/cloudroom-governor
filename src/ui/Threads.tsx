@@ -73,11 +73,19 @@ function ScrollRegion({ label, children }: { label: string; children: ReactNode 
   );
 }
 
-export function heldLine(t: { governed: string | null; since: number | null; provider: string | null; model: string | null }, now: number): string | null {
+export function heldLine(t: { governed: string | null; since: number | null; provider: string | null; model: string | null; stuck?: boolean; retry?: boolean; retryAt?: number | null; ahead?: number | null; ignored?: number | null }, now: number): string | null {
   if (!t.governed || t.since === null) return null;
   const span = forWords(now - t.since);
   const where = whereWords(t);
-  if (t.governed === 'waiting') return where ? `Waiting ${span} for room on ${where}` : `Waiting ${span} for room`;
+  // Three different holds: only the first is waiting for room.
+  if (t.governed === 'waiting' && t.stuck) return `Stuck for ${span}, not waiting for room: it will not start by itself`;
+  if (t.governed === 'waiting' && t.retry) return `Switch refused for ${span}: asking again${t.retryAt ? ` at ${new Date(t.retryAt).toISOString().slice(11, 16)} UTC` : ' shortly'}`;
+  if (t.governed === 'waiting') {
+    const line = where ? `Waiting ${span} for room on ${where}` : `Waiting ${span} for room`;
+    const n = t.ahead ?? 0;
+    const skipped = t.ignored ?? 0;
+    return `${line}${n > 0 ? `, ${n} ${n === 1 ? 'thread' : 'threads'} ahead` : ''}${skipped > 0 ? ` (${skipped} stuck, not counted)` : ''}`;
+  }
   if (t.governed === 'stopping') return 'Stopping to make room for more urgent work';
   return where ? `Working on ${where} for ${span}` : `Working for ${span}`;
 }
@@ -118,6 +126,12 @@ export interface ListedRow {
   reason?: string | null;
   /** It is held, but not for capacity: it needs a resend or a pick. */
   stuck?: boolean;
+  /** Cloudroom refused a switch because its turn is pending or running: Optimus asks again by itself. */
+  retry?: boolean;
+  retryAt?: number | null;
+  /** Threads in front of it for room on the same model, and earlier ones set aside as stuck (a capacity wait only). */
+  ahead?: number | null;
+  ignored?: number | null;
   /** Its permission mode at its last start, when Optimus saw it. */
   permissionMode?: string | null;
 }
@@ -150,7 +164,10 @@ export function stateOf(t: ListedRow): StateKey {
 
 /** Its state in a word. */
 function stateWord(t: ListedRow): { text: string; tone: 'ok' | 'warn' | undefined } {
-  return STATE_WORDS[stateOf(t)];
+  const k = stateOf(t);
+  if (k === 'waiting' && t.stuck) return { text: 'Stuck', tone: 'warn' };
+  if (k === 'waiting' && t.retry) return { text: 'Retrying', tone: 'warn' };
+  return STATE_WORDS[k];
 }
 
 /** Busy threads first (waiting, then running), then the rest by newest activity. */
@@ -351,8 +368,10 @@ export function Threads({ go, selected }: { go: Go; selected: string | null }) {
                         : stateOf(t) === 'failed'
                           ? 'Its last turn failed in Cloudroom: open the thread to see why and try again.'
                           : t.stuck
-                            ? `Stuck, not waiting for capacity${t.reason ? `: ${t.reason}` : ''}. It will not start by itself.`
-                            : `${heldLine(t, now) ?? 'Waiting for room'}${t.reason ? `: ${t.reason}` : ''}. It starts by itself when there is room.`}
+                            ? `Stuck, not waiting for capacity${t.reason ? `: ${t.reason}` : ''}. It will not start by itself: remove the message and send it again, or pick a model.`
+                            : t.retry
+                              ? `${heldLine(t, now)}${t.reason ? `: ${t.reason}` : ''}. Nothing to do: it starts once the switch is accepted.`
+                              : `${heldLine(t, now) ?? 'Waiting for room'}${t.reason ? `: ${t.reason}` : ''}. It starts by itself when there is room.`}
                     </p>
                   </div>
                   <button

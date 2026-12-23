@@ -34,12 +34,25 @@ describe('stuck versus capacity', () => {
     const { b, db } = await fleet();
     db.prepare(`UPDATE waiters SET stuck = 1, reason = 'its queued message still asks for another model' WHERE thread_id = 'd'`).run();
     await open('threads', b);
-    await waitFor(() => expect(document.body.textContent).toMatch(/Stuck, not waiting for capacity: its queued message still asks for another model\. It will not start by itself\./));
+    await waitFor(() => expect(document.body.textContent).toMatch(/Stuck, not waiting for capacity: its queued message still asks for another model\. It will not start by itself: remove the message and send it again, or pick a model\./));
     expect(document.body.textContent).toMatch(/It starts by itself when there is room\./); // the capacity waits keep their wording
     cleanup();
     await open('overview', b);
     const rows = await screen.findAllByText(/Stuck, not waiting for capacity/);
     expect(rows.length).toBe(1);
     expect(within(rows[0]!.closest('.op-list-row') as HTMLElement).getByText(/its queued message still asks for another model/)).toBeTruthy();
+  });
+
+  it('a refused switch that Optimus asks again is Retrying, not Stuck, and says it needs nothing', async () => {
+    const { b, db } = await fleet();
+    db.prepare(`UPDATE waiters SET stuck = 1, reason = 'Cloudroom will not switch a thread while its turn is pending or running', send_at = ? WHERE thread_id = 'd'`).run(Date.UTC(2026, 11, 23, 20, 5));
+    db.prepare(`INSERT INTO reroute_guard (thread_id, target, count, first_at, last_at, stuck, reason, next_at) VALUES ('d', 'p:m', 1, 0, 0, 0, 'refused', ?)`).run(Date.UTC(2026, 11, 23, 20, 5));
+    const explained = (await b.rpc['threads.explain']({ threadId: 'd' })) as { summary: string; waiting: { stuck: boolean } };
+    expect(explained.waiting.stuck).toBe(false);
+    expect(explained.summary).toMatch(/Cloudroom refused the switch.*It is not stuck: it is asked again at 20:05 UTC/);
+    await open('threads', b);
+    await waitFor(() => expect(document.body.textContent).toMatch(/Switch refused for .*asking again at 20:05 UTC.*Nothing to do: it starts once the switch is accepted\./));
+    expect(document.body.textContent).not.toMatch(/Stuck, not waiting for capacity/);
+    expect(screen.getAllByText('Retrying').length).toBeGreaterThan(0);
   });
 });

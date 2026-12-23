@@ -1,3 +1,4 @@
+import { waitInfo } from './src/core/waitkind.js';
 import {
   PluginCliError,
   cliCommand,
@@ -1232,9 +1233,8 @@ export function createPlugin(options: PluginOptions = {}) {
         for (const l of db.prepare(`SELECT thread_id, status, acquired_at FROM leases`).all() as { thread_id: string; status: string; acquired_at: number }[])
           held.set(l.thread_id, { governed: l.status === 'preempting' ? 'stopping' : 'running', since: l.acquired_at });
         const waitReason = new Map<string, string | null>();
-        const stuckIds = new Set<string>();
+        const kinds = waitInfo(db, core.settings().waiter_stale_ms, core.clock.now());
         for (const w of db.prepare(`SELECT thread_id, first_seen_at, reason, stuck FROM waiters`).all() as { thread_id: string; first_seen_at: number; reason: string | null; stuck: number }[]) {
-          if (w.stuck === 1) stuckIds.add(w.thread_id);
           if (!held.has(w.thread_id)) held.set(w.thread_id, { governed: 'waiting', since: w.first_seen_at });
           waitReason.set(w.thread_id, w.reason);
         }
@@ -1261,7 +1261,11 @@ export function createPlugin(options: PluginOptions = {}) {
             // Cloudroom waits on the person (a question or a permission to grant).
             needsYou: (t as { hasPendingInteraction?: boolean } | null)?.hasPendingInteraction === true,
             reason: h?.governed === 'waiting' ? (waitReason.get(id) ?? null) : null,
-            stuck: h?.governed === 'waiting' && stuckIds.has(id),
+            stuck: h?.governed === 'waiting' && kinds.get(id)?.kind === 'stuck',
+            retry: h?.governed === 'waiting' && kinds.get(id)?.kind === 'retry',
+            retryAt: h?.governed === 'waiting' ? (kinds.get(id)?.nextAt ?? null) : null,
+            ahead: h?.governed === 'waiting' && kinds.get(id)?.kind === 'capacity' ? kinds.get(id)!.ahead : null,
+            ignored: h?.governed === 'waiting' && kinds.get(id)?.kind === 'capacity' ? kinds.get(id)!.ignored : null,
             permissionMode: core.threadPermissionMode(id),
           };
         };

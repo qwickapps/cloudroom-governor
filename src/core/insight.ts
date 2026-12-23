@@ -297,7 +297,9 @@ export function explain(core: GovernorCore, threadId: string, now = core.clock.n
   else if (state === 'running') summary = `Running on ${name}, counted against ${policies.map((p) => p.name).join(' and ') || 'no policy'}.`;
   else if (state === 'waiting') {
     const blocked = policies.filter((p) => !p.admits);
-    const when = w!.stuck ? ' It is not waiting for capacity and will not start by itself: remove the message and send it again, or pick a model.' : w!.send_at ? ` It is asked again at ${new Date(w!.send_at).toISOString().slice(11, 16)} UTC.` : blocked.length ? ' It starts when capacity frees.' : ' It can start on its next check.';
+    const guard = w!.stuck ? (db.prepare(`SELECT reason FROM reroute_guard WHERE thread_id = ?`).get(threadId) as { reason: string | null } | undefined) : undefined;
+    const retry = w!.stuck === 1 && guard?.reason === 'refused';
+    const when = retry ? ` Cloudroom refused the switch while its turn is pending or running. It is not stuck: it is asked again${w!.send_at ? ` at ${new Date(w!.send_at).toISOString().slice(11, 16)} UTC` : ' shortly'} and starts once accepted.` : w!.stuck ? ' It is not waiting for capacity and will not start by itself: remove the message and send it again, or pick a model.' : w!.send_at ? ` It is asked again at ${new Date(w!.send_at).toISOString().slice(11, 16)} UTC.` : blocked.length ? ' It starts when capacity frees.' : ' It can start on its next check.';
     summary = `Waiting: ${w!.reason}.${when}${pinned ? ' Its model was picked, so it is never moved.' : presetRow ? ` Its preset is ${presetRow.name}: it runs on the first of its models with room.` : ''}`;
   } else summary = `Idle on ${name}; its next turn ${policies.every((p) => p.admits) ? 'could start now' : `would wait (${policies.find((p) => !p.admits)?.reason ?? 'held'})`}.`;
   if (policies.some((p) => p.kind === 'unverified') && policies.every((p) => p.kind === 'unverified')) {
@@ -315,7 +317,7 @@ export function explain(core: GovernorCore, threadId: string, now = core.clock.n
     pinned,
     lane,
     home,
-    waiting: w ? { reason: w.reason, since: w.first_seen_at, sendAt: w.send_at, stuck: w.stuck === 1 } : null,
+    waiting: w ? { reason: w.reason, since: w.first_seen_at, sendAt: w.send_at, stuck: w.stuck === 1 && (db.prepare(`SELECT reason FROM reroute_guard WHERE thread_id = ?`).get(threadId) as { reason: string | null } | undefined)?.reason !== 'refused' } : null,
     policies,
     alternatives,
     summary,

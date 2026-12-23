@@ -1,3 +1,4 @@
+import { waitInfo } from './waitkind.js';
 import { nameMachines } from './machines.js';
 import { admit, allows, slotRoom } from './admission.js';
 import type { GovernorCore } from './governor.js';
@@ -83,6 +84,8 @@ export interface ThreadRow {
   reason: string | null;
   /** Held, but not for capacity: it needs a resend or a pick (its move was refused, or its queued message asks for another model). */
   stuck?: boolean;
+  /** Cloudroom refused a switch: Optimus asks again by itself (not stuck). */
+  retry?: boolean;
   tokens: number;
   /** The thread's preset, when it has one. */
   preset: string | null;
@@ -234,6 +237,12 @@ export function snapshot(gov: GovernorCore, opts: { eventsLimit?: number; hostPr
        ORDER BY w.priority, w.first_seen_at LIMIT 500`,
     )
     .all(stale) as ThreadRow[];
+  const kinds = waitInfo(db, now - stale, now);
+  for (const w of waiting) {
+    const k = kinds.get(w.thread_id)?.kind;
+    w.stuck = k === 'stuck';
+    w.retry = k === 'retry';
+  }
   // Details written before a machine's name was known are named now: an id never shows.
   const recentEvents = (db.prepare(`SELECT * FROM governor_events ORDER BY id DESC LIMIT ?`).all(opts.eventsLimit ?? 50) as GovernorEvent[]).map((e) => (e.detail ? { ...e, detail: nameMachines(e.detail, gov.machines) } : e));
   const sum = (f: (p: PolicyStats) => number) => policies.reduce((a, p) => a + f(p), 0);
