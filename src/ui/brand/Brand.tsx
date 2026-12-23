@@ -7,6 +7,11 @@ import type { ReactNode } from 'react';
 import { brandLinks, copyright, QWICKAPPS, type LegalDoc, type ProductInfo } from './brand-info.js';
 import { QWICK_ICON } from './qwick-icon.js';
 
+/** "AI-first …" stays as is (an acronym); "Software …" becomes "software …". */
+export function lowerFirst(s: string): string {
+  return /^[A-Z]{2}/.test(s) ? s : s.charAt(0).toLowerCase() + s.slice(1);
+}
+
 /** The rounded product tile. Pass the glyph (paths on a 24×24 grid, drawn in white). */
 export function ProductMark({ size = 28, children, label }: { size?: number; children: ReactNode; label?: string }) {
   return (
@@ -109,7 +114,7 @@ export function BrandFooter({ product, compact = false, onLegal }: { product: Pr
           {copyright()}
         </span>
         <a className="qa-footer-made" href={QWICKAPPS.site} target="_blank" rel="noopener noreferrer">
-          Made by {QWICKAPPS.name}, {QWICKAPPS.tagline.charAt(0).toLowerCase() + QWICKAPPS.tagline.slice(1)}
+          Made by {QWICKAPPS.name}, {lowerFirst(QWICKAPPS.tagline)}
         </a>
       </div>
     </footer>
