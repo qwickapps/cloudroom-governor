@@ -1,13 +1,5 @@
 # Changelog
 
-## Unreleased
-
-- **A provider's refusal moves the work to another provider.** A turn that fails with error category
-  `policy` (a content or cyber-safety refusal such as `cyberPolicy`) was treated as fatal: nothing was
-  retried and the thread stayed on the refusing provider. Now that provider is skipped for that thread for
-  24 h, and one retry runs on the next provider of the thread's preset (in lane order). With no other
-  usable provider in the preset it is escalated as before. New setting `refusal_failover` (default on).
-
 ## 1.0.1
 
 - **Licence corrected.** 1.0.0 shipped `LICENSE-POLYFORM-SHIELD.txt` with text copied from another
