@@ -374,7 +374,10 @@ export function keyTurns(db: DB, keyId: string, except?: string | null): number 
 }
 
 export function startKeyTurn(db: DB, threadId: string, keyId: string, measured: boolean, now: number): void {
-  db.prepare(`INSERT OR REPLACE INTO key_turns (thread_id, key_id, started_at, measured) VALUES (?, ?, ?, ?)`).run(threadId, keyId, now, measured ? 1 : 0);
+  // The turn keeps the price it started under, so its spend is counted on its own key even if that key is switched off or removed meanwhile.
+  const k = getKey(db, keyId);
+  const price = k && k.reader === 'estimate' ? k.price_per_mtok_usd : null;
+  db.prepare(`INSERT OR REPLACE INTO key_turns (thread_id, key_id, started_at, measured, price) VALUES (?, ?, ?, ?, ?)`).run(threadId, keyId, now, measured ? 1 : 0, price);
 }
 
 /**
