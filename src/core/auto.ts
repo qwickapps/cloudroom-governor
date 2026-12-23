@@ -60,6 +60,13 @@ export function parseModel(model: string): ParsedModel {
   bare = bare.replace(/\[[^\]]*\]/g, '');
   const date = /(?:^|[-_ ])((?:19|20)\d{2}-\d{2}-\d{2}|(?:19|20)\d{6})(?=$|[-_ ])/.exec(bare);
   if (date) bare = bare.replace(date[1]!, '');
+  // A four-digit YYMM or MMDD token (mistral-large-2411, deepseek-v3-0324) is a release stamp, not a version.
+  const stamp = /(?:^|[-_ ])((?:[12]\d)(?:0[1-9]|1[0-2])|(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01]))(?=$|[-_ ])/.exec(bare);
+  let dated = date?.[1] ?? null;
+  if (stamp) {
+    bare = bare.replace(stamp[1]!, '');
+    dated ??= stamp[1]!;
+  }
   const parts = bare.split(/[-_ ]/).filter(Boolean);
   const keep: string[] = [];
   let version: number[] | null = null;
@@ -76,7 +83,7 @@ export function parseModel(model: string): ParsedModel {
       open = false;
     }
   }
-  return { stem: keep.join('|'), version, variant, snapshot: date?.[1] ?? null };
+  return { stem: keep.join('|'), version, variant, snapshot: dated };
 }
 
 export function compareVersion(a: number[], b: number[]): number {
@@ -226,6 +233,9 @@ export interface ModelStats {
   signals: { feedbackUp: number; feedbackDown: number; testsPass: number; testsFail: number; reviewOk: number; reviewChanges: number };
   /** Different threads that reported a quality signal for this model. */
   reportingThreads: number;
+  /** Whether the operator reported at least once, and how many different agent reporters did. */
+  operatorReports: number;
+  agentReporters: number;
   /** Quality signals in the last EVIDENCE_DAYS days, undecayed: what the minimum is counted on. */
   recentSignals: number;
   /** Decay-weighted quality evidence. */
@@ -254,7 +264,7 @@ export function statsFor(db: DB, provider: string, model: string, task: string |
   const st: ModelStats = {
     provider, model, task, completed: 0, failedModel: 0, excludedPolicy: 0, excludedOther: 0,
     signals: { feedbackUp: 0, feedbackDown: 0, testsPass: 0, testsFail: 0, reviewOk: 0, reviewChanges: 0 },
-    reportingThreads: 0, recentSignals: 0, positive: 0, negative: 0, evidence: 0, score: null, maxStreak: 0, maxContext: 0, advertisedContext: null, depthShare: null,
+    reportingThreads: 0, operatorReports: 0, agentReporters: 0, recentSignals: 0, positive: 0, negative: 0, evidence: 0, score: null, maxStreak: 0, maxContext: 0, advertisedContext: null, depthShare: null,
   };
   for (const r of rows) {
     const w = 0.5 ** (Math.max(0, today - r.day!) / HALF_LIFE_DAYS);
@@ -277,8 +287,12 @@ export function statsFor(db: DB, provider: string, model: string, task: string |
   }
   st.evidence = st.positive + st.negative;
   st.reportingThreads = (db.prepare(`SELECT COUNT(DISTINCT thread_id) AS n FROM outcome_reports WHERE provider = ? AND model = ? AND at >= ?`).get(provider, model, now - EVIDENCE_DAYS * DAY) as { n: number }).n;
-  // Enough signals (counted before they fade), from enough different threads. Model-fault failures alone never make a score.
-  if (st.recentSignals >= MIN_EVIDENCE && st.reportingThreads >= MIN_THREADS) st.score = (st.positive + PRIOR.mean * PRIOR.weight) / (st.evidence + PRIOR.weight);
+  const by = db.prepare(`SELECT SUM(reporter = 'operator') AS op, COUNT(DISTINCT CASE WHEN reporter != 'operator' THEN reporter END) AS agents FROM outcome_reports WHERE provider = ? AND model = ? AND at >= ?`).get(provider, model, now - EVIDENCE_DAYS * DAY) as { op: number | null; agents: number };
+  st.operatorReports = by.op ?? 0;
+  st.agentReporters = by.agents;
+  // Enough signals (counted before they fade), from enough different threads, and not from one agent alone: the operator, or two
+  // different agents. Model-fault failures alone never make a score.
+  if (st.recentSignals >= MIN_EVIDENCE && st.reportingThreads >= MIN_THREADS && (st.operatorReports > 0 || st.agentReporters >= 2)) st.score = (st.positive + PRIOR.mean * PRIOR.weight) / (st.evidence + PRIOR.weight);
   const caps = db.prepare(`SELECT context_window FROM model_caps WHERE provider = ? AND model = ?`).get(provider, model) as { context_window: number | null } | undefined;
   st.advertisedContext = caps?.context_window ?? null;
   st.depthShare = st.advertisedContext && st.maxContext ? st.maxContext / st.advertisedContext : null;

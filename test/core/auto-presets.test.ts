@@ -314,4 +314,50 @@ describe('reviewer findings on #51', () => {
     expect(statsFor(w.db, 'claude-code', 'claude-sonnet-5-6', null, w.clock.t).failedModel).toBe(1);
     expect(statsFor(w.db, 'codex', 'gpt-6-astra', null, w.clock.t).failedModel).toBe(0);
   });
+
+  it('move, run, move again: the loop guard ends when the thread runs, so a later off-preset message is moved too', async () => {
+    const w = await afterReplacement();
+    w.core.setThreadPreset('m', 'smart');
+    const off = () => agent('claude-code', 'claude-haiku-5-5', 'm'); // a lane Smart does not list
+    w.clock.advance(60_000);
+    expect((await w.core.decide(off())).action).toBe('wait'); // moved to the first Smart lane
+    expect(w.cloud.moved).toHaveLength(1);
+    w.clock.advance(60_000);
+    expect((await w.core.decide(agent('claude-code', 'claude-sonnet-5-6', 'm'))).action).toBe('proceed'); // runs there
+    await w.core.threadEnded('m', 'thread idle');
+    w.clock.advance(60_000);
+    expect((await w.core.decide(off())).action).toBe('wait'); // off the preset again: moved again, not held as "already set"
+    expect(w.cloud.moved).toHaveLength(2);
+  });
+
+  it('one agent cannot move a model through its own children: agents need two different reporters, or the operator', () => {
+    const w = setup();
+    for (let i = 0; i < 9; i++) recordReport(w.db, { threadId: `child${i}`, provider: 'codex', model: 'gpt-6-astra', task: 'worker', kind: 'tests-fail', ref: 'r', reporter: 'lead-1', now: w.clock.t });
+    expect(statsFor(w.db, 'codex', 'gpt-6-astra', 'worker', w.clock.t)).toMatchObject({ reportingThreads: 5, agentReporters: 1, score: null }); // the daily cap stops it at 5 anyway
+    for (let i = 0; i < 4; i++) recordReport(w.db, { threadId: `other${i}`, provider: 'codex', model: 'gpt-6-astra', task: 'worker', kind: 'tests-fail', ref: 'r', reporter: 'lead-2', now: w.clock.t });
+    expect(statsFor(w.db, 'codex', 'gpt-6-astra', 'worker', w.clock.t).score).not.toBeNull();
+  });
+
+  it('a four-digit release stamp is not a version: deepseek-v3-0324 is not newer than v3-1, mistral-large-2411 not newer than large-3', () => {
+    expect(parseModel('deepseek-v3-0324')).toMatchObject({ stem: 'deepseek', version: [3], snapshot: '0324' });
+    expect(compareVersion(parseModel('deepseek-v3-1').version!, parseModel('deepseek-v3-0324').version!)).toBeGreaterThan(0);
+    expect(parseModel('mistral-large-2411').snapshot).toBe('2411');
+    expect(parseModel('mistral-large-3').version).toEqual([3]);
+    expect(parseModel('mistral-large-2411')).toMatchObject({ stem: 'mistral|large', version: null });
+  });
+
+  it('a turn admitted on another model ends the run on the first, even if it never completes or reports a failure', async () => {
+    const w = setup();
+    w.cloud.ready = ['claude-code'];
+    const on = (model: string) => input('z', { providerId: 'claude-code', model });
+    for (let i = 0; i < 2; i++) {
+      w.clock.advance(60_000);
+      await w.core.decide(on('claude-sonnet-5-5'));
+      await w.core.threadEnded('z', 'thread idle');
+    }
+    expect(w.db.prepare(`SELECT run FROM thread_streaks WHERE thread_id = 'z'`).get()).toMatchObject({ run: 2 });
+    w.clock.advance(60_000);
+    await w.core.decide(on('claude-opus-5-5')); // admitted on another model; the turn never ends
+    expect(w.db.prepare(`SELECT run FROM thread_streaks WHERE thread_id = 'z'`).get()).toBeUndefined();
+  });
 });

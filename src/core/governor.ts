@@ -535,6 +535,9 @@ export class GovernorCore {
 
   /** A message was admitted on a keyed lane: its turn holds a reserve on the key until it ends. */
   private noteKeyTurn(input: DispatchInput, measured: boolean, now: number): void {
+    // An admission ends any reroute loop (the thread ran), and a run on another model ends its run of completed turns on this one.
+    this.db.prepare(`DELETE FROM reroute_guard WHERE thread_id = ?`).run(input.threadId);
+    this.db.prepare(`DELETE FROM thread_streaks WHERE thread_id = ? AND NOT (provider = ? AND model IS ?)`).run(input.threadId, input.providerId, input.model);
     // The model the thread was actually let run on: outcomes and reports belong to it, not to a later message that was only held.
     this.db.prepare(`INSERT OR REPLACE INTO last_admitted (thread_id, provider, model) VALUES (?, ?, ?)`).run(input.threadId, input.providerId, input.model);
     // A turn moving to another lane ends on the old one (its unseen end is counted now, never dropped).
