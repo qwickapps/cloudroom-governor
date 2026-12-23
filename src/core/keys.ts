@@ -377,7 +377,7 @@ export function startKeyTurn(db: DB, threadId: string, keyId: string, measured: 
   // The turn keeps the price it started under, so its spend is counted on its own key even if that key is switched off or removed meanwhile.
   const k = getKey(db, keyId);
   const price = k && k.reader === 'estimate' ? k.price_per_mtok_usd : null;
-  db.prepare(`INSERT OR REPLACE INTO key_turns (thread_id, key_id, started_at, measured, price) VALUES (?, ?, ?, ?, ?)`).run(threadId, keyId, now, measured ? 1 : 0, price);
+  db.prepare(`INSERT OR REPLACE INTO key_turns (thread_id, key_id, started_at, measured, price, reserve) VALUES (?, ?, ?, ?, ?, ?)`).run(threadId, keyId, now, measured ? 1 : 0, price, k?.turn_reserve_usd ?? null);
 }
 
 /**
@@ -386,17 +386,15 @@ export function startKeyTurn(db: DB, threadId: string, keyId: string, measured: 
  */
 export function endKeyTurn(db: DB, threadId: string, now: number): void {
   db.prepare(`DELETE FROM turn_lanes WHERE thread_id = ?`).run(threadId);
-  const t = db.prepare(`SELECT key_id, measured, tokens FROM key_turns WHERE thread_id = ?`).get(threadId) as { key_id: string; measured: number; tokens: number } | undefined;
+  const t = db.prepare(`SELECT key_id, measured, tokens, price, reserve FROM key_turns WHERE thread_id = ?`).get(threadId) as { key_id: string; measured: number; tokens: number; price: number | null; reserve: number | null } | undefined;
   if (!t) return;
   db.prepare(`DELETE FROM key_turns WHERE thread_id = ?`).run(threadId);
-  const key = getKey(db, t.key_id);
-  if (!key) return;
-  const reserve = key.turn_reserve_usd ?? 0;
-  // Tokens that were measured already recorded an estimate. A turn with no recorded tokens (none reported, or a lane
-  // that is not counted) costs its reserve; with no reserve its spend is unknown (tokens = -1) until the key is read again.
-  const counted = key.reader === 'estimate' && t.measured === 1 && t.tokens > 0;
+  const reserve = t.reserve ?? 0;
+  // Tokens priced at the turn's start were already recorded as spend. Any other turn (none reported, or a lane that is not
+  // counted) costs the reserve it held, even if its key was removed meanwhile; with no reserve its spend is unknown (tokens = -1).
+  const counted = t.price !== null && t.measured === 1 && t.tokens > 0;
   if (counted) return;
-  db.prepare(`INSERT INTO key_spend (key_id, at, usd, tokens) VALUES (?, ?, ?, ?)`).run(key.id, now, reserve > 0 ? reserve : 0, reserve > 0 ? 0 : -1);
+  db.prepare(`INSERT INTO key_spend (key_id, at, usd, tokens) VALUES (?, ?, ?, ?)`).run(t.key_id, now, reserve > 0 ? reserve : 0, reserve > 0 ? 0 : -1);
 }
 
 /** Turns that never reported an end (a crash) stop holding a reserve and count their reserve after this long. */

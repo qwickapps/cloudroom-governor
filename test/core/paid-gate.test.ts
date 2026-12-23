@@ -465,6 +465,20 @@ describe('paid keys hold on every path', () => {
         expect(await w.go('next', 'acp-hermes', { model: 'openrouter/vendor/model-x' })).toMatch(/daily cap/);
       }
     });
+    it('41: removing a key mid-turn still counts the turn\'s reserve when no tokens were reported, so removing and undoing cannot reset a cap', async () => {
+      const w = harness();
+      const def = { id: 'k', label: 'Key', source: 'openrouter', daily_usd: 1, turn_reserve_usd: 0.4, reader: 'none' as const };
+      setKey(w.db, def, w.clock.t);
+      w.fresh();
+      const ran: (string | null)[] = [];
+      for (let i = 0; i < 8; i++) {
+        ran.push(await w.go(`t${i}`, 'acp-hermes', { model: 'openrouter/vendor/model-x' }));
+        deleteKey(w.db, 'k'); // removed while the turn runs
+        await w.core.threadEnded(`t${i}`, 'thread idle');
+        setKey(w.db, def, w.clock.t); // undone
+      }
+      expect(ran.filter((x) => x === null).length).toBeLessThan(8);
+    });
     it('40: a reservation that a route step limited by machine or source could govern is refused when eligibility cannot be established, with no paid key configured', async () => {
       for (const limit of [{ machine: 'host-9' }, { source: 'elsewhere' }]) {
         const w = world();
