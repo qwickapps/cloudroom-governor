@@ -560,9 +560,10 @@ export class GovernorCore {
 
   private async decideNow(raw: DispatchInput): Promise<Decision> {
     // A leftover key turn with no running lease means the last turn ended unseen: count its tokens before anything replaces it.
-    if (this.db.prepare(`SELECT 1 FROM key_turns WHERE thread_id = ?`).get(raw.threadId) && this.lease(raw.threadId)?.status !== 'running') {
+    if (this.db.prepare(`SELECT 1 FROM key_turns WHERE thread_id = ?`).get(raw.threadId)) {
+      // Tokens used so far are counted on the turn's own key before any new admission can move or replace it.
       await this.readTokens(raw.threadId);
-      endKeyTurn(this.db, raw.threadId, this.clock.now());
+      if (this.lease(raw.threadId)?.status !== 'running') endKeyTurn(this.db, raw.threadId, this.clock.now());
     }
     const input = raw;
     const now = this.clock.now();
