@@ -436,6 +436,17 @@ describe('paid keys hold on every path', () => {
       expect(await w.go('a', 'acp-hermes', { model: 'freevendor/m:free' })).toMatch(/not on this route/);
       expect(estimateReading(w.db, 'e', w.clock.t).usage_daily).toBeCloseTo(5, 5);
     });
+    it('38: tokens used so far are counted on the turn\'s own key when the thread moves to another paid key while its lease is open', async () => {
+      const w = harness();
+      setKey(w.db, { id: 'e1', label: 'Router estimate', source: 'openrouter', daily_usd: 50, reader: 'estimate', price_per_mtok_usd: 10, turn_reserve_usd: 0.4 }, w.clock.t);
+      setKey(w.db, { id: 'e2', label: 'Other estimate', source: 'vendor2', daily_usd: 50, reader: 'estimate', price_per_mtok_usd: 10, turn_reserve_usd: 0.4 }, w.clock.t);
+      w.cloud.tokens.set('m', 0);
+      expect(await w.go('m', 'acp-hermes', { model: 'openrouter/vendor/model-x' })).toBeNull();
+      w.cloud.tokens.set('m', 500_000); // $5, not yet read by the background pass
+      await w.go('m', 'acp-hermes', { model: 'vendor2/model-y' });
+      expect(estimateReading(w.db, 'e1', w.clock.t).usage_daily).toBeCloseTo(5, 5);
+      expect(estimateReading(w.db, 'e2', w.clock.t).usage_daily).toBeCloseTo(0, 5);
+    });
     it('37 (5): a reservation cannot be judged against a route step that depends on a model, so it is refused', async () => {
       const w = world();
       upsertPolicy(w.db, { id: 'p-pay', display_name: 'p-pay', provider: 'pay-api', model_pattern: '*', max_concurrent: 4, reserved_slots: 0, quota_provider: 'pay-pool' }, w.clock.t);
