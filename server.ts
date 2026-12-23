@@ -18,7 +18,7 @@ import { applyNew, applyProposed, ChangeError, describe, discard, forecast, list
 import { explainThread, laneOpen, modelChoices, pools, simulate, type Change } from './src/core/insight.js';
 import { PRIORITY_NAMES, shortTitle } from './src/core/labels.js';
 import { listSources, SOURCE_KINDS, sourceLabel, sourceOf } from './src/core/upstreams.js';
-import { estimateReading, getKey, getReading, keyStatus, listKeys, readOpenRouterKey, saveReading, type FetchLike, type KeyReading } from './src/core/keys.js';
+import { effectiveReading, estimateReading, getKey, getReading, keyStatus, listKeys, readOpenRouterKey, saveReading, type FetchLike, type KeyReading } from './src/core/keys.js';
 import { listRoutes } from './src/core/routes.js';
 import { LOG_GROUPS, queryLogs } from './src/core/logs.js';
 import { fixForCode, loadErrorWords, machineNames, machineSummary, nameMachines, needsAttention, poolWords, threadFits, type CapacityFit, type MachineCatalog, type MachineProvider, type MachineRef } from './src/core/machines.js';
@@ -943,7 +943,7 @@ export function createPlugin(options: PluginOptions = {}) {
       try {
         secretSettings = bb.settings.define(
           Object.fromEntries(
-            KEY_SECRET_SLOTS.map((slot, n) => [slot, { type: 'string', label: `Paid key secret ${n + 1}`, secret: true, description: 'An API key Optimus may use to read its spend (never to make requests). Name this slot on the key in Settings.' }]),
+            KEY_SECRET_SLOTS.map((slot, n) => [slot, { type: 'string', label: `Paid key secret ${n + 1} (the inference key itself)`, secret: true, description: 'Paste the exact API key your harness uses for inference. The provider reports usage for each key separately, so a different key would report different spend. Optimus only reads the key\'s own usage with it, never to run models. Name this slot on the key in Settings.' }]),
           ) as Record<string, { type: 'string'; label: string; secret: true; description: string }>,
         ) as unknown as { get(): Promise<Record<string, unknown>> };
       } catch (err) {
@@ -1082,7 +1082,7 @@ export function createPlugin(options: PluginOptions = {}) {
         return {
           now,
           staleMs: stale,
-          keys: listKeys(db).map((key) => ({ key, reading: getReading(db, key.id) ?? null, status: keyStatus(key, getReading(db, key.id), now, { inflight: core.keyInflight(key), staleMs: stale }) })),
+          keys: listKeys(db).map((key) => ({ key, reading: getReading(db, key.id) ?? null, status: keyStatus(key, effectiveReading(db, key, now), now, { inflight: core.keyInflight(key), staleMs: stale }) })),
         };
       },
       'routes.list': () => ({ routes: listRoutes(db) }),

@@ -34,7 +34,7 @@ import { accountWords, machineName, type MachineRef } from './machines.js';
 import { providerLabel } from './labels.js';
 import { repointRemovedHarnesses } from './repoint.js';
 import { getSource, isAcpProvider, noteSource, noteSourcesFor, sourceOf } from './upstreams.js';
-import { getKey, getReading, keyStatus, listKeys, recordEstimatedSpend, type PaidKey } from './keys.js';
+import { effectiveReading, endKeyTurn, expireKeyTurns, getKey, keyStatus, keyTurns, listKeys, recordEstimatedSpend, startKeyTurn, type PaidKey } from './keys.js';
 import { evaluateRoute, routeFor, stepMatches, type LaneRef, type Route, type RouteStep } from './routes.js';
 import type { EventKind, GovernorEvent, LeaseRow, ModelPolicy, Priority, Role, ThreadClassRow, WaiterRow } from './types.js';
 
@@ -317,12 +317,9 @@ export class GovernorCore {
     return route.steps.some((s) => stepMatches(s, ref));
   }
 
-  /** Turns running now on a key's source (within its machine and project scope): each holds a reserve against its caps. */
-  keyInflight(key: PaidKey): number {
-    const rows = this.db
-      .prepare(`SELECT c.provider, c.model, c.host_id, c.project_id FROM leases l JOIN thread_class c ON c.thread_id = l.thread_id WHERE l.status = 'running'`)
-      .all() as { provider: string | null; model: string | null; host_id: string | null; project_id: string | null }[];
-    return rows.filter((r) => r.provider && (sourceOf(r.provider, r.model) ?? r.provider) === key.source && (key.machine === null || r.host_id === key.machine) && (key.project === null || r.project_id === key.project)).length;
+  /** Turns running now on a key (every lane it pays for, leased or not), other than the thread being admitted: each holds a reserve against its caps. */
+  keyInflight(key: PaidKey, except?: string | null): number {
+    return keyTurns(this.db, key.id, except);
   }
 
   private routeState(input: DispatchInput, step: RouteStep, priority: Priority, now: number, settings: GovernorSettings, presetLanesList: Lane[] | null): { capable: boolean; room: boolean; why: string | null } {
@@ -334,11 +331,15 @@ export class GovernorCore {
     if (presetLanesList && provider) {
       capable = presetLanesList.some((l) => l.provider === provider && (l.model === null || modelBase === null || (prefix ? l.model.toLowerCase().startsWith(modelBase.toLowerCase()) : l.model.toLowerCase() === modelBase.toLowerCase())));
     }
-    let room = true;
-    if (provider) {
+    // A step that cannot take work (no provider named, a provider with no policy, or one that is not ready) is never
+    // "first in line": later steps and work behind it must not wait on it.
+    let room = provider !== null;
+    if (provider && this.readyProviders && !this.readyProviders.has(provider)) room = false;
+    if (provider && room) {
       const policies = this.policiesFor(provider, modelBase && modelBase.length ? modelBase : null);
+      if (policies.length === 0) room = false;
       // Launch pacing is a pause between starts, not a lack of room: the work still waits for this lane.
-      room = policies.every((p) => {
+      if (room) room = policies.every((p) => {
         const hold = holdKindFor(admit(p, this.load(p, now, settings, host), now), priority);
         return hold === null || hold === 'interval';
       });
@@ -393,7 +394,11 @@ export class GovernorCore {
       if (step.kind === 'emergency-only' && (!kind || kind === 'api' || kind === 'unknown')) return { permits: false, why: `${step.label}: it can spend money and no budget key is mapped to ${src ?? 'it'}` };
       return { permits: true };
     }
+<<<<<<< HEAD
     const status = keyStatus(key, getReading(this.db, key.id), now, { inflight: this.keyInflight(key), staleMs: settings.quota_stale_ms });
+=======
+    const status = keyStatus(key, effectiveReading(this.db, key, now), now, { inflight: this.keyInflight(key, input.threadId), staleMs: settings.quota_stale_ms });
+>>>>>>> feat/paid-budgets-routes
     return { permits: status.admits, why: status.reason };
   }
 
@@ -403,7 +408,7 @@ export class GovernorCore {
     if (!src || !listKeys(this.db).some((k) => k.enabled && k.source === src)) return true;
     const { key, block } = this.keyFor(input, { provider: lane.provider, model: lane.model });
     if (block || !key) return false;
-    return keyStatus(key, getReading(this.db, key.id), now, { inflight: this.keyInflight(key), staleMs: settings.quota_stale_ms }).admits;
+    return keyStatus(key, effectiveReading(this.db, key, now), now, { inflight: this.keyInflight(key, input.threadId), staleMs: settings.quota_stale_ms }).admits;
   }
 
   /** Whether the account a step would run as is the one the owner named. Unknown or different never counts. */
@@ -441,6 +446,50 @@ export class GovernorCore {
     return `${route.label}: ${verdict.reason}`;
   }
 
+  /**
+   * The paid key's say over a lane, whether or not the thread has a route: a lane whose source has a key declared
+   * never starts without that key's budget (a stale, missing, ambiguous or spent key holds it, even for P0).
+   */
+  private paidGate(input: DispatchInput, now: number, settings: GovernorSettings): string | null {
+    const lane = { provider: input.providerId, model: input.model };
+    const src = this.laneSource(lane.provider, lane.model);
+    if (!src || !listKeys(this.db).some((k) => k.enabled && k.source === src)) return null;
+    const ref = this.laneRef(lane, input.hostId ?? null);
+    const step = this.routeOf(input)?.steps.find((st) => stepMatches(st, ref));
+    const { key, block } = this.keyFor(input, { ...lane, key_id: step?.key_id ?? null });
+    if (block) return block;
+    if (!key) return `no budget key covers ${src}`;
+    if (key.reader === 'estimate' && this.policiesFor(lane.provider, lane.model).length === 0 && !((key.turn_reserve_usd ?? 0) > 0)) {
+      return `${key.label}: this lane has no policy, so Optimus cannot count its tokens; give the key a turn reserve or add a policy`;
+    }
+    const st = keyStatus(key, effectiveReading(this.db, key, now), now, { inflight: this.keyInflight(key, input.threadId), staleMs: settings.quota_stale_ms });
+    return st.admits ? null : st.reason;
+  }
+
+  /** What stops a message from starting on this lane: its project route, then its paid key. */
+  private gate(input: DispatchInput, priority: Priority, now: number, settings: GovernorSettings): string | null {
+    return this.routeVeto(input, priority, now, settings) ?? this.paidGate(input, now, settings);
+  }
+
+  /** Whether the thread's running turn already holds a reserve on the paid key this lane needs (true when the lane has no key). */
+  private keyTurnCovers(input: DispatchInput): boolean {
+    const src = this.laneSource(input.providerId, input.model);
+    if (!src || !listKeys(this.db).some((k) => k.enabled && k.source === src)) return true;
+    const turn = this.db.prepare(`SELECT key_id FROM key_turns WHERE thread_id = ?`).get(input.threadId) as { key_id: string } | undefined;
+    return !!turn && getKey(this.db, turn.key_id)?.source === src;
+  }
+
+  /** A message was admitted on a keyed lane: its turn holds a reserve on the key until it ends. */
+  private noteKeyTurn(input: DispatchInput, measured: boolean, now: number): void {
+    const lane = { provider: input.providerId, model: input.model };
+    const src = this.laneSource(lane.provider, lane.model);
+    if (!src || !listKeys(this.db).some((k) => k.enabled && k.source === src)) return;
+    const ref = this.laneRef(lane, input.hostId ?? null);
+    const step = this.routeOf(input)?.steps.find((st) => stepMatches(st, ref));
+    const { key } = this.keyFor(input, { ...lane, key_id: step?.key_id ?? null });
+    if (key) startKeyTurn(this.db, input.threadId, key.id, measured, now);
+  }
+
   private routeHold(input: DispatchInput, priority: Priority, reason: string, now: number): Decision {
     this.event('held', { thread_id: input.threadId, priority, detail: reason });
     return { action: 'wait', reason: clipReason(`${REASON_PREFIX}: ${reason}`), sendAt: now + 60_000 };
@@ -463,8 +512,9 @@ export class GovernorCore {
     const primary = policies[0];
     const cls = this.classifyThread(input, primary?.id ?? null, settings, now);
     if (!primary) {
-      const veto = this.routeVeto(input, cls.priority, now, settings);
+      const veto = this.gate(input, cls.priority, now, settings);
       if (veto) return this.routeHold(input, cls.priority, veto, now);
+      this.noteKeyTurn(input, false, now);
       this.removeWaiter(input.threadId);
       return { action: 'proceed' };
     }
@@ -476,6 +526,15 @@ export class GovernorCore {
     if (existing?.status === 'running') {
       // The thread already holds a slot (its last turn hasn't been seen to end yet).
       this.db.prepare(`UPDATE leases SET missing_since = NULL WHERE thread_id = ?`).run(input.threadId);
+      // Only a message on the lane the turn was admitted on rides that slot: a move to another lane is a new start
+      // for its route and its paid key.
+      const held = new Set(this.threadPolicies(input.threadId));
+      const moved = policies.length !== held.size || policies.some((p) => !held.has(p.id)) || !this.keyTurnCovers(input);
+      if (moved) {
+        const veto = this.gate(input, priority, now, settings);
+        if (veto) return this.routeHold(input, priority, veto, now);
+        this.noteKeyTurn(input, true, now);
+      }
       return { action: 'proceed' };
     }
 
@@ -507,7 +566,7 @@ export class GovernorCore {
     // The thread's project route: a lane outside an exclusive route never runs its work, an earlier
     // step goes first, last-resort and urgent-only steps wait for their turn, and a paid step needs
     // its key's budget to permit it. A hold here is re-checked every minute.
-    const routeVeto = this.routeVeto(input, priority, now, settings);
+    const routeVeto = this.gate(input, priority, now, settings);
     if (routeVeto) {
       this.removeWaiter(input.threadId);
       return this.routeHold(input, priority, routeVeto, now);
@@ -536,6 +595,7 @@ export class GovernorCore {
         }
       }
       this.acquire(input.threadId, policies, priority, cls.role, now, host);
+      this.noteKeyTurn(input, true, now);
       // On a provider back from a pause, this turn is its one try (unless another turn already is).
       this.claimTrial(input.providerId, input.threadId, now, settings);
       await this.setBaseline(input.threadId);
@@ -587,6 +647,8 @@ export class GovernorCore {
       return c;
     }
     if (row) {
+      // A row made by setting a priority by hand has no project yet: a project key's scope needs it.
+      if (row.project_id == null && input.projectId) this.db.prepare(`UPDATE thread_class SET project_id = ? WHERE thread_id = ?`).run(input.projectId, input.threadId);
       if (row.policy_id !== policyId || row.model !== input.model || row.provider !== input.providerId || (input.hostId != null && row.host_id !== input.hostId)) {
         this.db.prepare(`UPDATE thread_class SET policy_id = ?, provider = ?, model = ?, title = COALESCE(?, title), host_id = COALESCE(?, host_id) WHERE thread_id = ?`)
           .run(policyId, input.providerId, input.model, input.title, input.hostId ?? null, input.threadId);
@@ -1435,8 +1497,13 @@ export class GovernorCore {
    * that is gone keeps its class in thread_seen unless it was deleted.
    */
   async threadEnded(threadId: string, why: string, opts: { gone?: boolean; deleted?: boolean } = {}): Promise<void> {
-    if (this.endOfStalledTurn(threadId, opts.gone ?? false)) return;
+    if (this.endOfStalledTurn(threadId, opts.gone ?? false)) {
+      endKeyTurn(this.db, threadId, this.clock.now());
+      return;
+    }
     const lease = this.lease(threadId);
+    if (lease) await this.readTokens(threadId);
+    endKeyTurn(this.db, threadId, this.clock.now());
     if (lease) {
       await this.readTokens(threadId);
       this.release(lease, why);
@@ -1971,6 +2038,7 @@ export class GovernorCore {
       await this.syncProviders(now, s);
     }
     await this.pollQuotas(now, s);
+    expireKeyTurns(this.db, now, 6 * 3_600_000);
     await this.laneTicks(now, s);
     let released = 0;
     let tokens = 0;
