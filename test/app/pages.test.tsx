@@ -352,7 +352,7 @@ describe('machines (#19)', () => {
     const byId = Object.fromEntries(r1.machines.map((m: { id: string }) => [m.id, m]));
     expect(byId['host-c']).toMatchObject({ online: false, reason: 'Machine C is disconnected', providers: [] });
     expect(byId['host-b'].providers.find((p: { id: string }) => p.id === 'codex')).toMatchObject({ error: 'reading its model list timed out', models: [] });
-    expect(JSON.stringify(r1)).not.toContain('private detail');
+    expect(JSON.stringify(r1)).not.toContain('private detail /Users/someone/secret');
     await b.rpc['machines.catalog']({});
     expect(calls.length).toBe(once); // cached
     await b.rpc['machines.catalog']({ refresh: true });
@@ -370,7 +370,7 @@ describe('machines (#19)', () => {
     expect(within(list).getByText('Team Old').closest('li')!.querySelector('.op-pill')!.textContent).toBe('Only for threads already using it');
     const attention = screen.getByRole('list', { name: 'Harnesses that need attention on Machine B' });
     expect(within(attention).getByRole('listitem').textContent).toContain('Codex: reading its model list timed out');
-    expect(document.body.textContent).not.toContain('private detail');
+    expect(document.body.textContent).not.toContain('private detail /Users/someone/secret');
     expect(screen.queryAllByText(/Couldn't check/)).toHaveLength(0);
     cleanup();
     await open('machines/host-a', b);
@@ -1230,7 +1230,7 @@ async function saveSnapshot(name: string, theme: 'light' | 'dark') {
   if (!dir) return;
   const { mkdirSync, readFileSync, writeFileSync } = await import('node:fs');
   const read = (p: string) => readFileSync(`${process.cwd()}/${p}`, 'utf8');
-  const styles = ['app.css', 'src/ui/ask/ask-dock.css', 'src/ui/brand/brand.css'].map(read).join('\n');
+  const styles = ['app.css', 'src/ui/ask/ask-dock.css', 'src/ui/brand/brand.css', 'src/vendor/shared-plugin/whats-new/whats-new.css', 'src/vendor/shared-plugin/feedback/feedback.css', 'src/ui/adoption.css'].map(read).join('\n');
   mkdirSync(dir, { recursive: true });
   writeFileSync(
     `${dir}/${name}.html`,

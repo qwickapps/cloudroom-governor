@@ -1,0 +1,20 @@
+.qa-fb-open, .qa-fb-btn { font: inherit; border-radius: 8px; padding: 6px 14px; border: 1px solid color-mix(in srgb, CanvasText 45%, transparent); background: Canvas; color: CanvasText; cursor: pointer; }
+.qa-fb-btn-primary { background: LinkText; color: Canvas; border-color: LinkText; }
+.qa-fb-btn:disabled { opacity: .55; cursor: not-allowed; }
+.qa-fb-open:focus-visible, .qa-fb-btn:focus-visible, .qa-fb-dialog :is(input, textarea, select):focus-visible { outline: 3px solid Highlight; outline-offset: 2px; }
+.qa-fb-dialog { width: min(680px, calc(100vw - 24px)); max-height: calc(100vh - 24px); overflow: auto; border: 1px solid color-mix(in srgb, CanvasText 35%, transparent); border-radius: 12px; padding: 18px 20px; background: Canvas; color: CanvasText; }
+.qa-fb-dialog::backdrop { background: rgba(0, 0, 0, .5); }
+.qa-fb-form { display: grid; gap: 12px; }
+.qa-fb-title { margin: 0; font-size: 1.15rem; }
+.qa-fb-hint, .qa-fb-note { margin: 0; opacity: .9; font-size: .92rem; }
+.qa-fb-field { display: grid; gap: 4px; font-weight: 600; }
+.qa-fb-field :is(input:not([type=file]), textarea) { font: inherit; font-weight: 400; padding: 6px 8px; border-radius: 6px; border: 1px solid color-mix(in srgb, CanvasText 45%, transparent); background: Canvas; color: CanvasText; }
+.qa-fb-kind, .qa-fb-tools, .qa-fb-box { border: 1px solid color-mix(in srgb, CanvasText 25%, transparent); border-radius: 8px; display: flex; flex-wrap: wrap; gap: 10px 16px; align-items: center; }
+.qa-fb-check { display: flex; gap: 8px; align-items: flex-start; }
+.qa-fb-warn { border: 2px solid currentColor; border-radius: 8px; padding: 8px 10px; font-weight: 600; }
+.qa-fb-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.qa-fb-status { margin: 0; min-height: 1.2em; }
+.qa-fb-shot { display: grid; gap: 8px; }
+.qa-fb-canvas { max-width: 100%; height: auto; border: 1px solid color-mix(in srgb, CanvasText 35%, transparent); cursor: crosshair; touch-action: none; }
+.qa-fb-box label { display: grid; gap: 2px; font-weight: 400; }
+.qa-fb-box input { width: 5.5em; }
