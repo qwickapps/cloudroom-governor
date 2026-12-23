@@ -148,7 +148,7 @@ describe('the resolver', () => {
     expect(cloud.moved).toEqual([{ threadId: 'p', providerId: 'claude-code', model: 'claude-sonnet-5-5' }]);
     upsertPreset(db, { id: 'gone', lanes: 'claude-code:claude-fable-9' }, clock.t);
     core.setThreadPreset('q', 'gone');
-    expect(await core.decide(on('codex', 'gpt-6-astra', 'q'))).toMatchObject({ action: 'wait', reason: expect.stringMatching(/no gone model can be verified right now/) });
+    expect(await core.decide(on('codex', 'gpt-6-astra', 'q'))).toMatchObject({ action: 'wait', reason: expect.stringMatching(/not started: no gone model can be verified/) });
     expect(cloud.moved).toHaveLength(1);
     // An explicit pick keeps its normal checks and starts.
     expect((await core.decide({ ...on('codex', 'gpt-6-astra', 'q'), pinned: true })).action).toBe('proceed');
