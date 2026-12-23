@@ -255,4 +255,27 @@ describe('paid keys hold on every path', () => {
     (w.core as unknown as { release(l: unknown, why: string): void }).release(lease, 'test');
     expect((w.db.prepare(`SELECT COUNT(*) AS n FROM key_turns`).get() as { n: number }).n).toBe(0);
   });
+
+  it('21: a Hermes model id ("router:vendor/model") is paid by the router key, and a spent key holds it', async () => {
+    const w = world();
+    upsertPolicy(w.db, { id: 'p-acp', display_name: 'p-acp', provider: 'acp-hermes', model_pattern: '*', max_concurrent: 4, reserved_slots: 0 }, w.clock.t);
+    setKey(w.db, { id: 'k', label: 'Router key', source: 'openrouter', daily_usd: 1, turn_reserve_usd: 0.1, reader: 'none' }, w.clock.t);
+    w.fresh({ usage_daily: 1 });
+    w.core.setThreadPriority('hp', 0, 'director');
+    expect(await w.go('hp', 'acp-hermes', { model: 'openrouter:vendor/model-x' })).toMatch(/Router key.*daily cap/);
+  });
+
+  it('22: a key names one of the four secret settings, never a pasted key', () => {
+    const w = world();
+    expect(() => setKey(w.db, { id: 'k', source: 'openrouter', reader: 'openrouter', secret_slot: 'fake-pasted-secret-value' }, w.clock.t)).toThrow(/name the setting, never paste the key here/);
+  });
+
+  it('23: moving paid -> free -> paid with the lease open still counts each paid start', async () => {
+    const w = world();
+    setKey(w.db, { id: 'k', label: 'Key', source: 'pay-api', daily_usd: 1, turn_reserve_usd: 0.4, reader: 'none' }, w.clock.t);
+    w.fresh();
+    const seen: (string | null)[] = [];
+    for (const lane of ['pay-api', 'acp-free-local', 'pay-api', 'acp-free-local', 'pay-api', 'acp-free-local', 'pay-api']) seen.push(await w.go('mv', lane));
+    expect(seen.filter((x) => x === null).length).toBeLessThan(seen.length); // the cap stops it before every paid start passes
+  });
 });

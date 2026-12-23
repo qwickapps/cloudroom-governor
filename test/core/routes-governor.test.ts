@@ -224,6 +224,7 @@ describe('acceptance: no automatic paid use on a mapping or identity Optimus can
     w.core.setThreadPriority('e-1', 0, 'director'); w.core.setThreadPriority('e-2', 0, 'director'); w.core.setThreadPriority('e-3', 0, 'director'); w.core.setThreadPriority('e-4', 0, 'director');
     upsertPolicy(w.db, { id: 'p-claude', display_name: 'Claude', provider: 'claude-code', model_pattern: '*', max_concurrent: 4, reserved_slots: 0 }, w.clock.t);
     setRoute(w.db, { id: 'ent', label: 'Enterprise route', project: 'proj-a', exclusive: true, steps: [{ label: 'enterprise-claude', kind: 'last-resort', provider: 'claude-code', account: 'enterprise-acct' }] }, w.clock.t);
+    for (const t of ['e-1', 'e-2', 'e-3']) w.core.setThreadPriority(t, 0, 'director'); // P0 too
     const ask = (id: string) => w.core.decide(input(id, lane('claude-code', { hostId: 'host-1' })));
     const say = (account: string) => w.db.prepare(`INSERT OR REPLACE INTO host_accounts (provider, host, account, email, at) VALUES ('claude-code', 'host-1', ?, NULL, ?)`).run(account, w.clock.t);
     // Nothing says which account that machine is signed in to: unconfirmed, so it waits (P0 too).
