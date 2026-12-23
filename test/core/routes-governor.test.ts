@@ -277,7 +277,7 @@ describe('routing with the Pi model sources', () => {
     expect(await go('f3', 'openrouter/vendor/model-x:free')).toMatch(/not on this route/); // the paid-only route does not include free ids
   });
 
-  it('Pi sent no model: held while a paid key could apply (P0 too), reuses the thread\'s last model, and an explicit free model is the control', async () => {
+  it('Pi sent no model: held while a paid key could apply (P0 too), whatever it ran before; an explicit free model is the control', async () => {
     const w = setup({ seed: false });
     upsertPolicy(w.db, { id: 'p-pi', display_name: 'p-pi', provider: 'pi', model_pattern: '*', max_concurrent: 4, reserved_slots: 0 }, w.clock.t);
     setKey(w.db, { id: 'k-or', label: 'OpenRouter key', source: 'openrouter', daily_usd: 5, turn_reserve_usd: 0.1, reader: 'none' }, w.clock.t);
@@ -286,11 +286,15 @@ describe('routing with the Pi model sources', () => {
     const go = async (id: string, model: string | null) => { w.clock.advance(MIN); return waited(await w.core.decide(input(id, { providerId: 'pi', model, projectId: 'proj-a' }))); };
     expect(await go('n1', null)).toMatch(/no model chosen yet/);
     expect(await go('n2', 'openrouter/vendor/model-x:free')).toBeNull(); // explicit free control
-    // A thread that ran on a paid model keeps it when the model is omitted: the spent key then holds it.
+    // A model admitted earlier proves nothing about the next default: free -> omitted with a changed paid default and a spent key, at P0.
     saveReading(w.db, reading(w.clock.t, { key_id: 'k-or', usage_daily: 0 }));
-    expect(await go('n3', 'openrouter/vendor/model-x')).toBeNull();
+    expect(await go('n3', 'openrouter/vendor/model-x:free')).toBeNull();
     await w.core.threadEnded('n3', 'thread idle');
     saveReading(w.db, reading(w.clock.t, { key_id: 'k-or', usage_daily: 5 }));
-    expect(await go('n3', null)).toMatch(/OpenRouter key.*daily cap/);
+    expect(await go('n3', null)).toMatch(/no model chosen yet/);
+    expect(await go('n3', 'openrouter/vendor/model-x:free')).toBeNull(); // pinned to the free model: runs
+    // A Pi reservation names no model either: it is held while a paid key could apply.
+    upsertPolicy(w.db, { id: 'p-pi', display_name: 'p-pi', provider: 'pi', model_pattern: '*', max_concurrent: 4, reserved_slots: 0, quota_provider: 'pi-pool' }, w.clock.t);
+    expect(await w.core.reserve({ pool: 'pi-pool', minutes: 5, holder: 'hermes:coder', project: 'proj-a', priority: 0 })).toMatchObject({ ok: false, reason: expect.stringMatching(/no model chosen yet/) });
   });
 });
