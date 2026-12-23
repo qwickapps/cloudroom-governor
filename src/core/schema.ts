@@ -321,6 +321,14 @@ export const MIGRATIONS: string[] = [
     trial_thread TEXT,
     trial_until INTEGER NOT NULL DEFAULT 0
   )`,
+  // A provider that refused a thread's work (a policy refusal): skipped for that thread by its preset.
+  `CREATE TABLE IF NOT EXISTS refused_providers (
+    thread_id TEXT NOT NULL,
+    provider TEXT NOT NULL,
+    at INTEGER NOT NULL,
+    detail TEXT,
+    PRIMARY KEY (thread_id, provider)
+  )`,
   // 0.6.3: a new install no longer starts with presets on one person's local Hermes harness. Only a
   // preset still exactly as seeded, on an install that has never seen a thread, is changed.
   `UPDATE presets SET lanes = 'codex:gpt-6-astra'

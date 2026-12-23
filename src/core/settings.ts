@@ -128,6 +128,8 @@ export interface GovernorSettings {
   recovery_storm_limit: number;
   /** Also retry P1 threads (a person's own); off, the person sees the failure and decides. */
   recovery_retry_interactive: boolean;
+  /** A provider refusing a task (policy, not quota) moves the thread to the next provider of its preset instead of retrying the same one. */
+  refusal_failover: boolean;
   /** This many network or provider failures in a row on one provider mark it down. */
   outage_failures: number;
   /** ...counted within this long of the first of them; also how long after a pause one failure sends it back down. */
@@ -203,6 +205,7 @@ export const DEFAULT_SETTINGS: GovernorSettings = {
   recovery_backoff_max_ms: 900_000,
   recovery_storm_limit: 12,
   recovery_retry_interactive: false,
+  refusal_failover: true,
   outage_failures: 3,
   outage_window_ms: 600_000,
   outage_cooldown_ms: 300_000,
@@ -281,6 +284,7 @@ const VALIDATORS: Record<keyof GovernorSettings, Validator> = {
   recovery_backoff_max_ms: isInt(1000, 86_400_000),
   recovery_storm_limit: isInt(1, 1000),
   recovery_retry_interactive: isBool,
+  refusal_failover: isBool,
   outage_failures: isInt(1, 100),
   outage_window_ms: isInt(10_000, 86_400_000),
   outage_cooldown_ms: isInt(10_000, 86_400_000),

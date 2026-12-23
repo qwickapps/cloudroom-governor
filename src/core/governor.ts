@@ -217,6 +217,9 @@ export function clipReason(text: string, max = MAX_WAIT_REASON): string {
 
 const TERMINAL = new Set(['idle', 'error']);
 
+/** How long a provider that refused a thread's work stays skipped for that thread. */
+const REFUSAL_MEMORY_MS = 24 * 3_600_000;
+
 /** thread_class.source of a row made by giving a thread a preset before the governor saw it start. */
 const UNCLASSIFIED = 'not seen yet';
 
@@ -796,7 +799,7 @@ export class GovernorCore {
    * `mode` is the thread's permission mode (null: not known); leave it out only for a view of a
    * preset not tied to a thread. A lane whose harness lacks it on the machine can't be used.
    */
-  presetCandidates(preset: Preset, host: string | null = null, catalog?: Map<string, CatalogModel[]>, current?: Lane | null, mode?: string | null): { lane: Lane; preset: string; stepDown: boolean; usable: boolean; why: string | null }[] {
+  presetCandidates(preset: Preset, host: string | null = null, catalog?: Map<string, CatalogModel[]>, current?: Lane | null, mode?: string | null, refused?: ReadonlySet<string>): { lane: Lane; preset: string; stepDown: boolean; usable: boolean; why: string | null }[] {
     const out: { lane: Lane; preset: string; stepDown: boolean; usable: boolean; why: string | null }[] = [];
     const visit = (p: Preset, stepDown: boolean) => {
       const needs = presetNeeds(p);
@@ -819,6 +822,7 @@ export class GovernorCore {
         else if (this.readyProviders && !this.readyProviders.has(lane.provider)) why = `${lane.provider} is not ready`;
         else if (this.laneKind(lane, host) === 'unverified') why = 'its account is unknown';
         else why = laneFits(this.db, lane, needs).why;
+        if (why === null && refused?.has(lane.provider)) why = 'it refused this thread’s work';
         out.push({ lane, preset: p.id, stepDown, usable: why === null, why });
       }
     };
@@ -849,7 +853,7 @@ export class GovernorCore {
     const host = input.hostId ?? null;
     const current: Lane = { provider: input.providerId, model: input.model };
     const catalog = await this.catalogForPreset(input.threadId, preset, host);
-    const candidates = this.presetCandidates(preset, host, catalog, current, input.permissionMode ?? null);
+    const candidates = this.presetCandidates(preset, host, catalog, current, input.permissionMode ?? null, this.refusedProviders(input.threadId));
     if (catalog && !catalog.get(current.provider)?.length && candidates.some(c => covers(c.lane, current))) return null;
     const cands = candidates.filter(c => c.usable);
     if (!cands.length) return null;
@@ -1384,6 +1388,26 @@ export class GovernorCore {
       done('off', `${v.why}; recovery is off`);
       return;
     }
+    // A refusal: skip that provider for this thread (whoever retries, the preset moves it on), and only
+    // retry when another provider of its preset could take the work.
+    if (v.cls === 'refusal' && s.refusal_failover) {
+      const provider = (this.db.prepare(`SELECT provider FROM thread_class WHERE thread_id = ?`).get(f.threadId) as { provider: string | null } | undefined)?.provider;
+      if (provider) {
+        this.db.prepare(`INSERT OR REPLACE INTO refused_providers (thread_id, provider, at, detail) VALUES (?, ?, ?, ?)`).run(f.threadId, provider, now, v.why);
+        this.event('provider_refused', { policy_id: policyId, thread_id: f.threadId, detail: `${provider} refused this thread's work (${v.why}); skipped for it for 24 h` });
+      }
+      const presetId = this.threadPreset(f.threadId);
+      const preset = presetId ? getPreset(this.db, presetId) : undefined;
+      const other = preset && this.presetCandidates(preset, this.threadHost(f.threadId), undefined, null, undefined, this.refusedProviders(f.threadId)).some((c) => c.usable);
+      if (!other) {
+        done('escalated', `${v.why}; no other provider in its preset to move to`);
+        this.event('recovery_escalated', { policy_id: policyId, thread_id: f.threadId, priority: this.threadPriority(f.threadId), detail: `not retried: ${v.why}; no other provider in its preset to move to` });
+        return;
+      }
+    } else if (v.cls === 'refusal') {
+      v.retry = false; // failover is off: a refusal is left for a person, as before
+      v.why += '; refusal_failover is off';
+    }
     const priority = this.threadPriority(f.threadId);
     const escalate = (detail: string) => {
       done('escalated', detail);
@@ -1454,6 +1478,12 @@ export class GovernorCore {
     const detail = `${v.why}; retry ${nth} of ${cap}${v.compact ? ' after compacting' : ''} in ${Math.round(wait / 1000)} s`;
     done('retry', detail, dueAt);
     this.event('retry_scheduled', { policy_id: policyId, thread_id: f.threadId, priority, detail });
+  }
+
+  /** Providers that refused this thread's work in the last 24 h. */
+  refusedProviders(threadId: string): Set<string> {
+    const rows = this.db.prepare(`SELECT provider FROM refused_providers WHERE thread_id = ? AND at >= ?`).all(threadId, this.clock.now() - REFUSAL_MEMORY_MS) as { provider: string }[];
+    return new Set(rows.map((r) => r.provider));
   }
 
   // ---------------------------------------------------------------- stalled turns

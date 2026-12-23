@@ -14,6 +14,8 @@ export interface FailedTurn {
   /** Cloudroom's error category (`connection-failed`, `rate-limit`, ...), or null when it reported none. */
   category: string | null;
   httpStatus: number | null;
+  /** The provider's own error code (`cyberPolicy`, `misalignmentPolicyViolation`), or null. */
+  providerCode?: string | null;
   /** True: the provider took the input before failing, so a retry continues the turn instead of re-sending it. */
   inputAccepted: boolean;
   /** 1 is the original dispatch, 2 the first retry, and so on. */
@@ -24,7 +26,7 @@ export interface FailedTurn {
   turnStartedBeforeBoot: boolean;
 }
 
-export type FailureClass = 'rate-limit' | 'transient' | 'restart' | 'stall' | 'context' | 'fatal' | 'unknown';
+export type FailureClass = 'rate-limit' | 'transient' | 'restart' | 'stall' | 'context' | 'fatal' | 'refusal' | 'unknown';
 
 export interface FailureVerdict {
   cls: FailureClass;
@@ -60,7 +62,6 @@ export function countsAsOutage(f: FailedTurn): boolean {
 const FATAL = new Set([
   'unauthorized',
   'billing',
-  'policy',
   'bad-request',
   'sandbox',
   'budget-exceeded',
@@ -84,6 +85,9 @@ export function classifyFailure(f: FailedTurn): FailureVerdict {
     return { cls: 'stall', retry: true, maxRetries: null, compact: false, why: 'Cloudroom stopped it after it made no progress' };
   }
   const c = f.category;
+  // The provider declined the task (content or cyber policy), which is not a limit: the same provider refuses again.
+  // One retry, on another provider (the governor skips the refusing one for this thread).
+  if (c === 'policy') return { cls: 'refusal', retry: true, maxRetries: 1, compact: false, why: `the provider refused it${f.providerCode ? ` (${f.providerCode})` : ''}` };
   if (c === 'rate-limit') return { cls: 'rate-limit', retry: true, maxRetries: null, compact: false, why: 'the provider rate-limited it' };
   if (c && TRANSIENT.has(c)) return { cls: 'transient', retry: true, maxRetries: null, compact: false, why: `the provider failed (${c})` };
   if (c === 'context-window-exceeded') return { cls: 'context', retry: true, maxRetries: 1, compact: true, why: 'its context window was full' };

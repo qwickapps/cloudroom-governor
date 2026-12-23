@@ -532,6 +532,7 @@ export function failedTurn(event: PluginTurnFailedEvent): FailedTurn {
     requestId: event.requestId,
     category: event.errorInfo?.category ?? null,
     httpStatus: event.errorInfo?.httpStatusCode ?? null,
+    providerCode: event.errorInfo?.providerCode ?? null,
     inputAccepted: event.inputAccepted === true,
     attemptNumber: typeof event.attemptNumber === 'number' && event.attemptNumber >= 1 ? event.attemptNumber : 1,
     interruptionReason: event.interruptionReason ?? null,
