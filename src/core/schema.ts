@@ -428,6 +428,7 @@ export const MIGRATIONS: string[] = [
   `ALTER TABLE key_readings ADD COLUMN secret_fp TEXT`,
   `ALTER TABLE key_turns ADD COLUMN tokens INTEGER NOT NULL DEFAULT 0`,
   `ALTER TABLE key_turns ADD COLUMN price REAL`,
+  `ALTER TABLE key_turns ADD COLUMN reserve REAL`,
 ];
 
 /** One policy as seeded. */
