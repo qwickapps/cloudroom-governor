@@ -1,7 +1,7 @@
 // Paid keys through the plugin: set up as an undoable change, read from a fake provider with the secret
 // held only on the server, shown with spend, what is left, resets, source and freshness, and honest when
 // there is no secret or the provider fails. No real key or call: the HTTP client is a fake, the key is a placeholder.
-import { createFakePluginHost, makeHostResponse } from '@cloudroom-dev/plugin-sdk/testing';
+import { createFakePluginHost, makeHostResponse, makeMessageDispatchHookContext } from '@cloudroom-dev/plugin-sdk/testing';
 import { describe, expect, it } from 'vitest';
 import { createPlugin } from '../../server.js';
 import type { FetchLike } from '../../src/core/keys.js';
@@ -13,7 +13,7 @@ const DOC = { data: { limit: 50, limit_reset: 'monthly', limit_remaining: 41.5, 
   effective_budget: { scope: 'key_limit', limit_usd: 50, spend_usd: 8.5, remaining_usd: 41.5, reset_interval: 'monthly', resets_at: '2027-01-01T00:00:00.000Z', include_byok: false },
   free_model_daily_requests: { used: 3, limit: 1000, remaining: 997 } } };
 
-async function load(o: { secret?: string | undefined; fetch?: FetchLike } = {}) {
+async function load(o: { secret?: string | undefined; fetch?: FetchLike; secrets?: () => Record<string, string | undefined>; fail?: boolean } = {}) {
   const clock = new FakeClock();
   const calls: { url: string; auth: string }[] = [];
   const keyFetch: FetchLike =
@@ -27,9 +27,12 @@ async function load(o: { secret?: string | undefined; fetch?: FetchLike } = {}) 
       system: { providerStates: () => ({ providers: [] }), usageLimits: () => ({}) } as never,
     },
   });
-  await createPlugin({ clock, complete: null, seedPolicies: TEST_POLICIES, keySecret: async () => o.secret, keyFetch })(host.bb);
+  await createPlugin({ clock, complete: null, seedPolicies: TEST_POLICIES, keySecret: (slot: string) => { if (o.fail) throw new Error('boom'); return Promise.resolve(o.secrets ? o.secrets()[slot] : o.secret); }, keyFetch })(host.bb);
   const rpc = (m: string, input: unknown = null) => host.harness.callRpc(m, input) as Promise<Rec>;
-  return { rpc, clock, calls };
+  const hook = host.harness.registrations.hooks['message.dispatch']!;
+  const dispatch = (id: string, providerId: string, model: string) =>
+    hook(makeMessageDispatchHookContext({ thread: { id, title: id, parentThreadId: 'lead', originPluginId: null }, requestedExecution: { providerId, model, permissionMode: 'accept-edits' }, parentThreadId: 'lead', initiator: 'agent', host: makeHostResponse({ id: 'h1' }) } as never));
+  return { rpc, clock, calls, dispatch, host };
 }
 
 type Rec = Record<string, never> & Record<string, unknown> & { keys: KeyListRow[]; routes: RouteRow[]; change: { id: number } };
@@ -92,5 +95,52 @@ describe('routes through the plugin', () => {
     await rpc('changes.undo', { id: applied.change.id });
     expect((await rpc('routes.list')).routes).toEqual([]);
     expect(await rpc('changes.apply', { title: 'bad', ops: [{ kind: 'route', input: { id: 'r2', steps: [{ label: 'Nothing' }] } }] })).toMatchObject({ ok: false, error: expect.stringMatching(/names no lane/) });
+  });
+
+  it('two slots holding the same actual key are one key: neither spends as if it had its own budget', async () => {
+    const same = await load({ secrets: () => ({ paid_key_secret_1: 'fake-secret-one', paid_key_secret_2: 'fake-secret-one' }) });
+    await same.rpc('changes.apply', { title: 'two keys', ops: [{ kind: 'paidKey', input: KEY }, { kind: 'paidKey', input: { ...KEY, id: 'k2', label: 'Second key', project: 'proj-b', secret_slot: 'paid_key_secret_2' } }] });
+    for (const id of ['k1', 'k2']) await same.rpc('keys.refresh', { id });
+    for (const row of (await same.rpc('keys.list')).keys) expect(row.status).toMatchObject({ admits: false, reason: expect.stringMatching(/holds the same inference key as/) });
+    const apart = await load({ secrets: () => ({ paid_key_secret_1: 'fake-secret-one', paid_key_secret_2: 'fake-secret-two' }) });
+    await apart.rpc('changes.apply', { title: 'two keys', ops: [{ kind: 'paidKey', input: KEY }, { kind: 'paidKey', input: { ...KEY, id: 'k2', label: 'Second key', project: 'proj-b', secret_slot: 'paid_key_secret_2' } }] });
+    for (const id of ['k1', 'k2']) await apart.rpc('keys.refresh', { id });
+    for (const row of (await apart.rpc('keys.list')).keys) expect(row.status).toMatchObject({ admits: true });
+  });
+
+  it('a changed secret never reuses the old reading', async () => {
+    let secret: string | undefined = 'fake-secret-one';
+    const t = await load({ secrets: () => ({ paid_key_secret_1: secret }) });
+    await t.rpc('changes.apply', { title: 'k', ops: [{ kind: 'paidKey', input: KEY }] });
+    await t.rpc('keys.refresh', { id: 'k1' });
+    expect((await t.rpc('keys.list')).keys[0]!.status).toMatchObject({ admits: true });
+    secret = 'fake-secret-two';
+    expect((await t.rpc('keys.list')).keys[0]!.status).toMatchObject({ admits: false, reason: expect.stringMatching(/secret changed since the last reading/) });
+    secret = undefined;
+    expect((await t.rpc('keys.list')).keys[0]!.status).toMatchObject({ admits: false, reason: expect.stringMatching(/can't be verified/) });
+    secret = 'fake-secret-two';
+    await t.rpc('keys.refresh', { id: 'k1' });
+    expect((await t.rpc('keys.list')).keys[0]!.status).toMatchObject({ admits: true });
+  });
+
+  it('a dispatch error holds work a route or paid key governs (any tier), and lets other work through', async () => {
+    const t = await load({ fail: true });
+    await t.rpc('changes.apply', { title: 'k', ops: [{ kind: 'paidKey', input: { ...KEY, source: 'acme-api' } }] });
+    // The key governs this lane; the check cannot run, so it waits and is asked again.
+    expect(await t.dispatch('governed', 'acme-api', 'model-x')).toMatchObject({ action: 'wait', reason: expect.stringMatching(/could not be checked/) });
+    // A lane no route or key decides still fails open.
+    expect(await t.dispatch('plain', 'claude-code', 'claude-sonnet-5-5')).toMatchObject({ action: 'proceed' });
+  });
+
+  it('reads keys more often than they go stale, whatever the poll setting says', async () => {
+    const t = await load({ secret: SECRET });
+    await t.rpc('settings.update', { quota_poll_ms: 3_600_000, quota_stale_ms: 120_000 });
+    await t.rpc('changes.apply', { title: 'k', ops: [{ kind: 'paidKey', input: KEY }] });
+    const tick = async () => { const svc = t.host.harness.runService('control-loop'); await new Promise((r) => setTimeout(r, 30)); svc.controller.abort(); await svc.done; };
+    await tick();
+    const first = t.calls.length;
+    t.clock.advance(70_000); // past half the stale limit, far below the poll setting
+    await tick();
+    expect(t.calls.length).toBeGreaterThan(first);
   });
 });

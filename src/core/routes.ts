@@ -118,9 +118,20 @@ function taking(step: RouteStep, ctx: RouteContext): { ok: boolean; why: string 
  * lane (the caller waits if the route is exclusive, and otherwise leaves the lane alone).
  */
 export function evaluateRoute(route: Route, ctx: RouteContext): RouteVerdict {
-  const at = route.steps.findIndex((s) => stepMatches(s, ctx.lane));
-  if (at < 0) return { action: 'outside' };
-  const step = route.steps[at]!;
+  // Every step that covers this lane has a say, and the most restrictive wins: a lane that two steps match is
+  // never judged by the first alone (an urgent-only or budgeted step after a normal one cannot be bypassed).
+  const matches = route.steps.map((s, i) => ({ s, i })).filter(({ s }) => stepMatches(s, ctx.lane));
+  if (!matches.length) return { action: 'outside' };
+  let allowed: RouteVerdict | null = null;
+  for (const { s: step, i: at } of matches) {
+    const v = judge(route, step, at, ctx);
+    if (v.action === 'wait') return v;
+    allowed ??= v;
+  }
+  return allowed!;
+}
+
+function judge(route: Route, step: RouteStep, at: number, ctx: RouteContext): RouteVerdict {
   // Order: an earlier step that could take this work goes first, so a later one isn't used while it can.
   for (const earlier of route.steps.slice(0, at)) {
     const t = taking(earlier, ctx);
@@ -189,6 +200,8 @@ export function normalizeRoute(input: RouteInput): Omit<Route, 'updated_at'> {
     const kind = (s.kind ?? 'normal') as StepKind;
     if (!STEP_KINDS.includes(kind)) throw new RouteError(`a step kind is one of ${STEP_KINDS.join(', ')}`);
     const step = { pos, label: s.label?.trim() || `Step ${pos + 1}`, kind, provider: s.provider?.trim() || null, model: s.model?.trim() || null, source: s.source?.trim() || null, machine: s.machine?.trim() || null, key_id: s.key_id?.trim() || null, account: s.account?.trim() || null };
+    // Only a trailing * (a prefix) is understood. Any other pattern would silently match nothing, so it is refused.
+    if (step.model !== null && (/\*(?!$)/.test(step.model))) throw new RouteError(`${step.label}: a model pattern may only end in * (like qwen4*); ${step.model} would match nothing`);
     if (step.provider === null && step.model === null && step.source === null && step.machine === null) throw new RouteError(`${step.label} names no lane: set a provider, model, source or machine`);
     return step;
   });

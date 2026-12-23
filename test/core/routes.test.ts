@@ -141,3 +141,26 @@ describe('storage and scoping', () => {
     expect(() => setRoute(db, { id: 'r', steps: [{ provider: 'p', kind: 'whenever' as never }] }, 1)).toThrow(/step kind/);
   });
 });
+
+describe('a lane that more than one step covers', () => {
+  it('is judged by every matching step, and the most restrictive wins', () => {
+    const r = route({}, [step(0, { label: 'normal', provider: 'acme' }), step(1, { label: 'urgent only', kind: 'emergency-only', provider: 'acme', model: 'big-*' })]);
+    // The first step alone would allow this; the urgent-only step that also covers it does not.
+    const routine = evaluateRoute(r, world({ on: lane('acme', 'big-70b') }));
+    expect(routine).toMatchObject({ action: 'wait' });
+    expect(evaluateRoute(r, world({ on: lane('acme', 'big-70b'), urgent: true }))).toMatchObject({ action: 'wait' }); // the earlier normal step has room, so it goes first
+    const budgeted = route({}, [step(0, { label: 'broad', provider: 'acme' }), step(1, { label: 'paid', provider: 'acme', model: 'big-*', key_id: 'k' })]);
+    expect(evaluateRoute(budgeted, world({ on: lane('acme', 'big-70b'), permits: { k: false }, room: [] }))).toMatchObject({ action: 'wait', reason: expect.stringMatching(/k's budget/) });
+    expect(evaluateRoute(budgeted, world({ on: lane('acme', 'big-70b'), permits: { k: true }, room: [] }))).toMatchObject({ action: 'allow' });
+  });
+});
+
+describe('model patterns', () => {
+  it('may only end in *: anything else would silently match nothing, so it is refused', () => {
+    const db = memoryDb();
+    const base = { id: 'r', project: 'proj-a', steps: [{ label: 's', provider: 'acme', model: '*qwen4*' }] };
+    expect(() => setRoute(db, base, 1)).toThrow(/may only end in \*/);
+    expect(() => setRoute(db, { ...base, steps: [{ label: 's', provider: 'acme', model: 'q*wen' }] }, 1)).toThrow(/may only end in \*/);
+    expect(setRoute(db, { ...base, steps: [{ label: 's', provider: 'acme', model: 'qwen4*' }] }, 1).steps[0]!.model).toBe('qwen4*');
+  });
+});

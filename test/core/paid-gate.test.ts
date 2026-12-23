@@ -71,6 +71,7 @@ describe('paid keys hold on every path', () => {
     setKey(e.db, { id: 'e', label: 'Estimated', source: 'est-api', daily_usd: 1, reader: 'estimate', price_per_mtok_usd: 10 }, e.clock.t);
     upsertPolicy(e.db, { id: 'p-est', display_name: 'p-est', provider: 'est-api', model_pattern: '*', max_concurrent: 4, reserved_slots: 0 }, e.clock.t);
     expect(await e.go('x', 'est-api')).toBeNull();
+    await e.core.threadEnded('x', 'thread idle');
     recordEstimatedSpend(e.db, 'e', 500_000, e.clock.t); // $5, no poll in between
     expect(await e.go('y', 'est-api')).toMatch(/daily cap/);
   });
@@ -114,5 +115,58 @@ describe('paid keys hold on every path', () => {
       { label: 'free', kind: 'normal', provider: 'acp-free-local' },
     ] }, w.clock.t);
     expect(await w.go('t1', 'acp-free-local')).toBeNull();
+  });
+
+  it('9: a switch inside one policy (another model, another project) is a new start, for routes and for keys', async () => {
+    const w = world();
+    setRoute(w.db, { id: 'r', label: 'Model A only', project: 'proj-a', exclusive: true, steps: [{ label: 'a', kind: 'normal', provider: 'pay-api', model: 'model-a' }] }, w.clock.t);
+    setKey(w.db, { id: 'k', label: 'Key', source: 'pay-api', project: 'proj-a', daily_usd: 5, turn_reserve_usd: 0.1, reader: 'none' }, w.clock.t);
+    w.fresh();
+    w.core.setThreadPriority('s1', 0, 'director');
+    expect(await w.go('s1', 'pay-api', { model: 'model-a' })).toBeNull(); // same policy p-pay throughout
+    expect(await w.go('s1', 'pay-api', { model: 'model-b' })).toMatch(/not on this route/);
+    expect(await w.go('s1', 'pay-api', { model: 'model-a', projectId: 'proj-b' })).toMatch(/not for this project|declared for another project/);
+    expect(await w.go('s1', 'pay-api', { model: 'model-a' })).toBeNull(); // back on the lane it was admitted on
+  });
+
+  it('10: with no reserve set, turns on a key run one at a time instead of defeating the cap together', async () => {
+    const w = world();
+    setKey(w.db, { id: 'k', label: 'Key', source: 'pay-api', daily_usd: 1, reader: 'none' }, w.clock.t);
+    w.fresh();
+    expect(await w.go('a', 'pay-api')).toBeNull();
+    expect(await w.go('b', 'pay-api')).toMatch(/run one at a time/);
+    await w.core.threadEnded('a', 'thread idle');
+    expect(await w.go('b', 'pay-api')).toBeNull();
+  });
+
+  describe('a Hermes reservation (reserve) is judged like a start', () => {
+    function pool() {
+      const w = world();
+      upsertPolicy(w.db, { id: 'p-pay', display_name: 'p-pay', provider: 'pay-api', model_pattern: '*', max_concurrent: 4, reserved_slots: 0, quota_provider: 'pay-pool' }, w.clock.t);
+      return w;
+    }
+    it('11: a spent key, or a key it cannot place in a project, refuses it; with budget it holds a reserve until released', async () => {
+      const w = pool();
+      setKey(w.db, { id: 'k', label: 'Key', source: 'pay-api', project: 'proj-a', daily_usd: 1, turn_reserve_usd: 0.4, reader: 'none' }, w.clock.t);
+      w.fresh({ usage_daily: 1 });
+      expect(await w.core.reserve({ pool: 'pay-pool', minutes: 5, holder: 'hermes:coder', project: 'proj-a' })).toMatchObject({ ok: false, reason: expect.stringMatching(/daily cap/) });
+      w.fresh();
+      expect(await w.core.reserve({ pool: 'pay-pool', minutes: 5, holder: 'hermes:coder' })).toMatchObject({ ok: false, reason: expect.stringMatching(/another project or machine/) });
+      const r = await w.core.reserve({ pool: 'pay-pool', minutes: 5, holder: 'hermes:coder', project: 'proj-a', priority: 0 });
+      expect(r).toMatchObject({ ok: true });
+      // It holds a reserve (so a thread start sees less), and releasing it counts the turn's reserve as spent.
+      expect((w.db.prepare(`SELECT COUNT(*) AS n FROM key_turns`).get() as { n: number }).n).toBe(1);
+      expect(await w.go('t1', 'pay-api', { projectId: 'proj-a' })).toBeNull(); // the reservation holds 0.4, this turn 0.4
+      expect(await w.go('t2', 'pay-api', { projectId: 'proj-a' })).toMatch(/cap/); // a third would pass the cap
+      await w.core.threadEnded('t1', 'thread idle');
+      if (r.ok) expect(w.core.releaseReservation(r.id)).toBe(true);
+      expect((w.db.prepare(`SELECT COUNT(*) AS n FROM key_turns`).get() as { n: number }).n).toBe(0);
+      expect((w.db.prepare(`SELECT COALESCE(SUM(usd), 0) AS s FROM key_spend WHERE key_id = 'k'`).get() as { s: number }).s).toBeCloseTo(0.8);
+    });
+    it('12: a project route that does not allow the account refuses it, whatever the tier', async () => {
+      const w = pool();
+      setRoute(w.db, { id: 'r', label: 'Free only', project: 'proj-a', exclusive: true, steps: [{ label: 'free', kind: 'normal', provider: 'acp-free-local' }] }, w.clock.t);
+      expect(await w.core.reserve({ pool: 'pay-pool', minutes: 5, holder: 'hermes:coder', project: 'proj-a', priority: 0 })).toMatchObject({ ok: false, reason: expect.stringMatching(/not on this route/) });
+    });
   });
 });

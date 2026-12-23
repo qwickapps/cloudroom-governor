@@ -377,6 +377,7 @@ export const MIGRATIONS: string[] = [
     is_free_tier INTEGER,
     free_requests_used REAL,
     free_requests_limit REAL,
+    secret_fp TEXT,
     error TEXT
   )`,
   `CREATE TABLE IF NOT EXISTS key_spend (
@@ -416,6 +417,14 @@ export const MIGRATIONS: string[] = [
     key_id TEXT NOT NULL,
     started_at INTEGER NOT NULL,
     measured INTEGER NOT NULL DEFAULT 0
+  )`,
+  // The lane each running turn was admitted on, so a message that moves it (even within one policy) is a new start.
+  `CREATE TABLE IF NOT EXISTS turn_lanes (
+    thread_id TEXT PRIMARY KEY,
+    provider TEXT,
+    model TEXT,
+    host_id TEXT,
+    project_id TEXT
   )`,
 ];
 
