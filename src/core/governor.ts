@@ -2586,11 +2586,11 @@ export class GovernorCore {
     const c = this.db.prepare(`SELECT provider, model, host_id, project_id FROM thread_class WHERE thread_id = ?`).get(threadId) as { provider: string | null; model: string | null; host_id: string | null; project_id: string | null } | undefined;
     if (!c?.provider) return;
     this.db.prepare(`UPDATE key_turns SET tokens = tokens + ? WHERE thread_id = ?`).run(Math.round(tokens), threadId);
-    const turn = this.db.prepare(`SELECT key_id FROM key_turns WHERE thread_id = ?`).get(threadId) as { key_id: string } | undefined;
+    const turn = this.db.prepare(`SELECT key_id, price FROM key_turns WHERE thread_id = ?`).get(threadId) as { key_id: string; price: number | null } | undefined;
     if (turn) {
-      // The turn knows which key it was admitted on, whatever lane the thread has been asked to move to since.
-      const k = getKey(this.db, turn.key_id);
-      if (k && k.enabled && k.reader === 'estimate') recordEstimatedSpend(this.db, k.id, tokens, at);
+      // The turn knows which key it was admitted on and at what price, whatever lane the thread has been asked to move to
+      // since and whether that key was switched off or removed meanwhile: its spend is counted once, on that key.
+      if (turn.price !== null && tokens > 0) this.db.prepare(`INSERT INTO key_spend (key_id, at, usd, tokens) VALUES (?, ?, ?, ?)`).run(turn.key_id, at, (tokens / 1_000_000) * turn.price, tokens);
       return;
     }
     // A native provider is its own source (claude-code pays for claude-code); a harness model is paid by the source in its id.
@@ -2657,8 +2657,9 @@ export class GovernorCore {
     const asInputs = policies.map((p) => ({ threadId: `${id}#${p.id}`, providerId: p.provider, model: null, projectId: req.project ?? null, hostId: null }) as unknown as DispatchInput);
     for (const inp of asInputs) {
       // A reservation names no model, so a route step that depends on one cannot be judged for it.
-      const modelStep = (this.routeOf(inp)?.steps ?? []).find((st) => st.model !== null && (st.provider === null || st.provider === inp.providerId));
-      if (modelStep) return { ok: false, reason: `route step ${modelStep.label} depends on a model, which a reservation does not name`, retryAt: null };
+      const ref = this.laneRef({ provider: inp.providerId, model: null }, null);
+      const unjudged = (this.routeOf(inp)?.steps ?? []).find((st) => (st.model !== null || st.machine !== null || st.source !== null) && (st.provider === null || st.provider === inp.providerId) && !stepMatches(st, ref));
+      if (unjudged) return { ok: false, reason: `route step ${unjudged.label} depends on a machine, source or model, which a reservation does not name, so its eligibility cannot be established`, retryAt: null };
       const why = this.gate(inp, priority, now, s);
       if (why) return { ok: false, reason: why, retryAt: now + 60_000 };
     }

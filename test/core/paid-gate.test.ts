@@ -447,6 +447,32 @@ describe('paid keys hold on every path', () => {
       expect(estimateReading(w.db, 'e1', w.clock.t).usage_daily).toBeCloseTo(5, 5);
       expect(estimateReading(w.db, 'e2', w.clock.t).usage_daily).toBeCloseTo(0, 5);
     });
+    it('39: an estimate key switched off or removed mid-turn keeps the turn\'s spend on that key, counted once, so the next start is held at the cap', async () => {
+      for (const how of ['disable', 'remove']) {
+        const w = harness();
+        const def = { id: 'e', label: 'Router estimate', source: 'openrouter', daily_usd: 5, reader: 'estimate' as const, price_per_mtok_usd: 10, turn_reserve_usd: 0.4 };
+        setKey(w.db, def, w.clock.t);
+        w.cloud.tokens.set('m', 0);
+        expect(await w.go('m', 'acp-hermes', { model: 'openrouter/vendor/model-x' })).toBeNull();
+        if (how === 'disable') setKey(w.db, { ...def, enabled: false }, w.clock.t);
+        else deleteKey(w.db, 'e');
+        w.cloud.tokens.set('m', 500_000); // $5 used by the running turn
+        await w.core.tick();
+        await w.core.threadEnded('m', 'thread idle');
+        await w.core.tick(); // a later pass must not count it again
+        setKey(w.db, { ...def, enabled: true }, w.clock.t); // re-enabled, or the removal undone
+        expect(estimateReading(w.db, 'e', w.clock.t).usage_daily).toBeCloseTo(5, 5);
+        expect(await w.go('next', 'acp-hermes', { model: 'openrouter/vendor/model-x' })).toMatch(/daily cap/);
+      }
+    });
+    it('40: a reservation that a route step limited by machine or source could govern is refused when eligibility cannot be established, with no paid key configured', async () => {
+      for (const limit of [{ machine: 'host-9' }, { source: 'elsewhere' }]) {
+        const w = world();
+        upsertPolicy(w.db, { id: 'p-pay', display_name: 'p-pay', provider: 'pay-api', model_pattern: '*', max_concurrent: 4, reserved_slots: 0, quota_provider: 'pay-pool' }, w.clock.t);
+        setRoute(w.db, { id: 'r', label: 'Urgent only', project: 'proj-a', exclusive: false, steps: [{ label: 'urgent', kind: 'emergency-only', provider: 'pay-api', ...limit }] }, w.clock.t);
+        expect(await w.core.reserve({ pool: 'pay-pool', minutes: 5, holder: 'hermes:coder', project: 'proj-a' })).toMatchObject({ ok: false, reason: expect.stringMatching(/depends on a machine, source or model/) });
+      }
+    });
     it('37 (5): a reservation cannot be judged against a route step that depends on a model, so it is refused', async () => {
       const w = world();
       upsertPolicy(w.db, { id: 'p-pay', display_name: 'p-pay', provider: 'pay-api', model_pattern: '*', max_concurrent: 4, reserved_slots: 0, quota_provider: 'pay-pool' }, w.clock.t);
