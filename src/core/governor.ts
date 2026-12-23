@@ -601,6 +601,15 @@ export class GovernorCore {
       // for its route and its paid key.
       const was = this.db.prepare(`SELECT provider, model, host_id, project_id FROM turn_lanes WHERE thread_id = ?`).get(input.threadId) as { provider: string | null; model: string | null; host_id: string | null; project_id: string | null } | undefined;
       const moved = !was || was.provider !== input.providerId || was.model !== input.model || was.host_id !== (input.hostId ?? null) || was.project_id !== (input.projectId ?? null) || !this.keyTurnCovers(input);
+      if (moved && !input.pinned) {
+        // A turn is running, so a message on another lane that its thread's preset does not list must not ride along: it waits until the
+        // turn ends and then takes the preset's checks (a move, or a hold). It is not a waiter: the thread is running.
+        const presetId = this.threadPreset(input.threadId);
+        const preset = presetId ? (getPreset(this.db, presetId) ?? null) : null;
+        if (preset && !this.presetCandidates(preset, input.hostId ?? null, undefined, { provider: input.providerId, model: input.model }, input.permissionMode ?? null, input.threadId).some((c) => covers(c.lane, { provider: input.providerId, model: input.model }))) {
+          return { action: 'wait', reason: clipReason(`${REASON_PREFIX}: a turn is running on this thread and this message asks for ${laneName({ provider: input.providerId, model: input.model })}, which ${preset.name} does not list; not started, asking again in 30 s`), sendAt: now + 30_000 };
+        }
+      }
       if (moved) {
         const veto = this.gate(input, priority, now, settings);
         if (veto) return this.routeHold(input, priority, veto, now);
@@ -1255,6 +1264,11 @@ export class GovernorCore {
       if (here) return null;
       return waitOutside(`${preset.name} is its preset, but Cloudroom will not switch a thread while its turn is pending or running; asking again in ${Math.ceil((guard.next_at - now) / 1000)} s. It will not start on ${laneName(current)}, which ${preset.name} does not list`, guard.next_at);
     }
+    if (guard && guard.target === targetKey && guard.reason === 'moved' && here) {
+      // The message asks for a lane the preset lists (its first lane had no room, so the thread was moved on): it is not stuck. It takes
+      // its normal checks on its own lane and starts there when it has room; the thread is not moved again for it.
+      return null;
+    }
     if (guard && guard.target === targetKey && guard.reason !== 'refused' && now - guard.last_at < 10 * 60_000) {
       const count = guard.count + 1;
       const delay = [5_000, 15_000, 60_000, 300_000][Math.min(count - 2, 3)]!;
@@ -1319,13 +1333,11 @@ export class GovernorCore {
     const row = this.laneRow(input.threadId);
     if (row) {
       const placed: Lane = { provider: row.current_provider, model: row.current_model };
-      // A queued message that still asks for the lane the thread was moved off is stale, not a switch by hand: it neither pins the
-      // thread nor drops its preset (Cloudroom cannot change a queued message's model, so it asks again unchanged). A pick by hand
-      // arrives as an explicit pick (input.pinned, handled above) or, when Cloudroom's own switch was used, on a lane that is neither.
-      // Only for a thread with a preset, and only while its move is recent (the window the reroute guard uses): a person who switches
-      // such a thread by hand within minutes of Optimus's own move is held with the reason and picks a model (a pick pins it).
-      const moved = this.threadPreset(input.threadId) ? (this.db.prepare(`SELECT target, last_at FROM reroute_guard WHERE thread_id = ? AND reason = 'moved'`).get(input.threadId) as { target: string; last_at: number } | undefined) : undefined;
-      const stale = !!moved && moved.target === `${placed.provider}:${placed.model}` && now - moved.last_at < 10 * 60_000;
+      // A thread with a preset never has a pin inferred from the lane a message asks for. A queued message keeps the model it was
+      // queued with, so after Optimus moves the thread it keeps asking for the old lane: that is stale, not a switch by hand, and the
+      // scratch records that could tell the two apart are deleted and overwritten by ordinary admissions, reads and retries. Only an
+      // explicit pick (input.pinned) pins such a thread; a switch made by hand without one is handled by the preset like any other message.
+      const stale = !!this.threadPreset(input.threadId);
       if (!covers(placed, current) && !stale) {
         this.db.prepare(`DELETE FROM thread_lanes WHERE thread_id = ?`).run(input.threadId);
         this.db.prepare(`UPDATE thread_class SET pinned = 1 WHERE thread_id = ?`).run(input.threadId);
