@@ -80,7 +80,7 @@ export function heldLine(t: { governed: string | null; since: number | null; pro
   // Three different holds: only the first is waiting for room.
   if (t.governed === 'waiting' && t.stuck && (t.refusals ?? 0) >= 3) return `Switch refused ${t.refusals} times over ${span}: the pending turn may be this message itself, so it will not start by itself`;
   if (t.governed === 'waiting' && t.stuck) return `Stuck for ${span}, not waiting for room: it will not start by itself`;
-  if (t.governed === 'waiting' && t.moving) return `Switching its model (${span}): the thread was just moved to its preset's model and is asked again in a moment`;
+  if (t.governed === 'waiting' && t.moving) return `Switching its model (${span}): the thread was just moved to its preset's model; a queued message cannot follow a model change, so it is checked again in a moment and marked stuck if it still asks for another model`;
   if (t.governed === 'waiting' && t.unverified) return `Held ${span}: its preset's models can't be verified, so it does not start on the model it asked for; asking again${t.retryAt ? ` at ${new Date(t.retryAt).toISOString().slice(11, 16)} UTC` : ' shortly'}`;
   if (t.governed === 'waiting' && t.retry) return `Switch refused for ${span}: asking again${t.retryAt ? ` at ${new Date(t.retryAt).toISOString().slice(11, 16)} UTC` : ' shortly'}`;
   if (t.governed === 'waiting') {
@@ -391,7 +391,7 @@ export function Threads({ go, selected }: { go: Go; selected: string | null }) {
                           : t.stuck
                             ? `Stuck, not waiting for capacity${t.reason ? `: ${t.reason}` : ''}. It will not start by itself: remove the message and send it again, or pick a model.`
                             : t.moving
-                              ? `${heldLine(t, now)}. Nothing to do.`
+                              ? `${heldLine(t, now)}. If it is marked stuck, remove the message and send it again, or pick a model.`
                               : t.unverified
                               ? `${heldLine(t, now)}${t.reason ? `: ${t.reason}` : ''}. Nothing is wrong with the thread: it starts when a preset model can be verified, and it holds nobody else up.`
                               : t.retry

@@ -4,7 +4,8 @@
 //  - retry: Cloudroom refused a switch (its turn is pending or running) once or twice; Optimus asks again at `nextAt` by itself;
 //  - unverified: it asks for a lane its preset does not list and no verified, eligible preset lane exists right now (a model list could
 //    not be read, or nothing eligible): held, asked again at `nextAt`, and it does not hold anyone else up;
-//  - moving: Optimus has just switched its thread to the preset's model and asks again in a moment (a normal move, not a problem);
+//  - moving: Optimus has just switched its thread to the preset's model and checks again in a moment. A queued message cannot follow a
+//    switch, so one that still asks for another model becomes stuck on that check; nothing here promises it recovers;
 //  - stuck: it asks for a model its thread has been moved away from, or Cloudroom has refused the switch three times in a row (the
 //    pending turn may be this message itself, which no retry can end): it will not start by itself and needs a resend or a pick.
 import type { DB } from './schema.js';
