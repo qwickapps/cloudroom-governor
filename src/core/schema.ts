@@ -424,6 +424,12 @@ export const MIGRATIONS: string[] = [
     host_id TEXT,
     project_id TEXT
   )`,
+  // The lane each thread was last admitted on (not merely asked for), for a message that names no model.
+  `CREATE TABLE IF NOT EXISTS last_admitted (
+    thread_id TEXT PRIMARY KEY,
+    provider TEXT,
+    model TEXT
+  )`,
   `ALTER TABLE route_steps ADD COLUMN account TEXT`,
   `ALTER TABLE key_readings ADD COLUMN secret_fp TEXT`,
   `ALTER TABLE key_turns ADD COLUMN tokens INTEGER NOT NULL DEFAULT 0`,
