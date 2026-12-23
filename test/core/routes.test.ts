@@ -148,7 +148,7 @@ describe('a lane that more than one step covers', () => {
     // The first step alone would allow this; the urgent-only step that also covers it does not.
     const routine = evaluateRoute(r, world({ on: lane('acme', 'big-70b') }));
     expect(routine).toMatchObject({ action: 'wait' });
-    expect(evaluateRoute(r, world({ on: lane('acme', 'big-70b'), urgent: true }))).toMatchObject({ action: 'wait' }); // the earlier normal step has room, so it goes first
+    expect(evaluateRoute(r, world({ on: lane('acme', 'big-70b'), urgent: true }))).toMatchObject({ action: 'allow' }); // urgent work may use the urgent-only step; the step that covers the same lane is not "earlier" for it
     const budgeted = route({}, [step(0, { label: 'broad', provider: 'acme' }), step(1, { label: 'paid', provider: 'acme', model: 'big-*', key_id: 'k' })]);
     expect(evaluateRoute(budgeted, world({ on: lane('acme', 'big-70b'), permits: { k: false }, room: [] }))).toMatchObject({ action: 'wait', reason: expect.stringMatching(/k's budget/) });
     expect(evaluateRoute(budgeted, world({ on: lane('acme', 'big-70b'), permits: { k: true }, room: [] }))).toMatchObject({ action: 'allow' });

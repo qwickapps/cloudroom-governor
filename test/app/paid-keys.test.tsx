@@ -20,13 +20,13 @@ describe('Settings: paid keys and project routes', () => {
   it('says whether an allowance is measured by the provider or only estimated by Optimus, or not measured at all', async () => {
     const b = await backend();
     await b.host.harness.callRpc('changes.apply', { title: 'k', ops: [
-      { kind: 'paidKey', input: { id: 'est', label: 'Estimated key', source: 'acme', monthly_usd: 100, reader: 'estimate', price_per_mtok_usd: 15 } },
+      { kind: 'paidKey', input: { id: 'est', label: 'Estimated key', source: 'acme', monthly_usd: 100, reader: 'estimate', price_per_mtok_usd: 15, turn_reserve_usd: 0.1 } },
       { kind: 'paidKey', input: { id: 'none', label: 'Unmeasured key', source: 'acme2', monthly_usd: 100, reader: 'none' } },
     ] });
     await b.host.harness.callRpc('keys.refresh', { id: 'est' });
     await open('settings', b);
     const est = await screen.findByTestId('key-est');
-    await waitFor(() => expect(est.textContent).toMatch(/Monthly: \$0\.00 of \$100\.00 used · \$100\.00 left · resets .* · Optimus checks this cap · estimated by Optimus/));
+    await waitFor(() => expect(est.textContent).toMatch(/Monthly: \$0\.00 of \$100\.00 used · \$99\.90 left · resets .* · Optimus checks this cap · estimated by Optimus/));
     expect(est.textContent).toMatch(/Optimus adds up tokens at \$15 per million tokens/);
     expect(est.textContent).toMatch(/Optimus's own estimate \(tokens × your price\), not the provider's number/);
     expect((await screen.findByTestId('key-none')).textContent).toMatch(/Monthly: spend not reported .* not measured/);

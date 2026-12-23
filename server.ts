@@ -18,7 +18,7 @@ import { applyNew, applyProposed, ChangeError, describe, discard, forecast, list
 import { explainThread, laneOpen, modelChoices, pools, simulate, type Change } from './src/core/insight.js';
 import { PRIORITY_NAMES, shortTitle } from './src/core/labels.js';
 import { listSources, SOURCE_KINDS, sourceLabel, sourceOf } from './src/core/upstreams.js';
-import { estimateReading, fingerprint, getKey, getReading, keyStatus, listKeys, readOpenRouterKey, saveReading, type FetchLike, type KeyReading } from './src/core/keys.js';
+import { KEY_SECRET_SLOTS, estimateReading, fingerprint, getKey, getReading, keyStatus, listKeys, readOpenRouterKey, saveReading, type FetchLike, type KeyReading } from './src/core/keys.js';
 import { listRoutes } from './src/core/routes.js';
 import { LOG_GROUPS, queryLogs } from './src/core/logs.js';
 import { fixForCode, loadErrorWords, machineNames, machineSummary, nameMachines, needsAttention, poolWords, threadFits, type CapacityFit, type MachineCatalog, type MachineProvider, type MachineRef } from './src/core/machines.js';
@@ -651,7 +651,7 @@ export function findCapacity(core: GovernorCore, m: MachineCatalog, mode: string
 // ------------------------------------------------------------------ plugin factory
 
 /** How many paid-key secrets Optimus can hold. Cloudroom plugin settings are declared up front, so each key names one slot. */
-export const KEY_SECRET_SLOTS = ['paid_key_secret_1', 'paid_key_secret_2', 'paid_key_secret_3', 'paid_key_secret_4'] as const;
+export { KEY_SECRET_SLOTS };
 
 export interface PluginOptions {
   /** Reads the secret in a key's slot (tests pass a fake). Default: this plugin's own secret settings. */
@@ -1112,7 +1112,7 @@ export function createPlugin(options: PluginOptions = {}) {
         return {
           now,
           staleMs: stale,
-          keys: listKeys(db).map((key) => ({ key, reading: getReading(db, key.id) ?? null, status: keyStatus(key, core.readingOf(key, now), now, { inflight: core.keyInflight(key), staleMs: stale }) })),
+          keys: listKeys(db).map((key) => ({ key, reading: ((r) => (r ? JSON.parse(JSON.stringify({ ...r, secret_fp: undefined })) : null))(getReading(db, key.id)), status: keyStatus(key, core.readingOf(key, now), now, { inflight: core.keyInflight(key), staleMs: stale }) })),
         };
       },
       'routes.list': () => ({ routes: listRoutes(db) }),
