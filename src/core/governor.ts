@@ -334,7 +334,7 @@ export class GovernorCore {
    */
   private withKnownModel(input: DispatchInput): DispatchInput {
     if (input.model?.trim() || !isAcpProvider(input.providerId)) return input;
-    const row = this.db.prepare(`SELECT provider, model FROM thread_class WHERE thread_id = ?`).get(input.threadId) as { provider: string | null; model: string | null } | undefined;
+    const row = this.db.prepare(`SELECT provider, model FROM last_admitted WHERE thread_id = ?`).get(input.threadId) as { provider: string | null; model: string | null } | undefined;
     return row?.provider === input.providerId && row.model?.trim() ? { ...input, model: row.model } : input;
   }
 
@@ -427,6 +427,8 @@ export class GovernorCore {
   /** Whether a step spends money: urgent-only or last-resort, a named key, or a source with a key or declared pay-per-use. */
   private stepIsPaid(step: RouteStep): boolean {
     if (step.kind !== 'normal' || step.key_id) return true;
+    // A harness step naming no model or source can route to any source behind it, paid ones included.
+    if (!step.model && !step.source && step.provider && isAcpProvider(step.provider) && (listKeys(this.db).length > 0 || !!this.db.prepare(`SELECT 1 FROM upstreams WHERE kind = 'api' LIMIT 1`).get())) return true;
     const src = step.source ?? this.laneSource(step.provider, step.model?.replace(/\*$/, '') || null);
     if (!src) return false;
     return listKeys(this.db).some((k) => k.source === src) || getSource(this.db, src)?.kind === 'api';
@@ -506,9 +508,11 @@ export class GovernorCore {
     if (this.modelUnknown(input)) return `${input.providerId} has no model chosen yet, so Optimus cannot tell which source it would pay and holds it while a paid key or pay-per-use source exists`;
     const lane = { provider: input.providerId, model: input.model };
     const src = this.laneSource(lane.provider, lane.model);
-    if (!src || !listKeys(this.db).some((k) => k.source === src)) return null;
     const ref = this.laneRef(lane, input.hostId ?? null);
     const named = [...new Set((this.routeOf(input)?.steps ?? []).filter((st) => stepMatches(st, ref)).map((st) => st.key_id).filter((k): k is string => !!k))];
+    // A key a step names is always matched against the lane the message really runs on, even when that lane's own source
+    // has no key: a key for another source can never stand in for it.
+    if (!src || (named.length === 0 && !listKeys(this.db).some((k) => k.source === src))) return null;
     if (named.length > 1) return `more than one route step covers this lane with different budget keys (${named.join(', ')}), so its budget is ambiguous`;
     const { key, block } = this.keyFor(input, { ...lane, key_id: named[0] ?? null });
     if (block) return block;
@@ -535,6 +539,8 @@ export class GovernorCore {
 
   /** A message was admitted on a keyed lane: its turn holds a reserve on the key until it ends. */
   private noteKeyTurn(input: DispatchInput, measured: boolean, now: number): void {
+    // What the thread was last let run, so a later message that names no model reuses that, not the last one it merely asked for.
+    this.db.prepare(`INSERT OR REPLACE INTO last_admitted (thread_id, provider, model) VALUES (?, ?, ?)`).run(input.threadId, input.providerId, input.model);
     // A turn moving to another lane ends on the old one (its unseen end is counted now, never dropped).
     endKeyTurn(this.db, input.threadId, now);
     this.db
@@ -562,6 +568,11 @@ export class GovernorCore {
   }
 
   private async decideNow(raw: DispatchInput): Promise<Decision> {
+    // A leftover key turn with no running lease means the last turn ended unseen: count its tokens before anything replaces it.
+    if (this.db.prepare(`SELECT 1 FROM key_turns WHERE thread_id = ?`).get(raw.threadId) && this.lease(raw.threadId)?.status !== 'running') {
+      await this.readTokens(raw.threadId);
+      endKeyTurn(this.db, raw.threadId, this.clock.now());
+    }
     const input = this.withKnownModel(raw);
     const now = this.clock.now();
     const settings = this.settings();
@@ -2582,9 +2593,16 @@ export class GovernorCore {
   private noteKeySpend(threadId: string, tokens: number, at: number): void {
     const c = this.db.prepare(`SELECT provider, model, host_id, project_id FROM thread_class WHERE thread_id = ?`).get(threadId) as { provider: string | null; model: string | null; host_id: string | null; project_id: string | null } | undefined;
     if (!c?.provider) return;
+    this.db.prepare(`UPDATE key_turns SET tokens = tokens + ? WHERE thread_id = ?`).run(Math.round(tokens), threadId);
+    const turn = this.db.prepare(`SELECT key_id FROM key_turns WHERE thread_id = ?`).get(threadId) as { key_id: string } | undefined;
+    if (turn) {
+      // The turn knows which key it was admitted on, whatever lane the thread has been asked to move to since.
+      const k = getKey(this.db, turn.key_id);
+      if (k && k.enabled && k.reader === 'estimate') recordEstimatedSpend(this.db, k.id, tokens, at);
+      return;
+    }
     // A native provider is its own source (claude-code pays for claude-code); a harness model is paid by the source in its id.
     const src = this.laneSource(c.provider, c.model);
-    this.db.prepare(`UPDATE key_turns SET tokens = tokens + ? WHERE thread_id = ?`).run(Math.round(tokens), threadId);
     for (const k of listKeys(this.db)) {
       if (k.enabled && k.reader === 'estimate' && k.source === src && (k.machine === null || k.machine === c.host_id) && (k.project === null || k.project === c.project_id)) recordEstimatedSpend(this.db, k.id, tokens, at);
     }
@@ -2638,7 +2656,7 @@ export class GovernorCore {
     if (!req.project) {
       for (const r of listRoutes(this.db)) {
         if (!r.enabled || !r.project) continue;
-        const names = policies.some((p) => r.steps.some((st) => stepMatches(st, { provider: p.provider, model: null, machine: null, source: sourceOf(p.provider, null) })));
+        const names = policies.some((p) => r.steps.some((st) => st.provider === null || st.provider === p.provider));
         // A project route that names the account (its order, urgent-only and budget rules) or excludes it (exclusive) decides it:
         // without the project Optimus cannot apply it, so the request must say which project the work is for.
         if (names || r.exclusive) return { ok: false, reason: `project route ${r.label} covers this account: name the project this work is for`, retryAt: null };
@@ -2646,6 +2664,9 @@ export class GovernorCore {
     }
     const asInputs = policies.map((p) => ({ threadId: `${id}#${p.id}`, providerId: p.provider, model: null, projectId: req.project ?? null, hostId: null }) as unknown as DispatchInput);
     for (const inp of asInputs) {
+      // A reservation names no model, so a route step that depends on one cannot be judged for it.
+      const modelStep = (this.routeOf(inp)?.steps ?? []).find((st) => st.model !== null && (st.provider === null || st.provider === inp.providerId));
+      if (modelStep) return { ok: false, reason: `route step ${modelStep.label} depends on a model, which a reservation does not name`, retryAt: null };
       const why = this.gate(inp, priority, now, s);
       if (why) return { ok: false, reason: why, retryAt: now + 60_000 };
     }

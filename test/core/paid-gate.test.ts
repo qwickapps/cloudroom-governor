@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest';
 import { deleteKey, estimateReading, getKey, recordEstimatedSpend, saveReading, setKey, type KeyReading } from '../../src/core/keys.js';
 import { upsertPolicy } from '../../src/core/policies.js';
 import { setRoute } from '../../src/core/routes.js';
+import { setSource } from '../../src/core/upstreams.js';
 import { input, setup } from '../helpers.js';
 
 const MIN = 60_000;
@@ -389,5 +390,60 @@ describe('paid keys hold on every path', () => {
     expect(['leases', 'key_turns', 'turn_lanes', 'waiters', 'key_spend'].map(count)).toEqual(before);
     // The same message as a start is held: a join is not a way around the cap.
     expect(await w.go('j', 'pay-api')).toMatch(/daily cap/);
+  });
+
+  describe('final reviewer pass', () => {
+    function harness() {
+      const w = world();
+      upsertPolicy(w.db, { id: 'p-acp', display_name: 'p-acp', provider: 'acp-hermes', model_pattern: '*', max_concurrent: 4, reserved_slots: 0 }, w.clock.t);
+      return w;
+    }
+    it('33 (1): a step naming a key never lets another source\'s key stand in for the lane it really runs on', async () => {
+      const w = harness();
+      setKey(w.db, { id: 'k', label: 'Router key', source: 'openrouter', daily_usd: 5, turn_reserve_usd: 0.1, reader: 'none' }, w.clock.t);
+      w.fresh();
+      setSource(w.db, { id: 'unkeyedvendor', kind: 'api' }, w.clock.t);
+      setRoute(w.db, { id: 'r', label: 'Route', project: 'proj-a', exclusive: false, steps: [{ label: 's', kind: 'emergency-only', provider: 'acp-hermes', key_id: 'k' }] }, w.clock.t);
+      w.core.setThreadPriority('x', 0, 'director');
+      for (let i = 0; i < 3; i++) expect(await w.go('x', 'acp-hermes', { model: 'unkeyedvendor/model-y' })).toMatch(/pays for openrouter, not unkeyedvendor/);
+    });
+    it('34 (2): a normal harness step with no model or key still waits behind an earlier step that cannot be judged', async () => {
+      const w = harness();
+      setKey(w.db, { id: 'k', label: 'Router key', source: 'openrouter', daily_usd: 5, turn_reserve_usd: 0.1, reader: 'none' }, w.clock.t);
+      w.fresh();
+      setRoute(w.db, { id: 'r', label: 'Route', project: 'proj-a', exclusive: false, steps: [{ label: 'free by model', kind: 'normal', model: 'free-*' }, { label: 'harness', kind: 'normal', provider: 'acp-hermes' }] }, w.clock.t);
+      expect(await w.go('h', 'acp-hermes', { model: 'freevendor/model-a' })).toMatch(/cannot tell, so harness waits/);
+    });
+    it('35 (3): an omitted model reuses the last model the thread was admitted on, not one it was merely asked for', async () => {
+      const w = harness();
+      setKey(w.db, { id: 'k', label: 'Router key', source: 'openrouter', daily_usd: 5, turn_reserve_usd: 0.1, reader: 'none' }, w.clock.t);
+      w.fresh();
+      w.core.setThreadPriority('t', 0, 'director');
+      expect(await w.go('t', 'acp-hermes', { model: 'openrouter/vendor/model-x' })).toBeNull();
+      await w.core.threadEnded('t', 'thread idle');
+      setRoute(w.db, { id: 'r', label: 'Paid only', project: 'proj-a', exclusive: true, steps: [{ label: 'paid', kind: 'normal', provider: 'acp-hermes', model: 'openrouter/*' }] }, w.clock.t);
+      expect(await w.go('t', 'acp-hermes', { model: 'freevendor/m:free' })).toMatch(/not on this route/); // asked for, never admitted
+      w.fresh({ usage_daily: 5 });
+      expect(await w.go('t', 'acp-hermes', { model: null })).toMatch(/Router key.*daily cap/);
+    });
+    it('36 (4): a turn that ended unseen is counted before a later message replaces it', async () => {
+      const w = harness();
+      setKey(w.db, { id: 'e', label: 'Router estimate', source: 'openrouter', daily_usd: 50, reader: 'estimate', price_per_mtok_usd: 10, turn_reserve_usd: 0.4 }, w.clock.t);
+      w.cloud.tokens.set('a', 0);
+      expect(await w.go('a', 'acp-hermes', { model: 'openrouter/vendor/model-x' })).toBeNull();
+      w.cloud.tokens.set('a', 500_000); // $5, and the end of the turn is never reported
+      w.db.prepare(`DELETE FROM leases WHERE thread_id = 'a'`).run();
+      setRoute(w.db, { id: 'r', label: 'Free only', project: 'proj-a', exclusive: true, steps: [{ label: 'free', kind: 'normal', provider: 'acp-free-local' }] }, w.clock.t);
+      expect(await w.go('a', 'acp-hermes', { model: 'freevendor/m:free' })).toMatch(/not on this route/);
+      expect(estimateReading(w.db, 'e', w.clock.t).usage_daily).toBeCloseTo(5, 5);
+    });
+    it('37 (5): a reservation cannot be judged against a route step that depends on a model, so it is refused', async () => {
+      const w = world();
+      upsertPolicy(w.db, { id: 'p-pay', display_name: 'p-pay', provider: 'pay-api', model_pattern: '*', max_concurrent: 4, reserved_slots: 0, quota_provider: 'pay-pool' }, w.clock.t);
+      setRoute(w.db, { id: 'r', label: 'Model steps', project: 'proj-a', exclusive: false, steps: [{ label: 'urgent claude', kind: 'emergency-only', provider: 'pay-api', model: 'claude*' }] }, w.clock.t);
+      for (const project of [undefined, 'proj-a']) {
+        expect(await w.core.reserve({ pool: 'pay-pool', minutes: 5, holder: 'hermes:coder', ...(project ? { project } : {}) })).toMatchObject({ ok: false });
+      }
+    });
   });
 });
