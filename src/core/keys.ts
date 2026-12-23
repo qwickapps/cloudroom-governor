@@ -383,7 +383,7 @@ export function startKeyTurn(db: DB, threadId: string, keyId: string, measured: 
  */
 export function endKeyTurn(db: DB, threadId: string, now: number): void {
   db.prepare(`DELETE FROM turn_lanes WHERE thread_id = ?`).run(threadId);
-  const t = db.prepare(`SELECT key_id, measured, started_at FROM key_turns WHERE thread_id = ?`).get(threadId) as { key_id: string; measured: number; started_at: number } | undefined;
+  const t = db.prepare(`SELECT key_id, measured, tokens FROM key_turns WHERE thread_id = ?`).get(threadId) as { key_id: string; measured: number; tokens: number } | undefined;
   if (!t) return;
   db.prepare(`DELETE FROM key_turns WHERE thread_id = ?`).run(threadId);
   const key = getKey(db, t.key_id);
@@ -391,7 +391,7 @@ export function endKeyTurn(db: DB, threadId: string, now: number): void {
   const reserve = key.turn_reserve_usd ?? 0;
   // Tokens that were measured already recorded an estimate. A turn with no recorded tokens (none reported, or a lane
   // that is not counted) costs its reserve; with no reserve its spend is unknown (tokens = -1) until the key is read again.
-  const counted = key.reader === 'estimate' && t.measured === 1 && (db.prepare(`SELECT COUNT(*) AS n FROM key_spend WHERE key_id = ? AND at >= ? AND tokens > 0`).get(key.id, t.started_at) as { n: number }).n > 0;
+  const counted = key.reader === 'estimate' && t.measured === 1 && t.tokens > 0;
   if (counted) return;
   db.prepare(`INSERT INTO key_spend (key_id, at, usd, tokens) VALUES (?, ?, ?, ?)`).run(key.id, now, reserve > 0 ? reserve : 0, reserve > 0 ? 0 : -1);
 }

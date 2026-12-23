@@ -278,4 +278,71 @@ describe('paid keys hold on every path', () => {
     for (const lane of ['pay-api', 'acp-free-local', 'pay-api', 'acp-free-local', 'pay-api', 'acp-free-local', 'pay-api']) seen.push(await w.go('mv', lane));
     expect(seen.filter((x) => x === null).length).toBeLessThan(seen.length); // the cap stops it before every paid start passes
   });
+
+  it('24 (reviewer 1/2): overlapping turns each count their own tokens; a Hermes id uses the router key\'s token count', async () => {
+    const w = world();
+    upsertPolicy(w.db, { id: 'p-acp', display_name: 'p-acp', provider: 'acp-hermes', model_pattern: '*', max_concurrent: 4, reserved_slots: 0 }, w.clock.t);
+    setKey(w.db, { id: 'e', label: 'Router estimate', source: 'openrouter', daily_usd: 50, reader: 'estimate', price_per_mtok_usd: 10, turn_reserve_usd: 0.4 }, w.clock.t);
+    w.cloud.tokens.set('a', 0);
+    w.cloud.tokens.set('b', 0);
+    await w.go('a', 'acp-hermes', { model: 'openrouter:vendor/model-x' });
+    await w.go('b', 'acp-hermes', { model: 'openrouter:vendor/model-x' });
+    w.cloud.tokens.set('a', 500_000); // $5 for a; b reports nothing
+    await w.core.tick();
+    await w.core.threadEnded('a', 'thread idle');
+    await w.core.threadEnded('b', 'thread idle');
+    // a's $5 from its tokens, b's unreported turn counts its $0.40 reserve (not $0 because a had tokens).
+    expect(estimateReading(w.db, 'e', w.clock.t).usage_daily).toBeCloseTo(5.4, 5);
+  });
+
+  it('25 (reviewer 3): a paid step with no named key still waits behind an earlier step that cannot be judged', async () => {
+    const w = world();
+    setKey(w.db, { id: 'k', label: 'Key', source: 'pay-api', daily_usd: 5, turn_reserve_usd: 0.1, reader: 'none' }, w.clock.t);
+    w.fresh();
+    setRoute(w.db, { id: 'r', label: 'Route', project: 'proj-a', exclusive: false, steps: [
+      { label: 'free by model', kind: 'normal', model: 'free-*' },
+      { label: 'paid', kind: 'normal', provider: 'pay-api' },
+    ] }, w.clock.t);
+    expect(await w.go('p', 'pay-api')).toMatch(/cannot tell, so paid waits/);
+  });
+
+  it('26 (reviewer 4): a reservation without a project is refused when a project route names or excludes the account', async () => {
+    const w = world();
+    upsertPolicy(w.db, { id: 'p-pay', display_name: 'p-pay', provider: 'pay-api', model_pattern: '*', max_concurrent: 4, reserved_slots: 0, quota_provider: 'pay-pool' }, w.clock.t);
+    setRoute(w.db, { id: 'r', label: 'Ordered', project: 'proj-a', exclusive: false, steps: [{ label: 'free', kind: 'normal', provider: 'acp-free-local' }, { label: 'paid', kind: 'emergency-only', provider: 'pay-api' }] }, w.clock.t);
+    expect(await w.core.reserve({ pool: 'pay-pool', minutes: 5, holder: 'hermes:coder' })).toMatchObject({ ok: false, reason: expect.stringMatching(/name the project/) });
+  });
+
+  it('27 (reviewer 5): an account step on a provider with no policy waits, and does not crash other lanes', async () => {
+    const w = world();
+    setRoute(w.db, { id: 'r', label: 'Route', project: 'proj-a', exclusive: false, steps: [{ label: 'ent', kind: 'last-resort', provider: 'no-policy-provider', account: 'ent-acct' }, { label: 'free', kind: 'normal', provider: 'acp-free-local' }] }, w.clock.t);
+    expect(await w.go('t', 'acp-free-local')).toBeNull();
+  });
+
+  it('28 (reviewer 6): an account confirmed a few hours ago is still confirmed (a second machine is rechecked every 6 hours)', async () => {
+    const w = world();
+    upsertPolicy(w.db, { id: 'p-claude', display_name: 'Claude', provider: 'claude-code', model_pattern: '*', max_concurrent: 4, reserved_slots: 0 }, w.clock.t);
+    setRoute(w.db, { id: 'ent', label: 'Enterprise route', project: 'proj-a', exclusive: true, steps: [{ label: 'enterprise-claude', kind: 'last-resort', provider: 'claude-code', account: 'enterprise-acct' }] }, w.clock.t);
+    w.db.prepare(`INSERT OR REPLACE INTO host_accounts (provider, host, account, email, at) VALUES ('claude-code', 'host-1', 'enterprise-acct', NULL, ?)`).run(w.clock.t);
+    expect(await w.go('c1', 'claude-code', { hostId: 'host-1' })).toBeNull();
+    w.clock.advance(5 * 3_600_000);
+    w.db.prepare(`INSERT OR REPLACE INTO host_accounts (provider, host, account, email, at) VALUES ('claude-code', 'host-1', 'enterprise-acct', NULL, ?)`).run(w.clock.t - 5 * 3_600_000);
+    expect(await w.go('c2', 'claude-code', { hostId: 'host-1' })).toBeNull();
+    w.clock.advance(10 * 3_600_000);
+    expect(await w.go('c3', 'claude-code', { hostId: 'host-1' })).toMatch(/last confirmed over 12 hours ago/);
+  });
+
+  it('29 (reviewer 7): a step that names a key but no model works when the key pays for the lane it actually runs on', async () => {
+    const w = world();
+    upsertPolicy(w.db, { id: 'p-acp', display_name: 'p-acp', provider: 'acp-hermes', model_pattern: '*', max_concurrent: 4, reserved_slots: 0 }, w.clock.t);
+    setKey(w.db, { id: 'k', label: 'Router key', source: 'openrouter', daily_usd: 5, turn_reserve_usd: 0.1, reader: 'none' }, w.clock.t);
+    w.fresh();
+    saveReading(w.db, reading(w.clock.t, { key_id: 'k2' }));
+    setRoute(w.db, { id: 'r', label: 'Route', project: 'proj-a', exclusive: true, steps: [{ label: 'router', kind: 'normal', provider: 'acp-hermes', key_id: 'k' }] }, w.clock.t);
+    expect(await w.go('h', 'acp-hermes', { model: 'openrouter:vendor/model-x' })).toBeNull();
+    setKey(w.db, { id: 'k2', label: 'Other key', source: 'someone-else', daily_usd: 5, turn_reserve_usd: 0.1, reader: 'none' }, w.clock.t);
+    saveReading(w.db, reading(w.clock.t, { key_id: 'k2' }));
+    setRoute(w.db, { id: 'r', label: 'Route', project: 'proj-a', exclusive: true, steps: [{ label: 'router', kind: 'normal', provider: 'acp-hermes', key_id: 'k2' }] }, w.clock.t);
+    expect(await w.go('h2', 'acp-hermes', { model: 'openrouter:vendor/model-x' })).toMatch(/pays for someone-else, not openrouter/);
+  });
 });

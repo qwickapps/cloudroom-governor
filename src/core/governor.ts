@@ -381,7 +381,7 @@ export class GovernorCore {
    * could both pay make the mapping ambiguous. A lane with no key declared for its source is not a paid lane
    * here, unless its source is set to pay-per-use, in which case it has no budget mapped.
    */
-  private keyFor(input: DispatchInput, lane: { provider: string | null; model: string | null; source?: string | null; machine?: string | null; key_id?: string | null; label?: string }): { key: PaidKey | null; block: string | null } {
+  private keyFor(input: DispatchInput, lane: { provider: string | null; model: string | null; source?: string | null; machine?: string | null; key_id?: string | null; label?: string; loose?: boolean }): { key: PaidKey | null; block: string | null } {
     const src = lane.source ?? this.laneSource(lane.provider, lane.model?.replace(/\*$/, '') || null);
     const label = lane.label ?? src ?? 'this lane';
     const host = lane.machine ?? input.hostId ?? null;
@@ -393,7 +393,7 @@ export class GovernorCore {
     if (lane.key_id) {
       const named = getKey(this.db, lane.key_id);
       if (!named) return { key: null, block: `${label}: its budget key is missing` };
-      if (src && named.source !== src) return { key: null, block: `${named.label} pays for ${named.source}, not ${src}, so it cannot be this lane's budget` };
+      if (src && !lane.loose && named.source !== src) return { key: null, block: `${named.label} pays for ${named.source}, not ${src}, so it cannot be this lane's budget` };
       if (named.project !== null && named.project !== project) return { key: null, block: `${named.label} is not for this project` };
       if (named.machine !== null && named.machine !== host) return { key: null, block: `${named.label} is not for this machine` };
       if (here.length > 1) return { key: null, block: `${label}: more than one key could pay for it (${here.map((k) => k.label).join(', ')}), so its budget is ambiguous` };
@@ -407,8 +407,18 @@ export class GovernorCore {
     return { key: null, block: null };
   }
 
+  /** Whether a step spends money: urgent-only or last-resort, a named key, or a source with a key or declared pay-per-use. */
+  private stepIsPaid(step: RouteStep): boolean {
+    if (step.kind !== 'normal' || step.key_id) return true;
+    const src = step.source ?? this.laneSource(step.provider, step.model?.replace(/\*$/, '') || null);
+    if (!src) return false;
+    return listKeys(this.db).some((k) => k.source === src) || getSource(this.db, src)?.kind === 'api';
+  }
+
   private stepBudget(input: DispatchInput, step: RouteStep, now: number, settings: GovernorSettings): { permits: boolean; why?: string | null } {
-    const { key, block } = this.keyFor(input, step);
+    // A step that names no model or source cannot say which source its lane pays through (a harness like Pi routes many):
+    // the named key is matched against the real lane when the message is gated.
+    const { key, block } = this.keyFor(input, { ...step, loose: !step.model && !step.source });
     if (block) return { permits: false, why: block };
     if (!key) {
       // An emergency-only step is the owner's declared pay-per-use fallback: with no budget key behind a source that is
@@ -437,10 +447,11 @@ export class GovernorCore {
     const host = step.machine ?? input.hostId ?? null;
     const modelBase = step.model?.replace(/\*$/, '') || null;
     const policies = step.provider ? this.policiesFor(step.provider, modelBase) : [];
+    if (policies.length === 0) return { ok: false, why: `${step.label}: no policy covers it, so the account it runs as can't be confirmed, and it must be ${step.account}` };
     const accounts = [...new Set(policies.map((p) => this.accountOf(p, host)).filter((a): a is string => !!a))];
     // An account last seen long ago is not confirmed: the machine may have signed in to another since.
     const seen = host && step.provider ? (this.db.prepare(`SELECT at FROM host_accounts WHERE provider = ? AND host = ?`).get(this.quotaProviderFor(policies[0]!) ?? step.provider, host) as { at: number } | undefined) : undefined;
-    if (seen && this.clock.now() - seen.at > 3_600_000) return { ok: false, why: `${step.label}: the account on that machine was last confirmed over an hour ago, and it must be ${step.account}` };
+    if (seen && this.clock.now() - seen.at > 12 * 3_600_000) return { ok: false, why: `${step.label}: the account on that machine was last confirmed over 12 hours ago, and it must be ${step.account}` };
     const found = accounts.length === 1 ? accounts[0]! : null;
     const unsure = found === null || /^[a-z0-9._-]+@host_/i.test(found) || found === `${step.provider}@${host}`;
     if (unsure) return { ok: false, why: `${step.label}: the account it runs as can't be confirmed${accounts.length > 1 ? ' (more than one account is reported)' : ''}, and it must be ${step.account}` };
@@ -460,6 +471,7 @@ export class GovernorCore {
       urgent: priority === 0,
       state: (step) => this.routeState(input, step, priority, now, settings, lanes),
       budget: (step) => this.stepBudget(input, step, now, settings),
+      paid: (step) => this.stepIsPaid(step),
       identity: (step) => this.stepIdentity(input, step),
     });
     if (verdict.action === 'allow') return null;
@@ -2552,7 +2564,8 @@ export class GovernorCore {
     const c = this.db.prepare(`SELECT provider, model, host_id, project_id FROM thread_class WHERE thread_id = ?`).get(threadId) as { provider: string | null; model: string | null; host_id: string | null; project_id: string | null } | undefined;
     if (!c?.provider) return;
     // A native provider is its own source (claude-code pays for claude-code); a harness model is paid by the source in its id.
-    const src = sourceOf(c.provider, c.model) ?? c.provider;
+    const src = this.laneSource(c.provider, c.model);
+    this.db.prepare(`UPDATE key_turns SET tokens = tokens + ? WHERE thread_id = ?`).run(Math.round(tokens), threadId);
     for (const k of listKeys(this.db)) {
       if (k.enabled && k.reader === 'estimate' && k.source === src && (k.machine === null || k.machine === c.host_id) && (k.project === null || k.project === c.project_id)) recordEstimatedSpend(this.db, k.id, tokens, at);
     }
@@ -2605,9 +2618,11 @@ export class GovernorCore {
     // allow it, or a paid key without budget (or one this reservation cannot place in a scope), refuses it, any tier.
     if (!req.project) {
       for (const r of listRoutes(this.db)) {
-        if (!r.enabled || !r.exclusive || !r.project) continue;
+        if (!r.enabled || !r.project) continue;
         const names = policies.some((p) => r.steps.some((st) => stepMatches(st, { provider: p.provider, model: null, machine: null, source: sourceOf(p.provider, null) })));
-        if (!names) return { ok: false, reason: `project route ${r.label} allows only its own lanes: name the project this work is for`, retryAt: null };
+        // A project route that names the account (its order, urgent-only and budget rules) or excludes it (exclusive) decides it:
+        // without the project Optimus cannot apply it, so the request must say which project the work is for.
+        if (names || r.exclusive) return { ok: false, reason: `project route ${r.label} covers this account: name the project this work is for`, retryAt: null };
       }
     }
     const asInputs = policies.map((p) => ({ threadId: `${id}#${p.id}`, providerId: p.provider, model: null, projectId: req.project ?? null, hostId: null }) as unknown as DispatchInput);
