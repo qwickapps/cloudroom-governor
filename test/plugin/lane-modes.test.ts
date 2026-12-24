@@ -51,7 +51,7 @@ describe('presets.list with a mode request', () => {
     const p = await list(null);
     expect(p.pick).toBeUndefined();
     expect(p.lanes_detail.map((l: Lane) => l.modes)).toEqual([['full'], ['accept-edits', 'full'], ['accept-edits', 'auto', 'full']]);
-    expect(p.lanes_detail[0].start).toBeUndefined();
+    expect(p.lanes_detail[0]!.start).toBeUndefined();
   });
 
   it('flexible under a Full parent starts on the Full-only free lane in Full, ahead of the paid lane', async () => {
@@ -64,7 +64,7 @@ describe('presets.list with a mode request', () => {
   it('flexible under an Auto parent skips Full-only lanes, uses accept-edits on the mixed lane', async () => {
     const { list } = await load();
     const p = await list({ mode: 'flexible', parentMode: 'auto', launcherModes: ALL });
-    expect(p.lanes_detail[0].start).toMatchObject({ mode: null, ok: false, why: expect.stringContaining('parent (auto)') });
+    expect(p.lanes_detail[0]!.start).toMatchObject({ mode: null, ok: false, why: expect.stringContaining('parent (auto)') });
     expect(p.pick).toEqual({ lane: { provider: 'acp-opencode-rupa', model: 'opencode/hy4-flash-free' }, mode: 'accept-edits' });
   });
 
@@ -72,13 +72,13 @@ describe('presets.list with a mode request', () => {
     const { list } = await load();
     const p = await list({ mode: 'auto', parentMode: 'full', launcherModes: ALL });
     expect(p.pick).toEqual({ lane: { provider: 'claude-code', model: 'claude-haiku-5-5' }, mode: 'auto' });
-    expect(p.lanes_detail[0].start.why).toMatch(/does not support auto/);
+    expect(p.lanes_detail[0]!.start!.why).toMatch(/does not support auto/);
   });
 
   it('a flexible request with no launcher list never gets Full, and an old caller still gets the plain list', async () => {
     const { list } = await load();
     const p = await list({ mode: 'flexible', parentMode: 'full' });
-    expect(p.lanes_detail[0].start).toMatchObject({ mode: null, ok: false });
+    expect(p.lanes_detail[0]!.start).toMatchObject({ mode: null, ok: false });
     expect(p.pick?.mode).toBe('accept-edits');
     expect((await list(null)).lanes_detail).toHaveLength(3);
   });
