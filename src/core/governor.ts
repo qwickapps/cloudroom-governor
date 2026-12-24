@@ -171,6 +171,8 @@ export interface BudgetState {
   quota: QuotaView | null;
   paceMaxPriority: Priority;
   paceReason: string | null;
+  /** When to ask again about a forecast hold: the next usage reading (bounded), not a promise that it will lift. */
+  paceRetryMs?: number | null;
   /** The account the budget is read from (the policy's own, or its provider when that reports usage). */
   quotaProvider?: string | null;
   /** A window at p0_stop_pct: nothing starts until it resets. */
@@ -2946,7 +2948,9 @@ export class GovernorCore {
       const exhausted = full
         ? { reason: `the ${qp} ${full.label} window is used up (${Math.round(full.used * 100)}%)${full.resetsAt !== null ? `; it resets at ${new Date(full.resetsAt).toISOString().slice(0, 16).replace('T', ' ')} UTC` : ''}`, until: full.resetsAt }
         : null;
-      return { source: 'account', fallbackReason: null, utilization, peak, inflight, quota: q, paceMaxPriority: q.paceMaxPriority, paceReason: q.paceReason, quotaProvider: qp, exhausted };
+      // A forecast hold lifts only on a reading, so ask again when the next one is due: at least 5 s from now, at most one poll interval.
+      const paceRetryMs = q.paceMaxPriority < 3 && q.nextReadAt !== null ? Math.min(s.quota_poll_ms, Math.max(5_000, q.nextReadAt - now)) : null;
+      return { source: 'account', fallbackReason: null, utilization, peak, inflight, quota: q, paceMaxPriority: q.paceMaxPriority, paceReason: q.paceReason, paceRetryMs, quotaProvider: qp, exhausted };
     }
     const why = q.state === 'stale' ? `account usage last read ${Math.round((now - (q.observedAt ?? now)) / 60_000)} min ago` : `account usage unavailable (${q.error ?? 'unknown'})`;
     return { source: 'tokens', fallbackReason: `${why}; nothing running is stopped, and new work follows ${tokenCapWords(policy, qp)}`, utilization: tokens, quota: q, paceMaxPriority: 3, paceReason: null, quotaProvider: qp };
@@ -2994,6 +2998,7 @@ export class GovernorCore {
       providerHoldMs: Math.max(0, (st?.provider_hold_until ?? 0) - now),
       paceMaxPriority: b.paceMaxPriority,
       paceReason: b.paceReason,
+      paceRetryMs: b.paceRetryMs ?? null,
       peak: b.peak ?? b.utilization,
       slack,
       p1Slack: slack !== null ? slack + s.pace_reserve_pct : null,

@@ -2147,3 +2147,9 @@
   overflow-wrap: anywhere;
   text-align: left;
 }
+
+.op-pool-notes {
+  margin-top: 8px;
+  display: grid;
+  gap: 4px;
+}

@@ -246,6 +246,19 @@ export async function explainThread(core: GovernorCore, threadId: string) {
   return explain(core, threadId, core.clock.now(), preset ? await core.catalogForPreset(threadId, preset) : undefined);
 }
 
+/**
+ * When a held thread has no other lane to go to, say so and why, so a wait is not read as Optimus ignoring the other lanes: each is out for a
+ * stated reason (a harness that cannot run in the thread's permission mode, an unknown account) or has no room for this tier now.
+ */
+export function soleLane(name: string, alternatives: { lane: Lane; ok: boolean; why: string }[], preset: string | null): string {
+  if (!preset || alternatives.length === 0 || alternatives.some((a) => a.ok)) return '';
+  const reasons = new Map<string, number>();
+  for (const a of alternatives) reasons.set(a.why, (reasons.get(a.why) ?? 0) + 1);
+  const list = [...reasons.entries()].map(([why, n]) => `${n} ${n === 1 ? 'lane' : 'lanes'}: ${why}`).join('; ');
+  const permanent = alternatives.some((a) => /does not support|account is unknown/.test(a.why));
+  return ` ${name} is the only lane it can run on right now. The other ${alternatives.length} of ${preset} are out (${list}).${permanent ? ' It cannot move, so it waits for this lane.' : ' It moves when one of them has room.'}`;
+}
+
 export function explain(core: GovernorCore, threadId: string, now = core.clock.now(), catalog?: Awaited<ReturnType<GovernorCore['catalogForPreset']>>): Explanation {
   const db = core.db;
   const s = core.settings();
@@ -311,7 +324,7 @@ export function explain(core: GovernorCore, threadId: string, now = core.clock.n
     const retry = w!.stuck === 1 && guard?.reason === 'refused' && !((guardCount?.count ?? 0) >= 3 || guardCount?.stuck === 1);
     const justMoved = guard?.reason === 'moved' && (guardCount?.count ?? 0) <= 1 && guardCount?.stuck !== 1;
     const when = justMoved ? ' Optimus has just switched its thread to its preset\'s model. A queued message keeps the model it was queued with and cannot follow a switch: it is checked again in a moment, and if it still asks for another model it is marked stuck and needs a resend.' : guard?.reason === 'unverified' ? ` Its preset's models can't be verified right now, so it does not start on the model it asked for (a missing model list is never permission). It is asked again${w!.send_at ? ` at ${new Date(w!.send_at).toISOString().slice(11, 16)} UTC` : ' shortly'} and holds nobody else up.` : retry ? ` Cloudroom refused the switch while its turn is pending or running. It is asked again${w!.send_at ? ` at ${new Date(w!.send_at).toISOString().slice(11, 16)} UTC` : ' shortly'}; after three refusals it is marked stuck, because the pending turn may be this message itself.` : guard?.reason === 'refused' ? ` Cloudroom refused the switch ${guardCount?.count ?? 3} times: the pending turn may be this message itself, so no retry will end it. It will not start by itself: remove the message and send it again.` : w!.stuck ? ' It is not waiting for capacity and will not start by itself: remove the message and send it again.' : w!.send_at ? ` It is asked again at ${new Date(w!.send_at).toISOString().slice(11, 16)} UTC.` : blocked.length ? ' It starts when capacity frees.' : ' It can start on its next check.';
-    summary = `Waiting: ${w!.reason}.${when}${pinned ? ' Its model was picked, so it is never moved.' : presetRow ? ` Its preset is ${presetRow.name}: it runs on the first of its models with room.` : ''}`;
+    summary = `Waiting: ${w!.reason}.${when}${pinned ? ' Its model was picked, so it is never moved.' : presetRow ? ` Its preset is ${presetRow.name}: it runs on the first of its models with room.` : ''}${soleLane(name, alternatives, presetRow?.name ?? null)}`;
   } else summary = `Idle on ${name}; its next turn ${policies.every((p) => p.admits) ? 'could start now' : `would wait (${policies.find((p) => !p.admits)?.reason ?? 'held'})`}.`;
   if (policies.some((p) => p.kind === 'unverified') && policies.every((p) => p.kind === 'unverified')) {
     summary += ' Its account is unknown: it runs only where it was picked.';

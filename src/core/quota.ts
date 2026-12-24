@@ -25,6 +25,9 @@ export interface QuotaWindowView {
   /** Pace holds in force for this window. */
   holdsP3: boolean;
   holdsP2: boolean;
+  /** Readings in a row below the release level so far (0 .. paceRule.releaseReads) while the P2 or P3 hold is on. */
+  releaseReadsP2: number;
+  releaseReadsP3: number;
   /** Set for a window that limits one model only (e.g. "7d fable"). */
   model: string | null;
   /** Whether this window counts for the policy viewed: model-only windows count only for a policy aimed at that model. */
@@ -59,6 +62,10 @@ export interface QuotaView {
   unpacedUtilization: number | null;
   paceMaxPriority: Priority;
   paceReason: string | null;
+  /** When the next usage reading is due (the last one plus quota_poll_ms); null when never read. A reading can be later than this. */
+  nextReadAt: number | null;
+  /** The rule behind a forecast hold, in percent of the window, so a page can say it without repeating the settings. */
+  paceRule: { p3At: number; p2At: number; releaseAtFraction: number; releaseReads: number; floorPct: number; lookbackMs: number };
   /** The tightest applying window's pace line (least slack). */
   tightest: (PaceLine & { label: string }) | null;
   /** The last check was throttled by the provider: the last good reading is kept for longer. */
@@ -128,13 +135,16 @@ function lookbackFor(resetsAt: number | null, now: number, s: GovernorSettings):
   return resetsAt !== null && resetsAt - now > DAY ? s.pace_lookback_ms * 12 : s.pace_lookback_ms;
 }
 
+/** The fraction of its switch-on level a forecast must fall below, reading after reading, before a latch lets go. */
+export const STEP_DOWN = 0.9;
+
 /** A latch: on at once at `at`, off only after `reads` readings in a row below 90% of `at`. */
 function stepLatch(on: number, count: number, projected: number | null, usedPct: number, at: number, reads: number, floorPct: number) {
   if (!on) {
     if (projected !== null && projected >= at && usedPct >= floorPct) return { on: 1, count: 0 };
     return { on: 0, count: 0 };
   }
-  if (projected !== null && projected < at * 0.9) {
+  if (projected !== null && projected < at * STEP_DOWN) {
     const c = count + 1;
     return c >= reads ? { on: 0, count: 0 } : { on: 1, count: c };
   }
@@ -370,6 +380,8 @@ export function quotaView(db: DB, provider: string, now: number, s: GovernorSett
     unpacedUtilization: null,
     paceMaxPriority: 3,
     paceReason: null,
+    nextReadAt: state && state.observed_at > 0 ? state.observed_at + s.quota_poll_ms : null,
+    paceRule: { p3At: s.pace_p3_at_pct, p2At: s.pace_p2_at_pct, releaseAtFraction: STEP_DOWN, releaseReads: s.pace_release_reads, floorPct: s.pace_floor * 100, lookbackMs: s.pace_lookback_ms * 12 },
     tightest: null,
     throttled: !!state && state.status === 'unavailable' && THROTTLED.test(state.error ?? ''),
     measured: false,
@@ -399,6 +411,8 @@ export function quotaView(db: DB, provider: string, now: number, s: GovernorSett
         unconfirmedDrop: r.pending_pct !== null ? r.pending_pct / 100 : null,
         holdsP3: r.latch_p3 === 1,
         holdsP2: r.latch_p2 === 1,
+        releaseReadsP2: r.latch_p2 === 1 ? r.latch_p2_count : 0,
+        releaseReadsP3: r.latch_p3 === 1 ? r.latch_p3_count : 0,
         model: r.model,
         applies: !r.model || !policy || (policy.model_pattern !== '*' && globMatch(policy.model_pattern, r.model)),
         noUseRecorded: r.accepted_pct === 0 && resetMovesWithReads(db, provider, r.label),
@@ -420,7 +434,9 @@ export function quotaView(db: DB, provider: string, now: number, s: GovernorSett
     const tier: Priority | null = w.holdsP2 ? 1 : w.holdsP3 ? 2 : null;
     if (tier !== null && tier < view.paceMaxPriority) {
       view.paceMaxPriority = tier;
-      view.paceReason = `at this pace the ${w.label} window reaches ${Math.round((w.projected ?? 0) * 100)}% before it resets${w.resetsAt !== null ? ` at ${hhmm(w.resetsAt)}` : ''}`;
+      const line = w.pace ? ` (now ${Math.round(w.used * 100)}%, pace line ${Math.round(w.pace.allowance)}%)` : '';
+      const next = view.nextReadAt !== null ? `, rechecked ~${hhmm(view.nextReadAt)}` : '';
+      view.paceReason = `at this pace the ${w.label} window reaches ${Math.round((w.projected ?? 0) * 100)}% before it resets${w.resetsAt !== null ? ` at ${hhmm(w.resetsAt)}` : ''}${line}; ${tier === 1 ? 'P2/P3' : 'P3'} wait${next}`;
     }
   }
   return view;

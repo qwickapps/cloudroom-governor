@@ -1,6 +1,7 @@
 import type { ChangeRecord } from '../core/changes.js';
 import { modelLabel, providerLabel, PRIORITY_NAMES, shortTitle } from '../core/labels.js';
 import type { PolicyStats, StatusSnapshot, ThreadRow } from '../core/stats.js';
+import type { QuotaView, QuotaWindowView } from '../core/quota.js';
 import { ChangeCard } from './ChangeCard.js';
 import { useAsk } from './OptimusAsk.js';
 import { ago, at, count, usedPct, when } from './format.js';
@@ -37,6 +38,44 @@ export interface AccountRow {
   known: boolean;
   weekly: boolean;
   order: number;
+  /** Sentences shown with the bar (not folded into Details): a forecast hold, when it lifts, when it is next checked. */
+  notes: string[];
+}
+
+const DAY_MS = 86_400_000;
+/** "Thu, Dec 24, 12:05 AM": the date and the local time, for a time that may not be today. */
+export function dateTime(t: number): string {
+  return new Date(t).toLocaleString([], { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+}
+
+/**
+ * What a person needs to read a forecast hold: where use stands against the pace line, what the short-burst forecast is built from, which tiers
+ * are held and why, what lifts the hold (and that it is not promised), and when usage is next read.
+ */
+export function windowNotes(q: QuotaView, w: QuotaWindowView, now: number): string[] {
+  const out: string[] = [];
+  const rule = q.paceRule;
+  const lookbackH = w.resetsAt !== null && w.resetsAt - now > DAY_MS ? rule.lookbackMs / 3_600_000 : rule.lookbackMs / 12 / 3_600_000;
+  const burst = w.projected;
+  if (w.pace) {
+    const gap = Math.round(Math.abs(w.pace.slack));
+    out.push(`Use now is ${usedPct(w.used)}; the pace line allows ${usedPct(w.pace.allowance / 100)} by now, so it is ${gap} ${gap === 1 ? 'point' : 'points'} ${w.pace.slack >= 0 ? 'under' : 'over'} it.`);
+  }
+  if (burst !== null && w.ratePerHour !== null && w.ratePerHour > 0) {
+    out.push(
+      `Short-burst forecast ${usedPct(burst)}: the last ${Number.isInteger(lookbackH) ? lookbackH : lookbackH.toFixed(1)} hours used ${(w.ratePerHour * 100).toFixed(1)} points an hour, and carried to the reset${w.resetsAt !== null ? ` (${dateTime(w.resetsAt)})` : ''} that reaches ${usedPct(burst)}${w.limitAt !== null && (w.resetsAt === null || w.limitAt < w.resetsAt) ? `, running out ${dateTime(w.limitAt)}` : ''}. A burst can overstate the week; the pace line is the steadier signal.`,
+    );
+  }
+  if (w.holdsP2 || w.holdsP3) {
+    const reads = w.holdsP2 ? w.releaseReadsP2 : w.releaseReadsP3;
+    const on = w.holdsP2 ? rule.p2At : rule.p3At;
+    const release = Number((on * rule.releaseAtFraction).toFixed(1));
+    out.push(
+      `Optimus is holding ${w.holdsP2 ? 'P2 and P3 (background and low-priority)' : 'P3 (low-priority)'} work on this account because the short-burst forecast is at or above ${on}%. P0 and P1 are not held. The hold lifts after ${rule.releaseReads} usage readings in a row put the forecast under ${release}% (${reads} of ${rule.releaseReads} so far). New use raises the forecast again, so this is not a promise of when it lifts.`,
+    );
+    if (q.nextReadAt !== null) out.push(`Usage is read about every ${Math.round((q.nextReadAt - (q.observedAt ?? q.nextReadAt)) / 60_000)} minutes; the next reading is due about ${dateTime(q.nextReadAt)}, and held work is checked again then.`);
+  }
+  return out;
 }
 
 function windowName(label: string): { name: string; weekly: boolean; order: number } {
@@ -58,6 +97,7 @@ function accountWhere(q: NonNullable<PolicyStats['quota']>, machines: readonly M
 
 /** One row per account window (counted once however many lanes spend it), then local and token lanes. */
 export function accountRows(snap: StatusSnapshot, machines: readonly MachineRef[] = []): AccountRow[] {
+  const now = snap.generatedAt; // the snapshot's own time, so a row says what the data said when it was taken
   const rows: AccountRow[] = [];
   const seen = new Map<string, AccountRow>();
   const lanesOf = new Map<string, string[]>();
@@ -73,12 +113,14 @@ export function accountRows(snap: StatusSnapshot, machines: readonly MachineRef[
         const key = `${q.provider}|${w.label}|${w.model ?? ''}`;
         if (seen.has(key)) continue;
         const pace = w.pace ? Math.max(0, Math.min(1, w.pace.allowance / 100)) : null;
-        const projected = w.projected !== null ? Math.min(1.2, w.projected) : null;
+        // The words say the true forecast; only the drawn bar is capped.
+        const projected = w.projected;
+        const drawn = projected !== null ? Math.min(1.2, projected) : null;
         // The use is said once, in `left`: the state says how it stands, not the number again.
         let state = w.used >= 0.9 ? 'Nearly used up' : 'Room left';
         let tone: Tone = w.used >= 0.9 ? 'warn' : 'quiet';
         // The forecast only when it says something new: not the same number again.
-        let left = `${usedPct(w.used)} used${projected !== null && usedPct(Math.min(projected, 1.5)) !== usedPct(w.used) ? `, about ${usedPct(Math.min(projected, 1.5))} by the reset` : ''}`;
+        let left = [`${usedPct(w.used)} used`, ...(w.pace ? [`pace line ${usedPct(w.pace.allowance / 100)}`] : []), ...(projected !== null && usedPct(projected) !== usedPct(w.used) ? [`short-burst forecast ${usedPct(projected)} by the reset`] : [])].join(' · ');
         let reset = w.resetsAt ? `Resets ${at(w.resetsAt)}` : 'Reset time unknown';
         let known = true;
         if (q.state === 'stale') {
@@ -92,8 +134,11 @@ export function accountRows(snap: StatusSnapshot, machines: readonly MachineRef[
           left = 'No use recorded';
           reset = 'Reset moves with each read';
           known = false;
+        } else if (w.holdsP2 || w.holdsP3) {
+          state = `Holding ${w.holdsP2 ? 'background and low-priority' : 'low-priority'} work: short-burst forecast`;
+          tone = 'warn';
         } else if (projected !== null && projected >= 1 && w.limitAt !== null && (w.resetsAt === null || w.limitAt < w.resetsAt)) {
-          state = `Runs out ${at(w.limitAt)} at this pace`;
+          state = `Runs out ${dateTime(w.limitAt)} if the last hours' pace continues`;
           tone = 'bad';
         } else if (w.pace) {
           if (w.pace.slack >= 0) {
@@ -115,7 +160,7 @@ export function accountRows(snap: StatusSnapshot, machines: readonly MachineRef[
           sub: '',
           kind: 'window',
           used: known ? w.used : 0,
-          forecast: known ? projected : null,
+          forecast: known ? drawn : null,
           pace: known ? pace : null,
           left,
           reset,
@@ -124,6 +169,7 @@ export function accountRows(snap: StatusSnapshot, machines: readonly MachineRef[
           known,
           weekly: wn.weekly,
           order: wn.order,
+          notes: known && q.state === 'ok' && (w.holdsP2 || w.holdsP3 || (projected !== null && projected >= 1)) ? windowNotes(q, w, now) : [],
         };
         seen.set(key, row);
         rows.push(row);
@@ -166,7 +212,7 @@ function slotCapacity(p: PolicyStats): { left: string; state: string; tone: Tone
 function laneRow(p: PolicyStats, machines: readonly MachineRef[]): AccountRow {
   const busy = p.active;
   const max = p.policy.max_concurrent;
-  const base = { key: p.policy.id, group: p.policy.id, who: p.policy.display_name, window: null, name: p.policy.display_name, forecast: null, pace: null, weekly: false, order: 9, known: true };
+  const base = { key: p.policy.id, group: p.policy.id, who: p.policy.display_name, window: null, name: p.policy.display_name, forecast: null, pace: null, weekly: false, order: 9, known: true, notes: [] as string[] };
   // An account it could not read: no measured use to show, and no token-budget 0% in its place.
   if (p.poolKind === 'account' && p.quota)
     return {
@@ -216,6 +262,8 @@ export interface AccountCard {
   tone: Tone;
   /** The secondary lines, shown under Details. */
   details: string[];
+  /** Forecast and hold sentences, shown with the bar. */
+  notes: string[];
 }
 
 export function accountCards(rows: AccountRow[]): AccountCard[] {
@@ -225,7 +273,8 @@ export function accountCards(rows: AccountRow[]): AccountCard[] {
     const main = [...rs].sort((a, b) => TONE_RANK[b.tone] - TONE_RANK[a.tone] || Number(b.known) - Number(a.known) || b.used - a.used)[0]!;
     const usage = rs.length === 1 || !rs[0]!.window ? main.left : rs.map((r) => `${r.window!.charAt(0).toUpperCase()}${r.window!.slice(1)}: ${r === main || !r.known ? r.left : `${usedPct(r.used)} used`}`).join(' · ');
     const details = [...new Set(rs.flatMap((r) => r.lines))];
-    return { key, who: main.who, main, usage, reset: main.reset, state: main.state, tone: main.tone, details };
+    const notes = [...new Set(rs.flatMap((r) => r.notes))];
+    return { key, who: main.who, main, usage, reset: main.reset, state: main.state, tone: main.tone, details, notes };
   });
 }
 
@@ -253,6 +302,15 @@ function AccountCardRow({ c }: { c: AccountCard }) {
           <span>{c.usage}</span>
           <span>{c.reset}</span>
         </div>
+        {c.notes.length ? (
+          <div className="op-pool-notes">
+            {c.notes.map((n) => (
+              <p key={n} className="op-small">
+                {n}
+              </p>
+            ))}
+          </div>
+        ) : null}
       </div>
       <div className="op-pool-side">
         <div className={`op-pool-state op-tone-${c.tone}`}>{c.state}</div>

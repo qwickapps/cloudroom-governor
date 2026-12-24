@@ -17,6 +17,8 @@ export interface ModelLoad {
    */
   paceMaxPriority?: Priority;
   paceReason?: string | null;
+  /** ms until the next check of a forecast hold (the next usage reading); null when unknown. Not a promise that the hold lifts. */
+  paceRetryMs?: number | null;
   /**
    * Points of slack below the stepped pace line of the tightest account window (allowance minus
    * used). Null when no account window with a known length applies.
@@ -156,7 +158,7 @@ export function admit(policy: ModelPolicy, load: ModelLoad, now = 0): Admission 
     tighten(0, 'pace', `${load.slackLabel ?? 'usage'} window is at ${round1(load.slackUsed ?? 0)}%, past its pace line and the reserve; only P0 starts`, null);
   }
   const pace = load.paceMaxPriority ?? 3;
-  if (pace < st.max) tighten(pace, 'pace', load.paceReason ?? 'usage pace too high', null);
+  if (pace < st.max) tighten(pace, 'pace', load.paceReason ?? 'usage pace too high', load.paceRetryMs ?? null);
   if (st.max === 0) return held(st.kind ?? 'budget', st.reason ?? 'held', st.retry, p0, p0Kind);
 
   const interval = policy.min_launch_interval_ms * (load.intervalFactor ?? 1);
