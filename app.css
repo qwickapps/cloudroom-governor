@@ -2147,3 +2147,12 @@
   overflow-wrap: anywhere;
   text-align: left;
 }
+
+.op-reset {
+  padding: 12px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--op-border);
+}
+.op-reset-now {
+  border-color: var(--op-warn);
+}

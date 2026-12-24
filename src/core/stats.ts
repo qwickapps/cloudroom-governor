@@ -2,7 +2,8 @@ import { nameMachines } from './machines.js';
 import { admit, allows, slotRoom } from './admission.js';
 import type { GovernorCore } from './governor.js';
 import { governsProvider, listPolicies } from './policies.js';
-import { accountDayBurn, type QuotaView } from './quota.js';
+import { accountDayBurn, quotaView, type QuotaView } from './quota.js';
+import { resetAdvice, resetHook } from './resets.js';
 import { getSettings } from './settings.js';
 import type { DB } from './schema.js';
 import { getSource, sourceOf } from './upstreams.js';
@@ -89,8 +90,27 @@ export interface ThreadRow {
   model: string | null;
 }
 
+/** A usage reset as the page shows it, with what Optimus advises about it now. */
+export interface ResetRow {
+  id: string;
+  account: string;
+  expiresAt: number;
+  note: string | null;
+  usedAt: number | null;
+  /** push: pacing is off, work uses the quota; use_now: press the reset; used, expired, off. */
+  state: 'push' | 'use_now' | 'used' | 'expired' | 'off';
+  why: string;
+  howTo: string;
+  /** Whether Optimus can press it itself (a provider hook with a supported way). */
+  automatic: boolean;
+}
+
 export interface StatusSnapshot {
   generatedAt: number;
+  /** Usage resets entered, newest expiry last; used or expired ones for a day after. */
+  resets: ResetRow[];
+  /** Accounts a reset can be entered for (those Optimus reads usage of). */
+  resetAccounts: string[];
   policies: PolicyStats[];
   running: ThreadRow[];
   waiting: ThreadRow[];
@@ -265,8 +285,27 @@ export function snapshot(gov: GovernorCore, opts: { eventsLimit?: number; hostPr
     returnTicks: r.return_ok_ticks,
   }));
 
+  const resets: ResetRow[] = settings.usage_resets
+    .filter((r) => (r.usedAt ?? r.expiresAt) > now - 24 * 3_600_000)
+    .sort((a, b) => a.expiresAt - b.expiresAt)
+    .map((r) => {
+      const hook = resetHook(r.account);
+      const base = { ...r, howTo: hook.howTo, automatic: !!hook.trigger };
+      if (r.usedAt !== null) return { ...base, state: 'used' as const, why: 'Used. Pacing is back on for this account.' };
+      if (r.expiresAt <= now) return { ...base, state: 'expired' as const, why: 'Expired before it was used.' };
+      if (!settings.use_resets) return { ...base, state: 'off' as const, why: 'Using quota fully for resets is off in Settings, so this account is paced as usual.' };
+      const view = quotaView(db, r.account, now, settings);
+      const w = view.state === 'ok' ? view.windows.reduce<{ label: string; used: number } | null>((m, x) => (!m || x.used > m.used ? { label: x.label, used: x.used } : m), null) : null;
+      return { ...base, ...resetAdvice(r, w, now, settings) };
+    });
+  // Accounts by provider id: one read on another machine (claude-code@host_…) is the same kind of
+  // account, and a reset entered for the provider covers it too (openReset).
+  const resetAccounts = [...new Set((db.prepare(`SELECT provider FROM quota_state ORDER BY provider`).all() as { provider: string }[]).map((r) => r.provider.split('@')[0]!))];
+
   return {
     generatedAt: now,
+    resets,
+    resetAccounts,
     policies,
     running,
     waiting,

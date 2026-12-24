@@ -1,3 +1,4 @@
+import { UsageResets } from './Resets.js';
 import type { ChangeRecord } from '../core/changes.js';
 import { modelLabel, providerLabel, PRIORITY_NAMES, shortTitle } from '../core/labels.js';
 import type { PolicyStats, StatusSnapshot, ThreadRow } from '../core/stats.js';
@@ -283,6 +284,14 @@ export function headline(snap: StatusSnapshot, rows: AccountRow[], pending: numb
       `${acct} is the busiest account this week at ${usedPct(busiest.used)}${busiest.forecast !== null ? `, and at this pace it ends the week near ${usedPct(Math.min(busiest.forecast, 1.5))}` : ''}.`,
     );
   }
+  // A usage reset changes the story: its account isn't paced, and using it may be what's needed.
+  const now = (snap.resets ?? []).filter((r) => r.state === 'use_now');
+  const pushing = (snap.resets ?? []).filter((r) => r.state === 'push');
+  if (pushing.length) parts.push(`Pacing is off for ${[...new Set(pushing.map((r) => providerLabel(r.account)))].join(' and ')} while its usage reset is available.`);
+  if (now.length) {
+    parts.push(`Use the ${[...new Set(now.map((r) => providerLabel(r.account)))].join(' and ')} usage reset now.`);
+    return { status: 'Use your usage reset', tone: 'warn', title, lead: parts.join(' ') };
+  }
   parts.push(pending ? `${count(pending, 'change')} ${pending === 1 ? 'waits' : 'wait'} for your OK.` : bad ? 'Nothing needs you yet, but it may run out early.' : 'Nothing needs you.');
   return { status, tone, title, lead: parts.join(' ') };
 }
@@ -313,6 +322,8 @@ export function Overview({ go }: { go: Go }) {
           <p className="op-lead">{h.lead}</p>
         </div>
       </section>
+
+      <UsageResets resets={snap.resets ?? []} accounts={snap.resetAccounts ?? []} onChange={status.reload} />
 
       <Card label="op-acc-h">
         <div className="op-between" style={{ marginBottom: 18 }}>

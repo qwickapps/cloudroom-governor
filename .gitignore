@@ -8,3 +8,4 @@ coverage/
 .e2e-tmp/
 .a11y/
 node_modules
+a11y-shots/

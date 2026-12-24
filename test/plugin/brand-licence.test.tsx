@@ -70,7 +70,7 @@ describe('licence (#33)', () => {
 
   it('nothing still calls it proprietary, closed source or all rights reserved', () => {
     // CHANGELOG keeps its history (earlier builds did ship under a private licence) and says what changed.
-    expect(read('CHANGELOG.md').split('\n## ')[1]).toMatch(/PolyForm Shield 1\.0\.0/);
+    expect(read('CHANGELOG.md').split('\n## ').find((x) => x.startsWith('1.1.0'))).toMatch(/PolyForm Shield 1\.0\.0/);
     const files = ['LICENSE', 'LICENSE-POLYFORM-SHIELD.txt', 'README.md', 'PLUGIN_OVERVIEW.md', '.npmignore', 'src/ui/brand/legal.ts', 'src/ui/brand/brand-info.ts', ...readdirSync(join(root, 'docs')).map((f) => `docs/${f}`)];
     for (const f of files) if (existsSync(join(root, f))) expect(read(f), f).not.toMatch(/proprietary|all rights reserved|closed source|private licence/i);
   });
