@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.1.3
+
+- **No prompt about model sources.** Overview's "Where … is spent isn't set yet" note is gone. A source Optimus can't place stays as it was, which is the safe choice: its models run when a thread picks them, and Optimus routes no other work there, so no paid spending starts and no limit changes. Settings and Ask still set a source when you want Optimus to route work to it.
+
 ## 1.1.2
 
 - **Optimus decides changes itself.** A change asked for in Ask, or by an agent with `propose`, is applied at once and recorded in History with Undo, instead of waiting for Apply. Only a change that deletes a lane or a preset waits, with the reason and a recommendation. Proposals left from before are settled when the control loop starts: applied when they still validate (recorded as Optimus's), discarded with the reason when they no longer can. Ask reads back what it saved for each thread.
