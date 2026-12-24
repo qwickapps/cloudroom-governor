@@ -6,6 +6,17 @@ export const CHANGELOG: Changelog = {
   "plugin": "usage-governor",
   "entries": [
     {
+      "version": "1.1.3",
+      "date": "2026-12-24",
+      "highlights": [
+        {
+          "kind": "improved",
+          "title": "No prompt about model sources",
+          "body": "Overview no longer asks you where model sources are spent. Until Optimus knows what a source costs, it plays safe on its own: threads that pick its models still run, and it moves no other work there, so nothing is spent without someone choosing it. Say what a source is in Settings or in Ask, and Optimus routes work to it too."
+        }
+      ]
+    },
+    {
       "version": "1.1.2",
       "date": "2026-12-24",
       "highlights": [
