@@ -13,7 +13,7 @@ export interface MachinesRead {
 /** Cloudroom's machines and what each can run, read through Optimus (cached for a minute). */
 export function useMachines() {
   const rpc = useGov();
-  return useLive(async () => (await rpc.call('machines.catalog', {})) as MachinesRead, [rpc], 60_000);
+  return useLive(async () => (await rpc.call('machines.catalog', {})) as MachinesRead, [rpc], 60_000, 'machines.catalog');
 }
 
 interface Row {
@@ -173,7 +173,7 @@ export function Machines({ go, selected }: { go: Go; selected: string | null }) 
         <h1 className="op-h1-sm">Machines</h1>
         <p className="op-lead">Find capacity that can take work now, see why something can't, and how to fix it. From Cloudroom's own lists; looking here changes nothing, and Optimus installs and signs in nothing.</p>
       </div>
-      <ErrorNote error={error ?? (read.error && read.data ? `Last refresh failed: ${read.error}` : null)} />
+      <ErrorNote error={error ?? (read.error && read.data && read.cachedAt === null ? `Last refresh failed: ${read.error}` : null)} />
       {read.data ? (
         <>
           <FindCapacity machines={read.data.machines} />

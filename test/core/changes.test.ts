@@ -2,7 +2,7 @@
 // proposal waits for Apply; the log pages and filters; Ask turns words into a proposal only.
 import { describe, expect, it } from 'vitest';
 import { ask, context, type Complete } from '../../src/core/ask.js';
-import { applyNew, applyProposed, ChangeError, describe as describeOps, discard, forecast, listChanges, propose, undo } from '../../src/core/changes.js';
+import { applyNew, applyProposed, ChangeError, describe as describeOps, discard, forecast, getChange, listChanges, propose, settlePending, undo } from '../../src/core/changes.js';
 import { laneLabel, modelLabel, providerLabel } from '../../src/core/labels.js';
 import { queryLogs } from '../../src/core/logs.js';
 import { getPolicy } from '../../src/core/policies.js';
@@ -162,12 +162,34 @@ describe('Ask', () => {
     expect(prompt).toContain('lane local-qwen');
   });
 
-  it('turns a request into a proposal that waits for Apply', async () => {
+  it('decides a request itself: applies it at once, with its undo (Raaj, Dec 24: "AI first plugins that must be smart enough to make decisions autonomously")', async () => {
     const { core } = setup();
-    const complete: Complete = async () => ({ reply: 'Done as a proposal.', threadId: null, change: { title: 'More Qwen room', tradeoff: 'More load on the Mac.', ops: [{ kind: 'policy', json: '{"input":{"id":"local-qwen","max_concurrent":8}}' }] } });
+    const complete: Complete = async () => ({ reply: 'Done.', threadId: null, change: { title: 'More Qwen room', tradeoff: 'More load on the Mac.', ops: [{ kind: 'policy', json: '{"input":{"id":"local-qwen","max_concurrent":8}}' }] } });
     const a = await ask(core, complete, 'give qwen more room');
-    expect(a.change).toMatchObject({ status: 'proposed', title: 'More Qwen room', note: 'More load on the Mac.', source: 'Ask' });
+    expect(a.change).toMatchObject({ status: 'applied', title: 'More Qwen room', note: 'More load on the Mac.', source: 'Ask', canUndo: true });
+    expect(getPolicy(core.db, 'local-qwen')!.max_concurrent).toBe(8);
+    await undo(core, a.change!.id);
     expect(getPolicy(core.db, 'local-qwen')!.max_concurrent).toBe(4);
+  });
+
+  it('keeps a change that deletes a lane or preset waiting, with the reason and a recommendation', async () => {
+    const { core } = setup();
+    const complete: Complete = async () => ({ reply: 'Ok.', threadId: null, change: { title: 'Drop the Qwen lane', tradeoff: '', ops: [{ kind: 'policyDelete', json: '{"id":"local-qwen"}' }] } });
+    const a = await ask(core, complete, 'remove qwen');
+    expect(a.change).toMatchObject({ status: 'proposed', note: expect.stringMatching(/Waits for you because it deletes the lane "local-qwen"\. I recommend/) });
+    expect(getPolicy(core.db, 'local-qwen')).not.toBeNull();
+  });
+
+  it('settles proposals from before: applies what it may decide, drops what no longer checks out, keeps deletes', async () => {
+    const { core } = setup();
+    const ok = propose(core, { title: 'More room', ops: [{ kind: 'policy', input: { id: 'local-qwen', max_concurrent: 6 } as never }], who: 'agent', source: 'an agent' });
+    const del = propose(core, { title: 'Delete', ops: [{ kind: 'policyDelete', id: 'local-qwen' }], who: 'agent', source: 'an agent' });
+    core.db.prepare(`INSERT INTO changes (at, title, who, source, status, ops) VALUES (?, 'Old', 'agent', 'an agent', 'proposed', ?)`).run(1, JSON.stringify([{ kind: 'threadPriority', threadId: 'gone', priority: 1 }]));
+    expect(await settlePending(core)).toBe(2);
+    expect(getChange(core, ok.id)).toMatchObject({ status: 'applied', who: 'optimus' });
+    expect(getChange(core, del.id)!.status).toBe('proposed');
+    expect(getPolicy(core.db, 'local-qwen')!.max_concurrent).toBe(6);
+    expect((listChanges(core, { status: ['discarded'] }).changes[0]!.note ?? '')).toMatch(/Optimus dropped it/);
   });
 
   it('says so when the model proposes something it cannot check', async () => {

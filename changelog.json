@@ -2,6 +2,22 @@
   "plugin": "usage-governor",
   "entries": [
     {
+      "version": "1.1.2",
+      "date": "2026-12-24",
+      "highlights": [
+        {
+          "kind": "improved",
+          "title": "Optimus decides changes itself",
+          "body": "A change you or an agent ask for is applied at once and recorded in History, where Undo puts it back. Only deleting a lane or a preset waits for you, with a plain reason and a recommendation. Changes that were waiting from before resolve themselves when Optimus starts: it applies the ones that still make sense and drops the ones that no longer can."
+        },
+        {
+          "kind": "improved",
+          "title": "Pages open at once",
+          "body": "Each page draws the last view you saw right away, from this browser, and refreshes it in the background with a thin progress bar under the header. If a refresh fails, a line says how old the view is, and Optimus keeps trying. Long thread lists draw their first families first."
+        }
+      ]
+    },
+    {
       "version": "1.1.1",
       "date": "2026-12-24",
       "highlights": [

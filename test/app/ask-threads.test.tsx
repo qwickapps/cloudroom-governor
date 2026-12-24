@@ -11,7 +11,7 @@ import { backend, open } from './backend.js';
 afterEach(() => cleanup());
 
 describe('Ask names threads (#34)', () => {
-  it('asks which one, asks again with the pick, shows the comparison, and reads back what Apply saved', async () => {
+  it('asks which one, asks again with the pick, shows the comparison, applies it at once and reads back what was saved', async () => {
     const prompts: string[] = [];
     const complete: Complete = async (a) => {
       prompts.push(a.prompt);
@@ -48,7 +48,7 @@ describe('Ask names threads (#34)', () => {
     expect(within(table).getByRole('rowheader', { name: 'Runs on' }).closest('tr')!.textContent).toMatch(/opencode:qwen3-coder-30b/);
     // The change card names the thread, though Optimus never saw it start.
     expect(within(dock).getAllByText(/^Wall E Lead: (priority|preset)$/).length).toBe(2);
-    fireEvent.click(within(dock).getByRole('button', { name: 'Apply change' }));
+    expect(within(dock).queryByRole('button', { name: 'Apply change' })).toBeNull();
     await waitFor(() => expect(within(dock).getByTestId('change-readback').textContent).toMatch(/Saved: Wall E Lead is Normal priority, preset Smart\./));
   });
 });

@@ -393,7 +393,7 @@ describe('room-cli usage-governor', () => {
     expect(await harness.callRpc('pools', null)).toMatchObject({ pools: expect.arrayContaining([expect.objectContaining({ key: 'local:local-qwen' })]) });
   });
 
-  it('shows the log, lets an agent propose a change that waits, and keeps undo for the operator', async () => {
+  it('shows the log, applies a change an agent makes at once, and keeps undo for the operator', async () => {
     const { harness, dispatch } = await plugin();
     await dispatch('t1');
     const logs = await harness.runCli(['logs', '--group', 'starts']);
@@ -402,12 +402,13 @@ describe('room-cli usage-governor', () => {
     const inThread = { threadId: 't1', projectId: 'proj' };
     const p = await harness.runCli(['propose', '--title', 'More Qwen room', '--ops', '[{"kind":"policy","input":{"id":"local-qwen","max_concurrent":6}}]', '--why', 'faster docs'], inThread);
     expect(p.exitCode).toBe(0);
-    expect(p.stdout).toContain('waits on the Optimus page');
-    expect(JSON.parse((await harness.runCli(['policy', 'show', 'local-qwen'])).stdout)).toMatchObject({ max_concurrent: 4 });
-    const list = (await harness.callRpc('changes.list', { status: ['proposed'] })) as { changes: { id: number; who: string }[] };
-    expect(list.changes[0]).toMatchObject({ who: 'agent' });
-    expect(await harness.callRpc('changes.apply', { id: list.changes[0]!.id })).toMatchObject({ ok: true });
+    expect(p.stdout).toMatch(/^Applied #\d+: More Qwen room/);
     expect(JSON.parse((await harness.runCli(['policy', 'show', 'local-qwen'])).stdout)).toMatchObject({ max_concurrent: 6 });
+    const list = (await harness.callRpc('changes.list', { status: ['applied'] })) as { changes: { id: number; who: string }[] };
+    expect(list.changes[0]).toMatchObject({ who: 'agent' });
+    // A delete waits for the owner.
+    const d = await harness.runCli(['propose', '--title', 'Drop the lightweight preset', '--ops', '[{"kind":"presetDelete","id":"lightweight"}]'], inThread);
+    expect(d.stdout).toContain('waits on the Optimus page');
     expect((await harness.runCli(['undo', String(list.changes[0]!.id)], inThread)).exitCode).not.toBe(0);
     expect((await harness.runCli(['undo', String(list.changes[0]!.id)])).exitCode).toBe(0);
     expect(JSON.parse((await harness.runCli(['policy', 'show', 'local-qwen'])).stdout)).toMatchObject({ max_concurrent: 4 });

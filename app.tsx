@@ -16,7 +16,7 @@ import { Presets } from './src/ui/Presets.js';
 import { SettingsPage } from './src/ui/SettingsPage.js';
 import { OPTIMUS, OPTIMUS_LEGAL, OptimusMark } from './src/ui/product.js';
 import { LegalPage } from './src/ui/brand/LegalPage.js';
-import { useGov, useHostTheme, useLive, usePanelBox, type Go, type PanelBox } from './src/ui/shared.js';
+import { RefreshLine, useGov, useHostTheme, useLive, usePanelBox, type Go, type PanelBox } from './src/ui/shared.js';
 import { Threads } from './src/ui/Threads.js';
 import { Machines } from './src/ui/Machines.js';
 import { shortTitle } from './src/core/labels.js';
@@ -124,6 +124,7 @@ function Shell({ subPath, parts }: { subPath: string; parts: OpParts }) {
     },
     [rpc],
     20_000,
+    'shell.counts',
   );
   const [askOpen, setAskOpen] = useState(false);
   const [pending, setPending] = useState<string | null>(null);
@@ -212,6 +213,7 @@ function Shell({ subPath, parts }: { subPath: string; parts: OpParts }) {
               Ask Optimus
             </button>
           </div>
+          <RefreshLine />
         </header>
         {page}
         <div className="op-footer-wrap">
