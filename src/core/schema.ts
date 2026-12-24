@@ -429,6 +429,86 @@ export const MIGRATIONS: string[] = [
   `ALTER TABLE key_turns ADD COLUMN tokens INTEGER NOT NULL DEFAULT 0`,
   `ALTER TABLE key_turns ADD COLUMN price REAL`,
   `ALTER TABLE key_turns ADD COLUMN reserve REAL`,
+  // Auto presets: a preset keeps its own list (manual) or has its lanes maintained from the catalogs (auto), with ordered
+  // overrides first and exclusions removed. Seeded presets nobody has edited since (updated_at 0) become auto; edited or
+  // custom ones stay manual.
+  `ALTER TABLE presets ADD COLUMN mode TEXT NOT NULL DEFAULT 'manual'`,
+  `ALTER TABLE presets ADD COLUMN auto_order TEXT NOT NULL DEFAULT ''`,
+  `ALTER TABLE presets ADD COLUMN auto_exclude TEXT NOT NULL DEFAULT ''`,
+  `UPDATE presets SET mode = 'auto' WHERE id IN ('super-smart', 'smart', 'average', 'lightweight') AND updated_at = 0`,
+  // Every read of a provider's model list on a machine: ok, empty or failed. Only an ok read can retire a model.
+  `CREATE TABLE IF NOT EXISTS catalog_reads (
+    provider TEXT NOT NULL,
+    host TEXT NOT NULL DEFAULT '',
+    at INTEGER NOT NULL,
+    status TEXT NOT NULL,
+    models INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (provider, host)
+  )`,
+  // Local aggregate outcomes per model id and task type, in daily buckets (counts only: no prompts, titles or secrets).
+  `CREATE TABLE IF NOT EXISTS model_outcomes (
+    provider TEXT NOT NULL,
+    model TEXT NOT NULL,
+    task TEXT NOT NULL,
+    day INTEGER NOT NULL,
+    completed INTEGER NOT NULL DEFAULT 0,
+    failed_model INTEGER NOT NULL DEFAULT 0,
+    excluded_policy INTEGER NOT NULL DEFAULT 0,
+    excluded_other INTEGER NOT NULL DEFAULT 0,
+    fb_up INTEGER NOT NULL DEFAULT 0,
+    fb_down INTEGER NOT NULL DEFAULT 0,
+    tests_pass INTEGER NOT NULL DEFAULT 0,
+    tests_fail INTEGER NOT NULL DEFAULT 0,
+    review_ok INTEGER NOT NULL DEFAULT 0,
+    review_changes INTEGER NOT NULL DEFAULT 0,
+    max_context INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (provider, model, task, day)
+  )`,
+  // The one reroute per thread and target: the guard that stops a stale message from bouncing a thread forever.
+  `CREATE TABLE IF NOT EXISTS reroute_guard (
+    thread_id TEXT PRIMARY KEY,
+    target TEXT NOT NULL,
+    count INTEGER NOT NULL,
+    first_at INTEGER NOT NULL,
+    last_at INTEGER NOT NULL,
+    stuck INTEGER NOT NULL DEFAULT 0
+  )`,
+  // The longest run of consecutive completed turns seen on one thread for one model (a lower bound: earlier history is unknown),
+  // kept apart from peak tokens and from quality.
+  `ALTER TABLE model_outcomes ADD COLUMN max_streak INTEGER NOT NULL DEFAULT 0`,
+  `CREATE TABLE IF NOT EXISTS thread_streaks (
+    thread_id TEXT PRIMARY KEY,
+    provider TEXT NOT NULL,
+    model TEXT NOT NULL,
+    run INTEGER NOT NULL
+  )`,
+  // Who reported which quality signal for which turn, so a repeat is counted once and one reporter cannot flood a model.
+  `CREATE TABLE IF NOT EXISTS outcome_reports (
+    thread_id TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    ref TEXT NOT NULL,
+    reporter TEXT NOT NULL,
+    provider TEXT NOT NULL,
+    model TEXT NOT NULL,
+    at INTEGER NOT NULL,
+    PRIMARY KEY (thread_id, kind, ref)
+  )`,
+  // What a catalog says about a model beyond context and vision, and the operator's correction of its grade.
+  `ALTER TABLE model_caps ADD COLUMN parameters TEXT`,
+  `ALTER TABLE model_caps ADD COLUMN creator TEXT`,
+  `CREATE TABLE IF NOT EXISTS model_grades (
+    provider TEXT NOT NULL,
+    model TEXT NOT NULL,
+    grade TEXT NOT NULL,
+    at INTEGER NOT NULL,
+    PRIMARY KEY (provider, model)
+  )`,
+  // The lane each thread was last let run on (a held or moved message never changes it): outcomes and reports are about it.
+  `CREATE TABLE IF NOT EXISTS last_admitted (
+    thread_id TEXT PRIMARY KEY,
+    provider TEXT,
+    model TEXT
+  )`,
 ];
 
 /** One policy as seeded. */

@@ -18,6 +18,8 @@ import { applyNew, applyProposed, ChangeError, describe, discard, forecast, list
 import { explainThread, laneOpen, modelChoices, pools, simulate, type Change } from './src/core/insight.js';
 import { PRIORITY_NAMES, shortTitle } from './src/core/labels.js';
 import { listSources, SOURCE_KINDS, sourceLabel, sourceOf } from './src/core/upstreams.js';
+import { SIGNAL_KINDS } from './src/core/auto.js';
+import { gradeCatalog, type GradeFilter } from './src/core/grades.js';
 import { KEY_SECRET_SLOTS, estimateReading, fingerprint, getKey, getReading, keyStatus, listKeys, readOpenRouterKey, saveReading, type FetchLike, type KeyReading } from './src/core/keys.js';
 import { listRoutes } from './src/core/routes.js';
 import { LOG_GROUPS, queryLogs } from './src/core/logs.js';
@@ -35,7 +37,7 @@ import {
   PolicyError,
   upsertPolicy,
 } from './src/core/policies.js';
-import { MIGRATIONS, seedPolicies, type SeedPolicy } from './src/core/schema.js';
+import { type DB, MIGRATIONS, seedPolicies, type SeedPolicy } from './src/core/schema.js';
 import { DEFAULT_SETTINGS, getSettings, parseSettingValue, SETTING_KEYS, SettingsError, updateSettings } from './src/core/settings.js';
 import { snapshot } from './src/core/stats.js';
 import { PRIORITY_LABELS, ROLES, type Priority, type Role } from './src/core/types.js';
@@ -118,11 +120,20 @@ export const rpcContract = defineRpcContract({
         needs: z.string().optional(),
         step_down: z.string().nullable().optional(),
         position: z.number().int().optional(),
+        mode: z.enum(['auto', 'manual']).optional(),
+        auto_order: z.string().optional(),
+        auto_exclude: z.string().optional(),
       })
       .strict(),
     output: z.any(),
   },
   'presets.delete': { input: z.object({ id: z.string() }).strict(), output: resultSchema },
+  // Read-only: each preset's mode and lanes with why each is there, local outcome counts, and the catalog reads behind them.
+  'auto.view': { input: z.null(), output: z.any() },
+  // Read-only: the whole catalog graded (with the basis, context and which presets could route to each), filtered and sorted.
+  'catalog.grades': { input: z.object({ grade: z.enum(['super-smart', 'smart', 'average', 'lightweight', 'ungraded']).nullable().optional(), provider: z.string().nullable().optional(), query: z.string().max(80).nullable().optional(), minContext: z.number().int().min(0).nullable().optional(), sort: z.enum(['context', 'grade', 'name']).optional(), offset: z.number().int().min(0).optional(), limit: z.number().int().min(1).max(200).optional() }).strict(), output: z.any() },
+  'grades.set': { input: z.object({ provider: z.string().min(1), model: z.string().min(1), grade: z.enum(['super-smart', 'smart', 'average', 'lightweight']).nullable() }).strict(), output: resultSchema },
+  'outcomes.record': { input: z.object({ threadId: z.string().min(1), kind: z.enum(SIGNAL_KINDS) }).strict(), output: resultSchema },
   recheck: { input: z.null(), output: resultSchema },
   // Read-only: the account pools, why a thread waits, and what a change would do (nothing applies).
   pools: { input: z.null(), output: z.any() },
@@ -338,7 +349,7 @@ export function sdkPort(bb: RoomPluginApi, clock: Clock = systemClock): Cloudroo
     },
     async models(providerId) {
       const r = (await bb.sdk.providers.models({ providerId })) as {
-        models?: { model: string; displayName?: string; isDefault?: boolean; modelInfo?: { vision?: boolean; contextWindow?: number }; localOnly?: boolean; supportedReasoningEfforts?: { reasoningEffort: string }[] }[];
+        models?: { model: string; displayName?: string; isDefault?: boolean; parameterCount?: string; modelInfo?: { vision?: boolean; contextWindow?: number; parameters?: string; creator?: string }; localOnly?: boolean; supportedReasoningEfforts?: { reasoningEffort: string }[] }[];
       };
       return (r.models ?? []).map(
         (m): CatalogModel => ({
@@ -347,6 +358,8 @@ export function sdkPort(bb: RoomPluginApi, clock: Clock = systemClock): Cloudroo
           isDefault: m.isDefault ?? null,
           vision: m.modelInfo?.vision ?? null,
           contextWindow: m.modelInfo?.contextWindow ?? null,
+          parameters: m.modelInfo?.parameters ?? m.parameterCount ?? null,
+          creator: m.modelInfo?.creator ?? null,
           localOnly: m.localOnly ?? null,
           efforts: (m.supportedReasoningEfforts ?? []).map((e) => e.reasoningEffort),
         }),
@@ -387,6 +400,13 @@ export function sdkPort(bb: RoomPluginApi, clock: Clock = systemClock): Cloudroo
     async latestTurnRequestId(threadId) {
       const rows = await bb.sdk.threads.events.list({ threadId, types: ['client/turn/requested'], order: 'desc', limit: '20' });
       return turnRequestIdFrom(rows);
+    },
+    async contextUsage(threadId) {
+      const rows = (await bb.sdk.threads.events.list({ threadId, types: ['thread/contextWindowUsage/updated'], order: 'desc', limit: '1' })) as { data?: { contextWindowUsage?: { snapshot?: { categories?: { kind?: string; tokens?: number }[] } } } }[];
+      const cats = rows[0]?.data?.contextWindowUsage?.snapshot?.categories;
+      if (!Array.isArray(cats)) return null;
+      const used = cats.filter((c) => c.kind === 'used' && typeof c.tokens === 'number').reduce((n, c) => n + (c.tokens ?? 0), 0);
+      return used > 0 ? used : null;
     },
     async turnWaitingOn(threadId) {
       const [thread, pending] = await Promise.all([bb.sdk.threads.get({ threadId }), bb.sdk.threads.interactions.list({ threadId })]);
@@ -664,6 +684,8 @@ export interface PluginOptions {
   complete?: Complete | null;
   /** The policies a new install starts with (tests seed an example fleet). Default: SEED_POLICIES. */
   seedPolicies?: readonly SeedPolicy[];
+  /** Tests only: fixture rows written once the database is open (catalog reads, outcome counts). */
+  seed?: (db: DB) => void;
 }
 
 /** Cloudroom's one-shot JSON completion, when this host offers it. */
@@ -690,6 +712,8 @@ export const WRITE_RPCS: Record<string, string> = {
   'threads.setPreset': "Changing a thread's preset",
   'threads.chooseModel': "Changing a thread's model",
   'models.tag': 'Tagging a model',
+  'grades.set': 'Correcting a model\'s grade',
+  'outcomes.record': 'Recording feedback or a verified result for a model',
   'presets.upsert': 'Changing a preset',
   'presets.delete': 'Deleting a preset',
   'changes.apply': 'A change',
@@ -773,6 +797,7 @@ export function createPlugin(options: PluginOptions = {}) {
     const db = bb.storage.database();
     bb.storage.migrate(db, MIGRATIONS);
     seedPolicies(db, clock.now(), options.seedPolicies);
+    options.seed?.(db);
     const port = options.port ? options.port(bb) : sdkPort(bb, clock);
     async function descendants(threadId: string) {
       const r = await bb.sdk.threads.experimental_listDescendants({ threadIds: [threadId], includeArchived: true, includeHidden: true });
@@ -1132,6 +1157,26 @@ export function createPlugin(options: PluginOptions = {}) {
         await core.recheck();
         changed();
         return { ok: true, error: null };
+      },
+      'auto.view': () => core.autoView(),
+      'catalog.grades': (f) => gradeCatalog(db, f as GradeFilter),
+      'grades.set': async ({ provider, model, grade }) => {
+        try {
+          await fromPage(`Set the grade of ${model}`, [{ kind: 'modelGrade', provider, model, grade }]);
+          return { ok: true, error: null };
+        } catch (err) {
+          if (err instanceof ChangeError) return { ok: false, error: err.message };
+          throw err;
+        }
+      },
+      'outcomes.record': async ({ threadId, kind }) => {
+        try {
+          const r = await core.recordOutcomeSignal(threadId, kind, 'operator');
+          changed();
+          return r.result === 'recorded' ? { ok: true, error: null } : { ok: false, error: 'That result is already recorded for this thread\'s latest turn.' };
+        } catch (err) {
+          return { ok: false, error: msg(err) };
+        }
       },
       'presets.upsert': async (input) => {
         try {
@@ -1778,6 +1823,41 @@ export function buildCli(bb: RoomPluginApi, core: GovernorCore, clock: Clock, ho
             throw err;
           }
           return { exitCode: 0, stdout: `deleted ${positionals.id}\n` };
+        },
+      }),
+      outcome: cliCommand({
+        summary: 'Record operator feedback or a verified test/review result for the model a thread ran on (counts only, no text is kept)',
+        positionals: [
+          { name: 'thread', description: 'Thread id the result is about', required: true },
+          { name: 'kind', description: `One of ${SIGNAL_KINDS.join(', ')}`, required: true },
+        ] as const,
+        async run({ positionals }, ctx) {
+          const kind = positionals.kind as (typeof SIGNAL_KINDS)[number];
+          if (!(SIGNAL_KINDS as readonly string[]).includes(kind)) throw new PluginCliError(`kind is one of ${SIGNAL_KINDS.join(', ')}`, { code: 'invalid_kind' });
+          // A thread may report a verified test or review of another thread, never praise (or blame) itself or give feedback.
+          if (ctx.threadId) {
+            if (kind.startsWith('feedback')) operatorOnly(ctx, 'Operator feedback');
+            if (positionals.thread === ctx.threadId) operatorOnly(ctx, 'A result about its own work');
+            // And only about work it started: a thread cannot score a thread it has no part in.
+            let up: string | null = positionals.thread;
+            let startedIt = false;
+            for (let depth = 0; up && depth < 8 && !startedIt; depth++) {
+              const got = (await bb.sdk.threads.get({ threadId: up }).catch(() => null)) as { parentThreadId?: string | null } | null;
+              const parent: string | null = got?.parentThreadId ?? null;
+              startedIt = parent === ctx.threadId;
+              up = parent;
+            }
+            if (!startedIt) operatorOnly(ctx, 'A result about a thread it did not start');
+          }
+          try {
+            const r = await core.recordOutcomeSignal(positionals.thread, kind, ctx.threadId ?? 'operator');
+            if (r.result === 'duplicate') return { exitCode: 0, stdout: `already recorded: ${kind} for this turn of ${positionals.thread} counts once\n` };
+            if (r.result === 'capped') throw new PluginCliError(`this thread already added the most reports allowed today for ${r.provider}:${r.model}`, { code: 'rate_limited' });
+            return { exitCode: 0, stdout: `recorded ${kind} for ${r.provider}:${r.model} (${r.task})\n` };
+          } catch (err) {
+            if (err instanceof PluginCliError) throw err;
+            throw new PluginCliError(msg(err), { code: 'no_model' });
+          }
         },
       }),
       'thread-preset': cliCommand({

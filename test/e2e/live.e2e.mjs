@@ -792,6 +792,60 @@ try {
       check(`${where}: no page errors`, errors.length === 0, errors.join(' | '));
       await page.close();
     }
+
+  // Auto presets (Presets page): lanes kept up to date from the catalog, ranked by local counts, with fixtures only.
+  for (const [w, h] of [
+    [1280, 900],
+    [390, 844],
+  ])
+    for (const theme of ['light', 'dark']) {
+      const where = `Auto presets ${w}px ${theme}`;
+      const day = Math.floor(Date.now() / 86_400_000);
+      current = await backend({
+        claudeModels: true,
+        seed: (db) => {
+          const put = db.prepare(`INSERT INTO model_outcomes (provider, model, task, day, completed, failed_model, excluded_policy, excluded_other, fb_up, fb_down, tests_pass, tests_fail, review_ok, review_changes, max_context) VALUES (?, ?, 'worker', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+          put.run('codex', 'gpt-6-astra', day, 31, 1, 2, 5, 4, 1, 9, 1, 3, 0, 150000);
+          put.run('claude-code', 'claude-sonnet-5-6', day, 6, 0, 0, 1, 1, 0, 2, 0, 0, 0, 90000);
+          db.prepare(`INSERT OR REPLACE INTO model_caps (provider, model, in_catalog, context_window) VALUES ('claude-code', 'claude-opus-5-5', 1, 1000000), ('claude-code', 'claude-sonnet-5-6', 1, 200000), ('claude-code', 'claude-haiku-5-5', 1, 200000), ('codex', 'gpt-6-astra', 1, 400000)`).run();
+          const big = [];
+          for (let i = 0; i < 300; i++) big.push({ model: `vendor/family${i % 30}-v${1 + Math.floor(i / 30)}${i % 2 ? '-70b' : ''}`, contextWindow: [4096, 128000, 1000000][i % 3], parameters: i % 2 ? '70B' : null });
+          const ins = db.prepare(`INSERT OR REPLACE INTO model_caps (provider, model, in_catalog, context_window, parameters) VALUES ('hub', ?, 1, ?, ?)`);
+          for (const m of big) ins.run(m.model, m.contextWindow, m.parameters);
+          db.prepare(`UPDATE model_outcomes SET max_streak = 11 WHERE provider = 'codex'`).run();
+          db.prepare(`INSERT OR REPLACE INTO catalog_reads (provider, host, at, status, models) VALUES ('claude-code', '', ?, 'ok', 3), ('codex', '', ?, 'failed', 0)`).run(Date.now() - 120000, Date.now() - 60000);
+        },
+      });
+      const page = await browser.newPage({ viewport: { width: w, height: h } });
+      const errors = [];
+      page.on('pageerror', (e) => errors.push(e.message));
+      await page.goto(`http://127.0.0.1:${port}/test/e2e/live/index.html?path=presets&theme=${theme}`);
+      const smart = page.getByTestId('auto-smart');
+      await smart.waitFor();
+      const text = await smart.innerText();
+      check(`${where}: Smart is Auto and says why its lane is there`, /Auto/.test(text) && /Replaces a retired model/.test(text) && /claude-sonnet-5-5 left the catalog; claude-sonnet-5-6 is its newest same-family model/.test(text));
+      check(`${where}: counts, not completion, and what is unknown`, /31 turns finished \(shown, never scored\)/.test(text) && /Tool use and maximum output: unknown/.test(text) && /Deepest successful turn seen: 150k of 400k advertised tokens \(38%\)/.test(text));
+      const grades = page.getByLabel('Grade counts');
+      await grades.waitFor();
+      check(`${where}: the whole catalog is graded, with an ungraded count`, /\d+ models: .* ungraded/.test(await grades.innerText()));
+      check(`${where}: the longest run of completed turns is shown, as at least`, /Longest run of completed turns on one thread: at least 11/.test(text));
+      await page.getByRole('form', { name: 'Filter models' }).locator('select').first().selectOption('ungraded');
+      await page.getByText(/Basis: no model of the same family/).first().waitFor();
+      check(`${where}: ungraded models say what was missing and that they are never routed to`, /Discovered only: never routed to/.test(await page.getByLabel('Graded models').innerText()));
+      check(`${where}: a failed catalog read is shown as failed, not as a retirement`, /codex could not be read/.test(await page.getByLabel('Catalog reads').innerText()));
+      await page.getByRole('button', { name: 'Edit Smart' }).click();
+      await page.getByLabel(/Mode of smart/).selectOption('manual');
+      await page.getByRole('button', { name: 'Preview the change' }).click();
+      await page.getByLabel('What would change').waitFor();
+      check(`${where}: an edit is previewed before it applies`, /kept up to date from the catalogs → as listed by hand/.test(await page.getByLabel('What would change').innerText()));
+      if (renders) await page.screenshot({ path: `${renders}/50-auto-presets-${w}-${theme}.png`, fullPage: true });
+      await page.addScriptTag({ path: axePath });
+      const violations = await page.evaluate(async () => (await window.axe.run(document.querySelector('[data-testid="optimus-presets"]'), { runOnly: { type: 'tag', values: ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa'] } })).violations.map((v) => `${v.id}:${v.nodes.length}:${v.nodes[0].target.join(' ')}:${(v.nodes[0].any[0]?.message ?? '').slice(0, 90)}`));
+      check(`${where}: axe WCAG A/AA on the page`, violations.length === 0, violations.join(','));
+      check(`${where}: no horizontal overflow`, await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+      check(`${where}: no page errors`, errors.length === 0, errors.join(' | '));
+      await page.close();
+    }
 } finally {
   await browser.close();
   await server.close();

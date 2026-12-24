@@ -11,6 +11,7 @@ import { availabilityWords, useMachines } from './Machines.js';
 import type { MachineCatalog } from '../core/machines.js';
 import { sourceOf as laneSource } from '../core/upstreams.js';
 import { Card, ErrorNote, Loading, Pill, useGov, useLive } from './shared.js';
+import { AutoPresets, CatalogGrades } from './AutoPresets.js';
 
 interface LaneDetail {
   lane: { provider: string; model: string | null };
@@ -246,6 +247,8 @@ export function Presets() {
           ))}
         </div>
       </Card>
+      <AutoPresets />
+      <CatalogGrades />
     </main>
   );
 }
