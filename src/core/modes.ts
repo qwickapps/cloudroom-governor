@@ -16,7 +16,7 @@ export interface ModeRequest {
   mode: PermissionMode | 'flexible';
   /** The mode the parent thread runs in: a ceiling on the child's. Omit when there is no parent. */
   parentMode?: PermissionMode | null;
-  /** The modes the launcher is trusted to start workers in, from its own authorization. Omit for all it asked for. */
+  /** The modes the launcher is trusted to start workers in, from its own authorization. Omit it and Full is not offered: it needs the launcher's say-so. */
   launcherModes?: PermissionMode[] | null;
 }
 
@@ -31,7 +31,9 @@ const rank = (m: PermissionMode) => MODE_ORDER.indexOf(m);
 
 /** The modes the parent and launcher together allow. */
 export function allowedModes(req: ModeRequest): PermissionMode[] {
-  return MODE_ORDER.filter((m) => (!req.parentMode || rank(m) <= rank(req.parentMode)) && (!req.launcherModes || req.launcherModes.includes(m)));
+  // Without the launcher's own list, Full is never assumed; the narrower modes are.
+  const launcher = req.launcherModes ?? MODE_ORDER.filter((m) => m !== 'full');
+  return MODE_ORDER.filter((m) => (!req.parentMode || rank(m) <= rank(req.parentMode)) && launcher.includes(m));
 }
 
 /**
