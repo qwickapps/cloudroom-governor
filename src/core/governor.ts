@@ -68,6 +68,8 @@ export interface ProviderInfo {
   glyph?: string | null;
   /** The logo's colour in light and dark mode, when the provider sets one. */
   tint?: { light: string; dark: string } | null;
+  /** The permission modes the harness supports, when Cloudroom reports them. */
+  modes?: string[] | null;
 }
 
 export interface CloudroomPort {
