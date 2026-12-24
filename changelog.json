@@ -2,6 +2,17 @@
   "plugin": "usage-governor",
   "entries": [
     {
+      "version": "1.1.1",
+      "date": "2026-12-24",
+      "highlights": [
+        {
+          "kind": "new",
+          "title": "Usage resets",
+          "body": "Add a usage reset your provider gave you, such as Claude's free reset, with when it expires. Until you use it, Optimus stops pacing that account so work uses the quota instead of saving it, and tells you when to use the reset: when a window is 90% full, or 30 minutes before it expires. It notices on its own when you have used it."
+        }
+      ]
+    },
+    {
       "version": "1.1.0",
       "date": "2026-12-23",
       "highlights": [

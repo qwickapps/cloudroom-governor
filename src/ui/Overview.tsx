@@ -1,3 +1,4 @@
+import { UsageResets } from './Resets.js';
 import type { ChangeRecord } from '../core/changes.js';
 import { modelLabel, providerLabel, PRIORITY_NAMES, shortTitle } from '../core/labels.js';
 import type { PolicyStats, StatusSnapshot, ThreadRow } from '../core/stats.js';
@@ -313,6 +314,8 @@ export function Overview({ go }: { go: Go }) {
           <p className="op-lead">{h.lead}</p>
         </div>
       </section>
+
+      <UsageResets resets={snap.resets ?? []} accounts={snap.resetAccounts ?? []} onChange={status.reload} />
 
       <Card label="op-acc-h">
         <div className="op-between" style={{ marginBottom: 18 }}>

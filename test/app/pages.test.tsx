@@ -1127,9 +1127,33 @@ describe('settings page', () => {
 // has no layout, so colour contrast is checked here from the theme tokens (test/a11y/contrast.test.ts)
 // and in a real browser by test/e2e/a11y.e2e.mjs, which audits the pages these tests save when
 // A11Y_SNAPSHOT_DIR is set.
+describe('usage resets on the overview (Dec 24)', () => {
+  it('adds a reset, says pacing is off for that account and how to use it, and marks it used', async () => {
+    const b = await backend();
+    await readQuota(b.host);
+    await open('', b);
+    const card = (await screen.findByRole('heading', { level: 2, name: 'Usage resets' })).closest('section')!;
+    fireEvent.click(within(card).getByRole('button', { name: 'Add a reset' }));
+    fireEvent.change(within(card).getByLabelText('Account'), { target: { value: 'codex' } });
+    fireEvent.click(within(card).getByRole('button', { name: 'Add reset' }));
+    await within(card).findByText('Using quota fully', {}, { timeout: 12_000 });
+    expect(within(card).getByText(/doesn't pace this account while the reset is available/)).toBeTruthy();
+    expect(within(card).getByText(/Optimus can't use it for you/)).toBeTruthy();
+    fireEvent.click(within(card).getByRole('button', { name: 'I used it' }));
+    await within(card).findByText('Used', {}, { timeout: 12_000 });
+    const changes = (await b.host.harness.callRpc('changes.list', {})) as { changes: { title: string }[] };
+    expect(changes.changes.map((c) => c.title)).toEqual(expect.arrayContaining([expect.stringMatching(/^Usage reset for codex until/), 'Usage reset for codex used']));
+  }, 30_000);
+});
+
 describe('accessibility (axe, WCAG 2.1 AA)', () => {
   const PAGES: [string, string, ((b: Awaited<ReturnType<typeof backend>>) => Promise<void>)?][] = [
     ['overview', ''],
+    ['usage-reset', ''],
+    ['usage-reset-add', '', async () => {
+      fireEvent.click(await screen.findByRole('button', { name: 'Add a reset' }));
+      await screen.findByLabelText('Expires (your time)');
+    }],
     ['threads', 'threads/d'],
     ['thread-live', 'threads/a'],
     ['machine-preset', 'threads/a', async () => {
@@ -1203,6 +1227,10 @@ describe('accessibility (axe, WCAG 2.1 AA)', () => {
         });
         for (const id of ['a', 'b', 'c', 'd']) await b.dispatch(id, { parent: 'lead' });
         await readQuota(b.host);
+        if (name === 'usage-reset') {
+          await b.rpc['resets.add']({ account: 'codex', expiresAt: Date.now() + 5 * 3_600_000, note: null });
+          await b.rpc['resets.add']({ account: 'codex', expiresAt: Date.now() + 10 * 60_000, note: 'Second one' });
+        }
         if (name === 'machine-preset') {
           await b.rpc['presets.upsert']({ id: 'machines', lanes: 'codex:codex-mini, gateway:litellm/qwen' });
           await b.rpc['threads.setPreset']({ threadId: 'a', preset: 'machines' });
