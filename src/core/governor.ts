@@ -601,6 +601,17 @@ export class GovernorCore {
       // for its route and its paid key.
       const was = this.db.prepare(`SELECT provider, model, host_id, project_id FROM turn_lanes WHERE thread_id = ?`).get(input.threadId) as { provider: string | null; model: string | null; host_id: string | null; project_id: string | null } | undefined;
       const moved = !was || was.provider !== input.providerId || was.model !== input.model || was.host_id !== (input.hostId ?? null) || was.project_id !== (input.projectId ?? null) || !this.keyTurnCovers(input);
+      // Only where preset routing would act: reroute on, a model named, and neither this message nor the thread pinned by a pick.
+      const threadPinned = (this.db.prepare(`SELECT pinned FROM thread_class WHERE thread_id = ?`).get(input.threadId) as { pinned: number } | undefined)?.pinned === 1;
+      if (moved && !input.pinned && !threadPinned && settings.reroute_enabled && input.model !== null) {
+        // A turn is running, so a message on another lane that its thread's preset does not list must not ride along: it waits until the
+        // turn ends and then takes the preset's checks (a move, or a hold). It is not a waiter: the thread is running.
+        const presetId = this.threadPreset(input.threadId);
+        const preset = presetId ? (getPreset(this.db, presetId) ?? null) : null;
+        if (preset && !this.presetCandidates(preset, input.hostId ?? null, undefined, { provider: input.providerId, model: input.model }, input.permissionMode ?? null, input.threadId).some((c) => covers(c.lane, { provider: input.providerId, model: input.model }))) {
+          return { action: 'wait', reason: clipReason(`${REASON_PREFIX}: a turn is running on this thread and this message asks for ${laneName({ provider: input.providerId, model: input.model })}, which ${preset.name} does not list; not started, asking again in 30 s`), sendAt: now + 30_000 };
+        }
+      }
       if (moved) {
         const veto = this.gate(input, priority, now, settings);
         if (veto) return this.routeHold(input, priority, veto, now);
@@ -619,13 +630,26 @@ export class GovernorCore {
       const load = this.load(policy, now, settings, host);
       return { policy, load, adm: admit(policy, load, now) };
     });
+    const askKey = `${input.providerId}|${input.model ?? ''}`;
+    const queued = this.db.prepare(`SELECT queued_ask, queued_at FROM thread_class WHERE thread_id = ?`).get(input.threadId) as { queued_ask: string | null; queued_at: number | null } | undefined;
     const waiter = this.touchWaiter(input.threadId, primary.id, priority, cls.role, now);
+    if (queued && queued.queued_ask !== askKey) this.db.prepare(`UPDATE thread_class SET queued_ask = ?, queued_at = ? WHERE thread_id = ?`).run(askKey, now, input.threadId);
     const blocking = checks.filter((c) => !allows(c.adm, priority));
 
     // Agent work (not a message a person sent) is held to its share of each account per day,
     // and may move to an alternative lane when its own can't take it. A thread whose provider
     // or model was picked is never moved.
     const pinned = this.notePin(input, now);
+    // A thread set by a pick (here by hand or an explicit pick) follows its pick. A queued message that is not itself an explicit pick keeps
+    // the model it was queued with and cannot follow: it must not run on a third model that is neither the pick nor the preset.
+    // Only the message that was already queued when the pick was made is held (recognised by its ask, which outlives the waiter row); a
+    // message first asked after the pick is a newer request and proceeds.
+    if (pinned && !input.pinned && input.model) {
+      const set = this.db.prepare(`SELECT set_provider, set_model, set_at FROM thread_class WHERE thread_id = ?`).get(input.threadId) as { set_provider: string | null; set_model: string | null; set_at: number | null } | undefined;
+      if (set?.set_provider && set.set_at != null && queued?.queued_ask === askKey && queued.queued_at != null && queued.queued_at <= set.set_at && !covers({ provider: set.set_provider, model: set.set_model }, { provider: input.providerId, model: input.model })) {
+        return this.hold(waiter, `remove it and send it again: the thread was set to ${laneName({ provider: set.set_provider, model: set.set_model })} by a pick, and this queued message asks for ${laneName({ provider: input.providerId, model: input.model })}, which Cloudroom cannot change`, now + 60_000, now, true);
+      }
+    }
     const agentWork = !input.fromComposer && input.initiator !== 'user';
     const overCap = agentWork ? this.threadOverDayCap(input.threadId, policies, now, settings, host) : null;
     // A thread with a preset has handed the choice of model to the governor, whoever sends the
@@ -669,7 +693,7 @@ export class GovernorCore {
           return this.hold(waiter, `waiting behind ${better.priority < priority ? `P${better.priority}` : 'earlier'} work on ${c.policy.display_name}`, null, now);
         }
       }
-      this.acquire(input.threadId, policies, priority, cls.role, now, host);
+      this.acquire(input.threadId, policies, priority, cls.role, now, host, { provider: input.providerId, model: input.model });
       this.noteKeyTurn(input, true, now);
       // On a provider back from a pause, this turn is its one try (unless another turn already is).
       this.claimTrial(input.providerId, input.threadId, now, settings);
@@ -855,7 +879,8 @@ export class GovernorCore {
     return this.db.prepare(`SELECT * FROM waiters WHERE thread_id = ?`).get(threadId) as WaiterRow;
   }
 
-  private hold(waiter: WaiterRow, reason: string, sendAt: number | null, now: number): Decision {
+  private hold(waiter: WaiterRow, reason: string, sendAt: number | null, now: number, stuck = false): Decision {
+    this.db.prepare(`UPDATE waiters SET stuck = ? WHERE thread_id = ?`).run(stuck ? 1 : 0, waiter.thread_id);
     if ((waiter.send_at ?? null) !== sendAt) this.db.prepare(`UPDATE waiters SET send_at = ? WHERE thread_id = ?`).run(sendAt, waiter.thread_id);
     if (waiter.reason !== reason) {
       this.db.prepare(`UPDATE waiters SET reason = ? WHERE thread_id = ?`).run(reason, waiter.thread_id);
@@ -876,7 +901,7 @@ export class GovernorCore {
     const candidates = this.db
       .prepare(
         `SELECT w.*, c.provider AS c_provider, c.model AS c_model, c.host_id AS c_host FROM waiters w JOIN thread_class c ON c.thread_id = w.thread_id
-         WHERE w.thread_id != ? AND w.last_asked_at >= ?
+         WHERE w.thread_id != ? AND w.stuck = 0 AND w.last_asked_at >= ?
            AND (w.priority < ? OR (w.priority = ? AND w.first_seen_at < ?))
            AND w.thread_id NOT IN (SELECT thread_id FROM leases)
          ORDER BY w.priority, w.first_seen_at`,
@@ -895,19 +920,21 @@ export class GovernorCore {
 
   private removeWaiter(threadId: string): void {
     this.db.prepare(`DELETE FROM waiters WHERE thread_id = ?`).run(threadId);
+    this.db.prepare(`UPDATE thread_class SET queued_ask = NULL, queued_at = NULL WHERE thread_id = ?`).run(threadId);
   }
 
-  private acquire(threadId: string, policies: ModelPolicy[], priority: Priority, role: Role, now: number, host: string | null = null): void {
+  private acquire(threadId: string, policies: ModelPolicy[], priority: Priority, role: Role, now: number, host: string | null = null, turn: Lane | null = null): void {
     const primary = policies[0]!;
     const s = this.settings();
     this.db.transaction(() => {
       this.db
         .prepare(
-          `INSERT INTO leases (thread_id, policy_id, priority, role, acquired_at, status) VALUES (?, ?, ?, ?, ?, 'running')
+          `INSERT INTO leases (thread_id, policy_id, priority, role, acquired_at, status, turn_provider, turn_model) VALUES (?, ?, ?, ?, ?, 'running', ?, ?)
            ON CONFLICT(thread_id) DO UPDATE SET policy_id = excluded.policy_id, priority = excluded.priority, role = excluded.role,
-             acquired_at = excluded.acquired_at, status = 'running', preempt_requested_at = NULL, preempted_for = NULL, missing_since = NULL`,
+             acquired_at = excluded.acquired_at, status = 'running', preempt_requested_at = NULL, preempted_for = NULL, missing_since = NULL,
+             turn_provider = excluded.turn_provider, turn_model = excluded.turn_model`,
         )
-        .run(threadId, primary.id, priority, role, now);
+        .run(threadId, primary.id, priority, role, now, turn?.provider ?? null, turn?.model ?? null);
       this.db.prepare(`DELETE FROM lease_policies WHERE thread_id = ?`).run(threadId);
       const lp = this.db.prepare(`INSERT INTO lease_policies (thread_id, policy_id) VALUES (?, ?)`);
       const launch = this.db.prepare(
@@ -935,7 +962,16 @@ export class GovernorCore {
         .run(threadId, primary.id, role, now);
       this.removeWaiter(threadId);
     })();
-    this.event('admitted', { policy_id: primary.id, thread_id: threadId, priority, detail: policies.length > 1 ? `counts against ${policies.map((p) => p.id).join(', ')}` : null });
+    // Which lane this turn was requested on, and, when the thread is set to another, that too: the turn runs on what it asked for.
+    const row = this.db.prepare(`SELECT set_provider, set_model FROM thread_class WHERE thread_id = ?`).get(threadId) as { set_provider: string | null; set_model: string | null } | undefined;
+    const set = row?.set_provider ? { provider: row.set_provider, model: row.set_model } : undefined;
+    const differs = !!turn && !!set && !(set.provider === turn.provider && (set.model ?? null) === (turn.model ?? null));
+    const detail = [
+      turn ? `admitted for ${laneName(turn)}` : null,
+      differs ? `thread set to ${laneName({ provider: set!.provider!, model: set!.model ?? null })}` : null,
+      policies.length > 1 ? `counts against ${policies.map((p) => p.id).join(', ')}` : null,
+    ].filter(Boolean).join('; ');
+    this.event('admitted', { policy_id: primary.id, thread_id: threadId, priority, detail: detail || null });
   }
 
   /** Record the thread's current counter as its starting point, so earlier usage is never charged. */
@@ -1051,7 +1087,7 @@ export class GovernorCore {
       return null;
     }
     // Its next start comes on the new lane: until then it must not hold up work on the old one.
-    this.db.prepare(`UPDATE thread_class SET provider = ?, model = ? WHERE thread_id = ?`).run(target.provider, target.model, input.threadId);
+    this.db.prepare(`UPDATE thread_class SET provider = ?, model = ?, set_provider = ?, set_model = ? WHERE thread_id = ?`).run(target.provider, target.model, target.provider, target.model, input.threadId);
     const back = sameLane(target, home);
     if (back) {
       this.db.prepare(`DELETE FROM thread_lanes WHERE thread_id = ?`).run(input.threadId);
@@ -1169,7 +1205,27 @@ export class GovernorCore {
     const candidates = this.presetCandidates(preset, host, catalog, current, input.permissionMode ?? null, input.threadId);
     if (catalog && !catalog.get(current.provider)?.length && candidates.some(c => covers(c.lane, current))) return null;
     const cands = candidates.filter(c => c.usable && this.routeAllows(input, c.lane) && this.keyAllows(input, c.lane, now, s));
-    if (!cands.length) return null;
+    // An unpinned message asking for a lane the preset does not list may only start once a verified, eligible preset lane exists to
+    // move its thread to. A failed, empty or partial model list is missing data, never permission to run on the lane it asked for:
+    // it is held outside the queue (nobody waits behind it) and asked again, with the reason and the time. (A live thread that started
+    // on its requested lane with no refusal on record is consistent with this path; its cause is unconfirmed.)
+    const offPreset = !candidates.some((c) => covers(c.lane, current));
+    const holdUnverified = (detail: string): Decision => {
+      const g = this.db.prepare(`SELECT reason, count FROM reroute_guard WHERE thread_id = ?`).get(input.threadId) as { reason: string | null; count: number } | undefined;
+      const count = g?.reason === 'unverified' ? g.count + 1 : 1;
+      const delay = [15_000, 30_000, 60_000][Math.min(count - 1, 2)]!;
+      this.db
+        .prepare(`INSERT INTO reroute_guard (thread_id, target, count, first_at, last_at, stuck, reason, next_at) VALUES (?, '', ?, ?, ?, 0, 'unverified', ?)
+                  ON CONFLICT(thread_id) DO UPDATE SET target = '', count = excluded.count, last_at = excluded.last_at, stuck = 0, reason = 'unverified', next_at = excluded.next_at`)
+        .run(input.threadId, count, now, now, now + delay);
+      if (count === 1) this.event('reroute_failed', { thread_id: input.threadId, priority, detail });
+      return this.hold(waiter, `not started: no ${preset.name} model can be verified (${detail.slice(0, 50)}), and ${laneName(current)} is not on it. Asking again in ${Math.round(delay / 1000)} s`, now + delay, now, true);
+    };
+    if (!cands.length) {
+      if (offPreset) return holdUnverified(candidates.find((c) => !c.usable && c.why)?.why ?? (catalog && ![...catalog.values()].some((m) => m.length) ? "none of its model lists could be read" : "none of its models is eligible"));
+      return null;
+    }
+    if (offPreset) this.db.prepare(`DELETE FROM reroute_guard WHERE thread_id = ? AND reason = 'unverified'`).run(input.threadId);
     const own = cands.filter((c) => !c.stepDown);
     const first = (own[0] ?? cands[0])!.lane;
     const has = (l: Lane) => this.laneCapacity(l, input.threadId, priority, now, s, host, !!catalog).ok;
@@ -1205,32 +1261,63 @@ export class GovernorCore {
     if (!target || covers(target, current)) return null;
     const pick = await this.concreteLane(target);
     if (!pick) {
+      if (offPreset) return holdUnverified(`${laneName(target)}: its model list hasn't been read yet, so there is no model to pick`);
       this.event('reroute_failed', { thread_id: input.threadId, priority, detail: `to ${laneName(target)}: its model list hasn't been read yet, so there is no model to pick` });
       return null;
     }
     target = pick;
-    // One move per thread and target: when the thread was already set to this lane and the message still arrives on another
-    // provider/model pair (a stale pair the hook cannot rewrite), asking again changes nothing. Wait with a growing delay and
-    // say so once, so the operator can pick a model, instead of looping forever.
+    // Moves that cannot work are never retried in a loop and never let the message start off its preset:
+    // - a move already made, while the (queued) message still asks for another model: the hook cannot rewrite a message's model and
+    //   Cloudroom cannot change a queued message's model, so asking again changes nothing;
+    // - a move Cloudroom refuses (HTTP 409: the thread's turn is pending or running): ask again after a growing delay.
+    // Both hold, say why, ask for a pick once, and leave the queue so they never hold up other work.
     const targetKey = `${target.provider}:${target.model}`;
-    const guard = this.db.prepare(`SELECT * FROM reroute_guard WHERE thread_id = ?`).get(input.threadId) as { target: string; count: number; last_at: number; stuck: number } | undefined;
-    if (guard && guard.target === targetKey && now - guard.last_at < 10 * 60_000) {
+    const guard = this.db.prepare(`SELECT * FROM reroute_guard WHERE thread_id = ?`).get(input.threadId) as { target: string; count: number; last_at: number; stuck: number; reason: string | null; next_at: number | null } | undefined;
+    // Not waiting for capacity: it stays visible as stuck, and never counts as earlier work for anyone else.
+    const waitOutside = (reason: string, sendAt: number): Decision => this.hold(waiter, reason, sendAt, now, true);
+    if (guard && guard.target === targetKey && guard.reason === 'refused' && guard.next_at !== null && now < guard.next_at) {
+      // A lane the preset lists is allowed: during the backoff the message just takes its normal checks where it is.
+      if (here) return null;
+      return waitOutside(`${preset.name} is its preset, but Cloudroom will not switch a thread while its turn is pending or running; asking again in ${Math.ceil((guard.next_at - now) / 1000)} s. It will not start on ${laneName(current)}, which ${preset.name} does not list`, guard.next_at);
+    }
+    if (guard && guard.target === targetKey && guard.reason === 'moved' && here) {
+      // The message asks for a lane the preset lists (its first lane had no room, so the thread was moved on): it is not stuck. It takes
+      // its normal checks on its own lane and starts there when it has room; the thread is not moved again for it.
+      return null;
+    }
+    if (guard && guard.target === targetKey && guard.reason !== 'refused' && now - guard.last_at < 10 * 60_000) {
       const count = guard.count + 1;
       const delay = [5_000, 15_000, 60_000, 300_000][Math.min(count - 2, 3)]!;
       const stale = current.model !== null && catalogKnown(this.db, current.provider) && !this.db.prepare(`SELECT 1 FROM model_caps WHERE provider = ? AND model = ? AND in_catalog = 1`).get(current.provider, current.model);
-      const reason = `the thread is already set to ${laneName(target)}, but this message still asks for ${laneName(current)}${stale ? `, which ${current.provider} does not list` : ''}; waiting ${Math.round(delay / 1000)} s for it to take the new model`;
+      const reason = `remove it and send it again: the thread is set to ${laneName(target)}, this queued message asks for ${laneName(current)}${stale ? ' (not listed)' : ''} and Cloudroom cannot change it`;
       this.db.prepare(`UPDATE reroute_guard SET count = ?, last_at = ?, stuck = ? WHERE thread_id = ?`).run(count, now, count >= 3 ? 1 : guard.stuck, input.threadId);
-      if (count >= 3 && !guard.stuck) this.event('reroute_stuck', { thread_id: input.threadId, priority, detail: `${reason}; pick a model for the thread to continue (the governor will not move it again)` });
-      return this.hold(waiter, reason, now + delay, now);
+      if (count >= 3 && !guard.stuck) this.event('reroute_stuck', { thread_id: input.threadId, priority, detail: reason });
+      return waitOutside(reason, now + delay);
     }
     try {
       await this.port.updateThread(input.threadId, target.provider, target.model, preset.effort);
     } catch (err) {
+      const busy = /\b409\b|until the agent finishes/i.test(msg(err));
+      const count = guard && guard.target === targetKey && guard.reason === 'refused' ? guard.count + 1 : 1;
+      const delay = [5_000, 15_000, 60_000, 300_000][Math.min(count - 1, 3)]!;
+      this.db
+        .prepare(`INSERT INTO reroute_guard (thread_id, target, count, first_at, last_at, stuck, reason, next_at) VALUES (?, ?, ?, ?, ?, 0, 'refused', ?)
+                  ON CONFLICT(thread_id) DO UPDATE SET target = excluded.target, count = excluded.count, last_at = excluded.last_at, reason = 'refused', next_at = excluded.next_at`)
+        .run(input.threadId, targetKey, count, now, now, now + delay);
       this.event('reroute_failed', { thread_id: input.threadId, priority, detail: `to ${laneName(target)}: ${msg(err)}` });
-      return null;
+      // On a lane its preset lists, the move can wait: it runs where it is. Off the preset it must not run at all.
+      if (here) return null;
+      const why = busy
+        ? `${preset.name} is its preset, but Cloudroom will not switch a thread while its turn is pending or running; asking again in ${Math.round(delay / 1000)} s. It will not start on ${laneName(current)}, which ${preset.name} does not list`
+        : `${preset.name} is its preset, but moving it to ${laneName(target)} failed (${msg(err).slice(0, 80)}); asking again in ${Math.round(delay / 1000)} s. It will not start on ${laneName(current)}, which ${preset.name} does not list`;
+      if (count >= 3 && !(guard && guard.stuck)) {
+        this.db.prepare(`UPDATE reroute_guard SET stuck = 1 WHERE thread_id = ?`).run(input.threadId);
+        this.event('reroute_stuck', { thread_id: input.threadId, priority, detail: `${why}. If this is the thread's first message, the message itself is the pending turn: remove it and send it again` });
+      }
+      return waitOutside(why, now + delay);
     }
     // Its next start comes on the new lane: until then it must not hold up work on the old one.
-    this.db.prepare(`UPDATE thread_class SET provider = ?, model = ? WHERE thread_id = ?`).run(target.provider, target.model, input.threadId);
+    this.db.prepare(`UPDATE thread_class SET provider = ?, model = ?, set_provider = ?, set_model = ? WHERE thread_id = ?`).run(target.provider, target.model, target.provider, target.model, input.threadId);
     if (sameLane(target, first)) {
       this.db.prepare(`DELETE FROM thread_lanes WHERE thread_id = ?`).run(input.threadId);
     } else {
@@ -1243,11 +1330,12 @@ export class GovernorCore {
         )
         .run(input.threadId, first.provider, first.model, target.provider, target.model, now);
     }
-    this.db.prepare(`INSERT INTO reroute_guard (thread_id, target, count, first_at, last_at, stuck) VALUES (?, ?, 1, ?, ?, 0) ON CONFLICT(thread_id) DO UPDATE SET target = excluded.target, count = 1, first_at = excluded.first_at, last_at = excluded.last_at, stuck = 0`).run(input.threadId, targetKey, now, now);
+    this.db.prepare(`INSERT INTO reroute_guard (thread_id, target, count, first_at, last_at, stuck, reason, next_at) VALUES (?, ?, 1, ?, ?, 0, 'moved', NULL) ON CONFLICT(thread_id) DO UPDATE SET target = excluded.target, count = 1, first_at = excluded.first_at, last_at = excluded.last_at, stuck = 0, reason = 'moved', next_at = NULL`).run(input.threadId, targetKey, now, now);
     const why2 = cands.find((c) => sameLane(c.lane, target))?.auto;
     const moreWhy = why2 && (why2.origin !== 'base' || why2.rank) ? ` (${[why2.origin !== 'base' ? why2.note : '', why2.rank].filter(Boolean).join('; ')})` : '';
     this.event('rerouted', { thread_id: input.threadId, priority, detail: `${laneName(current)} → ${laneName(target)}: ${why}${moreWhy}` });
-    return this.hold(waiter, `moved to ${laneName(target)} because ${why}`, now + 1000, now);
+    // Waiting for its own model to take effect, not for capacity: it must not hold up others.
+    return this.hold(waiter, `moved to ${laneName(target)} because ${why}`, now + 1000, now, true);
   }
 
   /**
@@ -1261,9 +1349,14 @@ export class GovernorCore {
     const row = this.laneRow(input.threadId);
     if (row) {
       const placed: Lane = { provider: row.current_provider, model: row.current_model };
-      if (!covers(placed, current)) {
+      // A thread with a preset never has a pin inferred from the lane a message asks for. A queued message keeps the model it was
+      // queued with, so after Optimus moves the thread it keeps asking for the old lane: that is stale, not a switch by hand, and the
+      // scratch records that could tell the two apart are deleted and overwritten by ordinary admissions, reads and retries. Only an
+      // explicit pick (input.pinned) pins such a thread; a switch made by hand without one is handled by the preset like any other message.
+      const stale = !!this.threadPreset(input.threadId);
+      if (!covers(placed, current) && !stale) {
         this.db.prepare(`DELETE FROM thread_lanes WHERE thread_id = ?`).run(input.threadId);
-        this.db.prepare(`UPDATE thread_class SET pinned = 1 WHERE thread_id = ?`).run(input.threadId);
+        this.db.prepare(`UPDATE thread_class SET pinned = 1, set_provider = ?, set_model = ?, set_at = ? WHERE thread_id = ?`).run(current.provider, current.model, now, input.threadId);
         this.event('lane_manual', {
           thread_id: input.threadId,
           detail: `switched to ${laneName(current)} by hand (the governor had it on ${laneName(placed)}); kept there, ${laneName({ provider: row.home_provider, model: row.home_model })} is no longer its home`,
@@ -1277,7 +1370,7 @@ export class GovernorCore {
       }
     }
     if (input.pinned) {
-      this.db.prepare(`UPDATE thread_class SET pinned = 1 WHERE thread_id = ?`).run(input.threadId);
+      this.db.prepare(`UPDATE thread_class SET pinned = 1, set_at = CASE WHEN set_provider IS ? AND set_model IS ? THEN set_at ELSE ? END, set_provider = ?, set_model = ? WHERE thread_id = ?`).run(current.provider, current.model, now, current.provider, current.model, input.threadId);
       if (row) this.db.prepare(`DELETE FROM thread_lanes WHERE thread_id = ?`).run(input.threadId);
       return true;
     }
@@ -2981,8 +3074,10 @@ export class GovernorCore {
 
   private setHandState(threadId: string, lane: Lane, was: HandState = { pinned: true, home: null }): void {
     this.db.transaction(() => {
-      this.db.prepare(`UPDATE thread_class SET provider = ?, model = ?, pinned = ? WHERE thread_id = ?`).run(lane.provider, lane.model, was.pinned ? 1 : 0, threadId);
+      this.db.prepare(`UPDATE thread_class SET provider = ?, model = ?, set_provider = ?, set_model = ?, pinned = ?, set_at = ? WHERE thread_id = ?`).run(lane.provider, lane.model, lane.provider, lane.model, was.pinned ? 1 : 0, this.clock.now(), threadId);
       this.db.prepare(`DELETE FROM thread_lanes WHERE thread_id = ?`).run(threadId);
+      // A pick ends the move or outage the retry record described; it must not label the held message afterwards.
+      this.db.prepare(`DELETE FROM reroute_guard WHERE thread_id = ?`).run(threadId);
       if (was.home && !sameLane(was.home, lane))
         this.db
           .prepare(

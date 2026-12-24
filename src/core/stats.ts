@@ -1,3 +1,4 @@
+import { waitInfo } from './waitkind.js';
 import { nameMachines } from './machines.js';
 import { admit, allows, slotRoom } from './admission.js';
 import type { GovernorCore } from './governor.js';
@@ -81,6 +82,10 @@ export interface ThreadRow {
   since: number;
   status: string;
   reason: string | null;
+  /** Held, but not for capacity: it needs a resend or a pick (its move was refused, or its queued message asks for another model). */
+  stuck?: boolean;
+  /** Cloudroom refused a switch: Optimus asks again by itself (not stuck). */
+  retry?: boolean;
   tokens: number;
   /** The thread's preset, when it has one. */
   preset: string | null;
@@ -120,7 +125,7 @@ export function snapshot(gov: GovernorCore, opts: { eventsLimit?: number; hostPr
     const waitingByPriority: [number, number, number, number] = [0, 0, 0, 0];
     let oldest: number | null = null;
     for (const r of db
-      .prepare(`SELECT priority, COUNT(*) AS n, MIN(first_seen_at) AS oldest FROM waiters WHERE policy_id = ? AND last_asked_at >= ? GROUP BY priority`)
+      .prepare(`SELECT priority, COUNT(*) AS n, MIN(first_seen_at) AS oldest FROM waiters WHERE policy_id = ? AND last_asked_at >= ? AND stuck = 0 GROUP BY priority`)
       .all(policy.id, stale) as { priority: number; n: number; oldest: number }[]) {
       waitingByPriority[r.priority as 0] = r.n;
       oldest = oldest === null ? r.oldest : Math.min(oldest, r.oldest);
@@ -224,7 +229,7 @@ export function snapshot(gov: GovernorCore, opts: { eventsLimit?: number; hostPr
     .all() as ThreadRow[];
   const waiting = db
     .prepare(
-      `SELECT w.thread_id, w.policy_id, w.priority, w.role, c.title, c.project_id, w.first_seen_at AS since, 'waiting' AS status, w.reason, c.preset,
+      `SELECT w.thread_id, w.policy_id, w.priority, w.role, c.title, c.project_id, w.first_seen_at AS since, 'waiting' AS status, w.reason, w.stuck AS stuck, c.preset,
               COALESCE(tl.current_provider, c.provider) AS provider, CASE WHEN tl.thread_id IS NOT NULL THEN tl.current_model ELSE c.model END AS model,
               (SELECT COALESCE(SUM(u.tokens_used), 0) FROM usage_ledger u WHERE u.thread_id = w.thread_id AND u.policy_id = w.policy_id) AS tokens
        FROM waiters w LEFT JOIN thread_class c ON c.thread_id = w.thread_id LEFT JOIN thread_lanes tl ON tl.thread_id = w.thread_id
@@ -232,6 +237,12 @@ export function snapshot(gov: GovernorCore, opts: { eventsLimit?: number; hostPr
        ORDER BY w.priority, w.first_seen_at LIMIT 500`,
     )
     .all(stale) as ThreadRow[];
+  const kinds = waitInfo(db, now - stale, now);
+  for (const w of waiting) {
+    const k = kinds.get(w.thread_id)?.kind;
+    w.stuck = k === 'stuck';
+    w.retry = k === 'retry';
+  }
   // Details written before a machine's name was known are named now: an id never shows.
   const recentEvents = (db.prepare(`SELECT * FROM governor_events ORDER BY id DESC LIMIT ?`).all(opts.eventsLimit ?? 50) as GovernorEvent[]).map((e) => (e.detail ? { ...e, detail: nameMachines(e.detail, gov.machines) } : e));
   const sum = (f: (p: PolicyStats) => number) => policies.reduce((a, p) => a + f(p), 0);

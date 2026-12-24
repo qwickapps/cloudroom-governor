@@ -275,7 +275,7 @@ describe('reviewer findings on #51', () => {
     expect(autoLanes(w.db, getPreset(w.db, 'x')!, gpt as never).find((l) => l.origin === 'successor')?.lane.model).toBe('gpt-5.1');
   });
 
-  it('a message that keeps asking for a listed second lane while the first has room is marked stuck, not looped', async () => {
+  it('a message that keeps asking for a listed second lane while the first has room is not looped and not stuck: it takes its normal checks on its own (listed) lane', async () => {
     const w = await afterReplacement();
     upsertPreset(w.db, { id: 'smart', mode: 'auto' }, w.clock.t);
     w.core.setThreadPreset('t', 'smart');
@@ -284,7 +284,8 @@ describe('reviewer findings on #51', () => {
       await w.core.decide(agent('codex', 'gpt-6-astra'));
     }
     expect(w.cloud.moved.length).toBeLessThanOrEqual(1);
-    expect((w.db.prepare(`SELECT COUNT(*) AS n FROM governor_events WHERE kind = 'reroute_stuck' AND thread_id = 't'`).get() as { n: number }).n).toBe(1);
+    expect((w.db.prepare(`SELECT COUNT(*) AS n FROM governor_events WHERE kind = 'reroute_stuck' AND thread_id = 't'`).get() as { n: number }).n).toBe(0);
+    expect(w.db.prepare(`SELECT thread_id FROM leases WHERE thread_id = 't'`).get()).toBeTruthy(); // it started on the lane it asked for, which its preset lists
   });
 
   it('one thread, or one agent, cannot move a model: scores need signals from at least three different threads', () => {

@@ -1,3 +1,4 @@
+import { waitInfo } from './waitkind.js';
 import { admit, allows, holdKindFor, type HoldKind } from './admission.js';
 import { type GovernorCore, type PoolKind } from './governor.js';
 import { getPreset, type CatalogModel } from './presets.js';
@@ -132,7 +133,7 @@ export interface Explanation {
   lane: Lane | null;
   /** Where the governor moved it from, when it is away from home. */
   home: Lane | null;
-  waiting: { reason: string; since: number; sendAt: number | null } | null;
+  waiting: { reason: string; since: number; sendAt: number | null; stuck: boolean; /** capacity: starts by itself; the others do not promise a start. */ kind: 'capacity' | 'retry' | 'unverified' | 'moving' | 'stuck' } | null;
   policies: PolicyCheck[];
   /** The lanes it could move to (none when pinned), and whether each could take it now. */
   alternatives: { lane: Lane; kind: PoolKind | 'ungoverned'; ok: boolean; why: string }[];
@@ -249,7 +250,7 @@ export function explain(core: GovernorCore, threadId: string, now = core.clock.n
   const db = core.db;
   const s = core.settings();
   const c = db.prepare(`SELECT * FROM thread_class WHERE thread_id = ?`).get(threadId) as ThreadClassRow | undefined;
-  const w = db.prepare(`SELECT reason, first_seen_at, send_at FROM waiters WHERE thread_id = ?`).get(threadId) as { reason: string; first_seen_at: number; send_at: number | null } | undefined;
+  const w = db.prepare(`SELECT reason, first_seen_at, send_at, stuck FROM waiters WHERE thread_id = ?`).get(threadId) as { reason: string; first_seen_at: number; send_at: number | null; stuck: number } | undefined;
   const leased = !!db.prepare(`SELECT 1 FROM leases WHERE thread_id = ?`).get(threadId);
   const laneRow = db.prepare(`SELECT * FROM thread_lanes WHERE thread_id = ?`).get(threadId) as { home_provider: string; home_model: string | null } | undefined;
   const lane: Lane | null = c?.provider ? { provider: c.provider, model: c.model } : null;
@@ -294,10 +295,22 @@ export function explain(core: GovernorCore, threadId: string, now = core.clock.n
   let summary: string;
   if (state === 'unknown') summary = 'The governor has not seen this thread start a turn.';
   else if (state === 'ungoverned') summary = `No policy covers ${name}, so it runs without limits.`;
-  else if (state === 'running') summary = `Running on ${name}, counted against ${policies.map((p) => p.name).join(' and ') || 'no policy'}.`;
+  else if (state === 'running') {
+    const turn = db.prepare(`SELECT turn_provider, turn_model FROM leases WHERE thread_id = ?`).get(threadId) as { turn_provider: string | null; turn_model: string | null } | undefined;
+    const turnName = turn?.turn_provider ? (turn.turn_model ? `${turn.turn_provider} (${turn.turn_model})` : turn.turn_provider) : null;
+    const setRow = db.prepare(`SELECT set_provider, set_model FROM thread_class WHERE thread_id = ?`).get(threadId) as { set_provider: string | null; set_model: string | null } | undefined;
+    const setName = setRow?.set_provider ? (setRow.set_model ? `${setRow.set_provider} (${setRow.set_model})` : setRow.set_provider) : name;
+    summary = turnName && turnName !== setName
+      ? `Admitted for ${turnName}, which is what its message asked for (Cloudroom's events do not confirm the model that ran). Thread set to ${setName}; a new message can name its own model. Counted against ${policies.map((p) => p.name).join(' and ') || 'no policy'}.`
+      : `Running on ${name}, counted against ${policies.map((p) => p.name).join(' and ') || 'no policy'}.`;
+  }
   else if (state === 'waiting') {
     const blocked = policies.filter((p) => !p.admits);
-    const when = w!.send_at ? ` It is asked again at ${new Date(w!.send_at).toISOString().slice(11, 16)} UTC.` : blocked.length ? ' It starts when capacity frees.' : ' It can start on its next check.';
+    const guard = w!.stuck ? (db.prepare(`SELECT reason FROM reroute_guard WHERE thread_id = ?`).get(threadId) as { reason: string | null } | undefined) : undefined;
+    const guardCount = w!.stuck ? ((db.prepare(`SELECT count, stuck FROM reroute_guard WHERE thread_id = ?`).get(threadId) as { count: number; stuck: number } | undefined) ?? null) : null;
+    const retry = w!.stuck === 1 && guard?.reason === 'refused' && !((guardCount?.count ?? 0) >= 3 || guardCount?.stuck === 1);
+    const justMoved = guard?.reason === 'moved' && (guardCount?.count ?? 0) <= 1 && guardCount?.stuck !== 1;
+    const when = justMoved ? ' Optimus has just switched its thread to its preset\'s model. A queued message keeps the model it was queued with and cannot follow a switch: it is checked again in a moment, and if it still asks for another model it is marked stuck and needs a resend.' : guard?.reason === 'unverified' ? ` Its preset's models can't be verified right now, so it does not start on the model it asked for (a missing model list is never permission). It is asked again${w!.send_at ? ` at ${new Date(w!.send_at).toISOString().slice(11, 16)} UTC` : ' shortly'} and holds nobody else up.` : retry ? ` Cloudroom refused the switch while its turn is pending or running. It is asked again${w!.send_at ? ` at ${new Date(w!.send_at).toISOString().slice(11, 16)} UTC` : ' shortly'}; after three refusals it is marked stuck, because the pending turn may be this message itself.` : guard?.reason === 'refused' ? ` Cloudroom refused the switch ${guardCount?.count ?? 3} times: the pending turn may be this message itself, so no retry will end it. It will not start by itself: remove the message and send it again.` : w!.stuck ? ' It is not waiting for capacity and will not start by itself: remove the message and send it again.' : w!.send_at ? ` It is asked again at ${new Date(w!.send_at).toISOString().slice(11, 16)} UTC.` : blocked.length ? ' It starts when capacity frees.' : ' It can start on its next check.';
     summary = `Waiting: ${w!.reason}.${when}${pinned ? ' Its model was picked, so it is never moved.' : presetRow ? ` Its preset is ${presetRow.name}: it runs on the first of its models with room.` : ''}`;
   } else summary = `Idle on ${name}; its next turn ${policies.every((p) => p.admits) ? 'could start now' : `would wait (${policies.find((p) => !p.admits)?.reason ?? 'held'})`}.`;
   if (policies.some((p) => p.kind === 'unverified') && policies.every((p) => p.kind === 'unverified')) {
@@ -315,7 +328,7 @@ export function explain(core: GovernorCore, threadId: string, now = core.clock.n
     pinned,
     lane,
     home,
-    waiting: w ? { reason: w.reason, since: w.first_seen_at, sendAt: w.send_at } : null,
+    waiting: w ? { kind: waitInfo(db, core.settings().waiter_stale_ms, now).get(threadId)?.kind ?? 'capacity', reason: w.reason, since: w.first_seen_at, sendAt: w.send_at, stuck: w.stuck === 1 && !(() => { const g = db.prepare(`SELECT reason, count, stuck FROM reroute_guard WHERE thread_id = ?`).get(threadId) as { reason: string | null; count: number; stuck: number } | undefined; return g?.reason === 'unverified' || (g?.reason === 'moved' && g.count <= 1 && g.stuck === 0) || (g?.reason === 'refused' && g.count < 3 && g.stuck === 0); })() } : null,
     policies,
     alternatives,
     summary,
