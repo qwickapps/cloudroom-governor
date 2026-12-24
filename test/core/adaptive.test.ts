@@ -150,6 +150,29 @@ describe('daily caps (route_lead HARNESS_DAY_CAP and LEAD_DAY_CAP)', () => {
 });
 
 describe('lanes: held work keeps moving on an eligible alternative', () => {
+  it('a move Cloudroom refuses (HTTP 409, first turn still pending) is asked again after a minute, not at every check, and logged once', async () => {
+    // rupa, Dec 24: three held cards asked to move to codex every few seconds, each refused with a 409
+    const { core, cloud, clock, start } = day3();
+    cloud.quota.set('claude-code', week(40, start + 7 * DAY));
+    cloud.quota.set('codex', week(10, start + 7 * DAY));
+    await core.pollQuotas(clock.t, undefined, true);
+    cloud.failUpdate = true;
+    cloud.failWith = 'HTTP 409: Wait until the agent finishes, then switch.';
+    for (let i = 0; i < 13; i++) {
+      await core.decide(cl('w', P2));
+      clock.advance(5_000); // a minute in all
+    }
+    expect(cloud.tried).toBe(2); // at the start and once a minute later, not 13 times
+    expect(events(core, 'reroute_failed')).toHaveLength(1);
+    expect(cloud.moved).toEqual([]);
+    // once the thread can be switched, it moves
+    cloud.failUpdate = false;
+    clock.advance(5 * 60_000);
+    await core.pollQuotas(clock.t, undefined, true);
+    await core.decide(cl('w', P2));
+    expect(cloud.moved).toEqual([{ threadId: 'w', providerId: 'codex', model: 'gpt-6-astra' }]);
+  });
+
   it('moves agent work off a lane over its pace line to the fallback, and runs it there', async () => {
     const { core, cloud, clock, start } = day3();
     cloud.quota.set('claude-code', week(40, start + 7 * DAY));
