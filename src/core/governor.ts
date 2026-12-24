@@ -30,7 +30,8 @@ import {
 import type { DB } from './schema.js';
 import { catalogKnown, defaultModel, getPreset, listPresets, laneFits, presetLanes, presetNeeds, recordCatalog, type CatalogModel, type Preset } from './presets.js';
 import { effective, failureKind, HALF_LIFE_DAYS, MARGIN, MIN_EVIDENCE, recordCompleted, recordFailure, recordReport, statsFor, type ReportResult, type AutoLane, type SignalKind } from './auto.js';
-import { getSettings, type GovernorSettings } from './settings.js';
+import { getSettings, updateSettings, type GovernorSettings } from './settings.js';
+import { markUsed, openReset } from './resets.js';
 import { accountWords, machineName, type MachineRef } from './machines.js';
 import { providerLabel } from './labels.js';
 import { repointRemovedHarnesses } from './repoint.js';
@@ -1523,7 +1524,7 @@ export class GovernorCore {
       const adm = admit(policy, { ...load, active: 0, activeP0: 0, msSinceLastLaunch: Number.MAX_SAFE_INTEGER, intervalFactor: 1 }, now);
       if (!allows(adm, tier)) return no;
       const q = this.accountOf(policy, host);
-      if (q && threadDayBurn(this.db, threadId, q, now).pct >= s.thread_day_cap_pct) return no;
+      if (q && !openReset(s, q, now) && threadDayBurn(this.db, threadId, q, now).pct >= s.thread_day_cap_pct) return no;
       const view = this.budget(policy, now, s, host).quota;
       if (view?.state === 'ok' && !view.measured) measured = false;
       const t = view?.tightest;
@@ -1535,6 +1536,7 @@ export class GovernorCore {
   /** A thread past its daily share of an account it would run on (thread_day_cap_pct). */
   private threadOverDayCap(threadId: string, policies: ModelPolicy[], now: number, s: GovernorSettings, host: string | null): { reason: string; until: number } | null {
     for (const q of new Set(policies.map((p) => this.accountOf(p, host)).filter((x): x is string => !!x))) {
+      if (openReset(s, q, now)) continue;
       const b = threadDayBurn(this.db, threadId, q, now);
       if (b.pct >= s.thread_day_cap_pct) {
         return { reason: `this thread used ${round1(b.pct)} points of the ${q} account today (its daily share is ${s.thread_day_cap_pct})`, until: b.day.endsAt };
@@ -2516,7 +2518,13 @@ export class GovernorCore {
       const known = this.db.prepare(`SELECT status FROM quota_state WHERE provider = ?`).get(account) as { status: string } | undefined;
       if (reading.status !== 'ok' && !bound.has(provider) && !known) continue;
       const before = this.windowSnapshot(account);
-      const { burn } = recordQuota(this.db, account, reading, now, s);
+      const { burn, dropped } = recordQuota(this.db, account, reading, now, s);
+      // Its usage fell within the same window: the account's available reset was used.
+      const reset = dropped.length ? openReset(s, account, now) : null;
+      if (reset) {
+        updateSettings(this.db, { usage_resets: markUsed(s.usage_resets, reset.id, now) });
+        this.event('settings_updated', { detail: `the ${account} usage reset was used (${dropped.join(', ')} fell); pacing is back on for ${account}` });
+      }
       // Cloudroom's usage store hands back the same reading until it reads the provider again, so
       // a reading is only news when it changed: pace and spend are worked out over the time since
       // the last change, not since the last read.
@@ -2559,7 +2567,7 @@ export class GovernorCore {
       const q = this.accountOf(policy, null);
       if (!q || accounts.get(q)?.reading.status !== 'ok') continue;
       const view = quotaView(this.db, q, now, s, policy);
-      const use = s.pace_line_enabled ? view.unpacedUtilization : view.utilization;
+      const use = view.reset ? (view.utilization !== null && view.utilization >= policy.hard_stop_pct ? view.utilization : 0) : s.pace_line_enabled ? view.unpacedUtilization : view.utilization;
       if (view.state === 'ok' && use !== null) stepBudgetLevel(this.db, policy, use, s);
     }
   }
@@ -2962,8 +2970,9 @@ export class GovernorCore {
       // With the pace line on, windows that have one are held to it (P2/P3 by its slack, P1 by
       // the line plus the reserve); the fixed tier thresholds apply to the other windows. Without
       // this a weekly window at 70% on day 6 would hold P2 although the line allows 77%.
-      const thresholdUse = s.pace_line_enabled ? (q.unpacedUtilization ?? 0) : q.utilization;
-      const utilization = Math.max(thresholdUse + inflight, levelFloor(this.db, policy));
+      // With a usage reset available, only the hard stop holds: the reset brings the quota back.
+      const thresholdUse = q.reset ? (q.utilization >= policy.hard_stop_pct ? q.utilization : 0) : s.pace_line_enabled ? (q.unpacedUtilization ?? 0) : q.utilization;
+      const utilization = Math.max(thresholdUse + inflight, q.reset ? 0 : levelFloor(this.db, policy));
       const peak = Math.max(q.utilization + inflight, utilization);
       const full = q.windows.filter((w) => w.applies && w.used >= s.p0_stop_pct).sort((x, y) => (y.resetsAt ?? Infinity) - (x.resetsAt ?? Infinity))[0];
       const exhausted = full
@@ -3003,7 +3012,7 @@ export class GovernorCore {
     }
     const slack = t ? t.slack - t.committed : null;
     let dayCap: ModelLoad['dayCap'] = null;
-    if (b.source === 'account' && b.quotaProvider) {
+    if (b.source === 'account' && b.quotaProvider && !b.quota?.reset) {
       const d = accountDayBurn(this.db, b.quotaProvider, now);
       if (d.pct >= s.account_day_cap_pct) {
         dayCap = { reason: `${round1(d.pct)} points of the ${b.quotaProvider} account used today (daily cap ${s.account_day_cap_pct}); P2 and P3 wait for tomorrow`, until: d.day.endsAt };

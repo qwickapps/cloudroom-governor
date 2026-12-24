@@ -4,6 +4,10 @@
 
 - **A folded Family is its header and counts only.** A folded family used to keep showing its top thread and every waiting subagent with their Open buttons, a half-folded block you could still Tab into. Now a folded family shows nothing under its header (the counts, and how many wait, stay on it), the choice survives a page refresh, and Back to the list from a thread inside a folded family lands on that family's header. (Ships with the fix for #55.)
 
+## 1.1.1
+
+- **Usage resets.** Overview has a Usage resets card: add a reset your provider gave you (Claude's free reset clears the five-hour and weekly usage once), with its account and expiry. While it is available, Optimus doesn't pace that account (no pace line, pace holds or daily caps; the hard stop stays), so quota that would go unused is used. It asks you to use the reset when the account's fullest window reaches 90%, or 30 minutes before the reset expires, and it notices on its own when the reset was used (usage falls within the same window), then paces again. No provider offers a supported way for a program to see or press a reset, so you add it and press it yourself; a provider hook (`src/core/resets.ts`) takes a supported way once one exists. Turn it off with *Use quota fully while a usage reset is available* in Settings. It never spends paid credits.
+
 ## 1.1.0
 
 - **What's New on Overview.** After an upgrade, Overview shows what changed in the version you are running. You can hide it on this browser (Optimus has no user identity, so the choice is kept per browser and per version, and the next version shows its own notes), and the history of earlier versions is one click away.

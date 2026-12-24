@@ -77,7 +77,7 @@ const policyPatchSchema = policySchema.partial().omit({ updated_at: true }).exte
 // Built from the defaults, so every setting is carried and editable.
 const settingsSchema = z.object(
   Object.fromEntries(
-    Object.entries(DEFAULT_SETTINGS).map(([k, v]) => [k, typeof v === 'boolean' ? z.boolean() : typeof v === 'number' ? z.number() : Array.isArray(v) ? z.array(z.string()) : z.string()]),
+    Object.entries(DEFAULT_SETTINGS).map(([k, v]) => [k, typeof v === 'boolean' ? z.boolean() : typeof v === 'number' ? z.number() : k === 'usage_resets' ? z.array(z.any()) : Array.isArray(v) ? z.array(z.string()) : z.string()]),
   ) as unknown as Record<keyof typeof DEFAULT_SETTINGS, z.ZodTypeAny>,
 );
 
@@ -90,6 +90,10 @@ export const rpcContract = defineRpcContract({
   'policies.delete': { input: z.object({ id: z.string() }).strict(), output: resultSchema },
   'settings.get': { input: z.null(), output: z.object({ settings: settingsSchema, defaults: settingsSchema }) },
   'settings.update': { input: settingsSchema.partial().strict(), output: resultSchema.extend({ settings: settingsSchema }) },
+  /** A usage reset an account's provider granted: its account and when it expires (ms). */
+  'resets.add': { input: z.object({ account: z.string().min(1).max(80), expiresAt: z.number(), note: z.string().max(200).nullable().optional() }).strict(), output: resultSchema },
+  'resets.used': { input: z.object({ id: z.string().min(1).max(40) }).strict(), output: resultSchema },
+  'resets.remove': { input: z.object({ id: z.string().min(1).max(40) }).strict(), output: resultSchema },
   'threads.setPriority': {
     input: z.object({ threadId: z.string().min(1), priority: z.number().int().min(0).max(3), role: z.enum(ROLES).optional(), reason: z.string().max(300).optional() }).strict(),
     output: resultSchema,
@@ -718,6 +722,9 @@ export const WRITE_RPCS: Record<string, string> = {
   'policies.upsert': 'Changing a lane',
   'policies.delete': 'Deleting a lane',
   'settings.update': 'Changing settings',
+  'resets.add': 'Adding a usage reset',
+  'resets.used': 'Marking a usage reset used',
+  'resets.remove': 'Removing a usage reset',
   'threads.archive': 'Archiving a thread',
   'threads.delete': 'Deleting a thread',
   'threads.setPriority': "Changing a thread's priority",
@@ -1099,6 +1106,35 @@ export function createPlugin(options: PluginOptions = {}) {
           if (err instanceof SettingsError || err instanceof ChangeError) return { ok: false, error: err.message, settings: getSettings(db) };
           throw err;
         }
+      },
+      'resets.add': async ({ account, expiresAt, note }) => {
+        const now = core.clock.now();
+        if (!(expiresAt > now)) return { ok: false, error: 'That time has passed: give when the reset expires.' };
+        const list = getSettings(db).usage_resets;
+        const id = `r${now.toString(36)}`;
+        try {
+          await fromPage(`Usage reset for ${account} until ${new Date(expiresAt).toISOString().slice(0, 16).replace('T', ' ')} UTC`, [
+            { kind: 'settings', patch: { usage_resets: [...list, { id, account, expiresAt, note: note?.trim() || null, usedAt: null }] } },
+          ]);
+          return { ok: true, error: null };
+        } catch (err) {
+          if (err instanceof SettingsError || err instanceof ChangeError) return { ok: false, error: err.message };
+          throw err;
+        }
+      },
+      'resets.used': async ({ id }) => {
+        const list = getSettings(db).usage_resets;
+        const r = list.find((x) => x.id === id);
+        if (!r) return { ok: false, error: 'no such reset' };
+        await fromPage(`Usage reset for ${r.account} used`, [{ kind: 'settings', patch: { usage_resets: list.map((x) => (x.id === id ? { ...x, usedAt: core.clock.now() } : x)) } }]);
+        return { ok: true, error: null };
+      },
+      'resets.remove': async ({ id }) => {
+        const list = getSettings(db).usage_resets;
+        const r = list.find((x) => x.id === id);
+        if (!r) return { ok: false, error: 'no such reset' };
+        await fromPage(`Usage reset for ${r.account} removed`, [{ kind: 'settings', patch: { usage_resets: list.filter((x) => x.id !== id) } }]);
+        return { ok: true, error: null };
       },
       'threads.setPriority': async ({ threadId, priority, role, reason }) => {
         if (role !== undefined || !core.threadLane(threadId)) {
