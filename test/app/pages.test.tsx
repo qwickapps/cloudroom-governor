@@ -901,7 +901,7 @@ describe("what failed on Raaj's install of 0.6.5 (Dec 19)", () => {
 });
 
 describe('ask', () => {
-  it('shows a proposed change with its forecast, applies it, and History undoes it', async () => {
+  it('applies the change it decides at once, shows it with Undo, and History undoes it', async () => {
     const complete: Complete = async () => ({
       reply: 'I can do that by keeping more of each window back.',
       threadId: null,
@@ -916,12 +916,11 @@ describe('ask', () => {
     fireEvent.click(within(dock).getByRole('button', { name: 'Send' }));
     await screen.findByText('I can do that by keeping more of each window back.');
     expect(screen.getByText('How hard to use each account')).toBeTruthy();
-    expect(screen.getByText('Careful (ends near 75%)')).toBeTruthy();
     expect(screen.getByText('Background work waits a little more.')).toBeTruthy();
-    // Nothing applies until Apply.
-    expect(((await b.host.harness.callRpc('settings.get')) as { settings: { pace_reserve_pct: number } }).settings.pace_reserve_pct).toBe(10);
-    fireEvent.click(screen.getByRole('button', { name: 'Apply change' }));
-    await waitFor(async () => expect(((await b.host.harness.callRpc('settings.get')) as { settings: { pace_reserve_pct: number } }).settings.pace_reserve_pct).toBe(25));
+    // Optimus decides it: applied at once, with an Undo, and nothing to approve.
+    expect(((await b.host.harness.callRpc('settings.get')) as { settings: { pace_reserve_pct: number } }).settings.pace_reserve_pct).toBe(25);
+    expect(screen.queryByRole('button', { name: 'Apply change' })).toBeNull();
+    expect(within(dock).getByRole('button', { name: 'Undo' })).toBeTruthy();
     cleanup();
     await open('history', b);
     await screen.findByText('Be more careful');
@@ -1241,6 +1240,11 @@ describe('accessibility (axe, WCAG 2.1 AA)', () => {
     ['history', 'history'],
     ['logs', 'logs'],
     ['terms', 'terms'],
+    // A reopened page: the last view at once, the bar while it refreshes, and the note when that fails.
+    ['refreshing', ''],
+    ['stale-view', '', async () => {
+      await screen.findByText(/^Showing the view from/);
+    }],
   ];
   afterEach(() => document.documentElement.classList.remove('dark'));
   // axe asks a canvas whether text is an icon font; jsdom has none, which only means "no".
@@ -1276,7 +1280,16 @@ describe('accessibility (axe, WCAG 2.1 AA)', () => {
           await b.rpc['presets.upsert']({ id: 'machines', lanes: 'codex:codex-mini, gateway:litellm/qwen' });
           await b.rpc['threads.setPreset']({ threadId: 'a', preset: 'machines' });
         }
+        if (name === 'refreshing' || name === 'stale-view') {
+          await open(path, b);
+          await screen.findByTestId('optimus-overview');
+          await waitFor(() => expect(document.querySelector('.op-skeleton, [aria-busy="true"]')).toBeNull());
+          cleanup();
+          // Every read now hangs (refreshing) or fails (stale): the page draws from its last view.
+          for (const k of Object.keys(b.rpc)) (b.rpc as Record<string, unknown>)[k] = name === 'refreshing' ? () => new Promise(() => {}) : async () => { throw new Error('Cloudroom did not answer'); };
+        }
         await open(path, b);
+        if (name === 'refreshing') await screen.findByRole('progressbar', { name: 'Refreshing' });
         const root = await screen.findByTestId('optimus');
         await waitFor(() => expect(root.getAttribute('data-op-theme')).toBe(theme));
         await waitFor(() => expect(root.querySelector('.op-skeleton, [aria-busy="true"]')).toBeNull());

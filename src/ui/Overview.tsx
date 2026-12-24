@@ -298,9 +298,9 @@ export function headline(snap: StatusSnapshot, rows: AccountRow[], pending: numb
 
 export function Overview({ go }: { go: Go }) {
   const rpc = useGov();
-  const status = useLive(async () => (await rpc.call('status', null)) as StatusSnapshot, [rpc], 10_000);
-  const pending = useLive(async () => (await rpc.call('changes.list', { status: ['proposed'], limit: 5 })) as { changes: ChangeRecord[] }, [rpc]);
-  const sources = useLive(async () => ((await rpc.call('sources.list', null)) as { sources: { source: { kind: string }; routes: unknown[]; label: string }[] }).sources, [rpc], 60_000);
+  const status = useLive(async () => (await rpc.call('status', null)) as StatusSnapshot, [rpc], 10_000, 'status');
+  const pending = useLive(async () => (await rpc.call('changes.list', { status: ['proposed'], limit: 5 })) as { changes: ChangeRecord[] }, [rpc], 15_000, 'overview.proposed');
+  const sources = useLive(async () => ((await rpc.call('sources.list', null)) as { sources: { source: { kind: string }; routes: unknown[]; label: string }[] }).sources, [rpc], 60_000, 'overview.sources');
   const ask = useAsk();
   const machines = useMachineRefs();
   const snap = status.data;
@@ -310,7 +310,7 @@ export function Overview({ go }: { go: Go }) {
   const h = headline(snap, rows, proposals.length);
   return (
     <main className="op-main" data-testid="optimus-overview">
-      <ErrorNote error={status.error ? `Last refresh failed: ${status.error}` : null} />
+      <ErrorNote error={status.error && status.cachedAt === null ? `Last refresh failed: ${status.error}` : null} />
       <WhatsNewPanel />
       <section className="op-hero">
         <div className="op-hero-text">
@@ -388,7 +388,7 @@ export function Overview({ go }: { go: Go }) {
           </div>
           {proposals.length === 0 ? (
             <p className="op-small">
-              Nothing waits for you. When you or an agent asks for a change in your own words, it waits here with its forecast, and nothing changes until you apply it. Every change can be undone from History.
+              Nothing waits for you. Optimus applies the changes you or an agent ask for itself and records each one in History, where you can undo it. Only deleting a lane or a preset waits here.
             </p>
           ) : (
             proposals.map((c) => (

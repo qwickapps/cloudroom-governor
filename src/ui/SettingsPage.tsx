@@ -29,10 +29,10 @@ const URGENT = [
 /** The settings page. Embedded: the same page inside Cloudroom's own plugin settings. */
 export function SettingsPage({ embedded = false, onLegal, onOpen }: { embedded?: boolean; onLegal?: (doc: LegalDoc) => void; onOpen?: () => void } = {}) {
   const rpc = useGov();
-  const pools = useLive(async () => ((await rpc.call('pools', null)) as { pools: PoolInfo[] }).pools, [rpc], 30_000);
+  const pools = useLive(async () => ((await rpc.call('pools', null)) as { pools: PoolInfo[] }).pools, [rpc], 30_000, 'settings.pools');
   const machines = useMachineRefs() ?? [];
-  const settings = useLive(async () => ((await rpc.call('settings.get', null)) as { settings: GovernorSettings }).settings, [rpc], 0);
-  const policies = useLive(async () => ((await rpc.call('policies.list', null)) as { policies: ModelPolicy[] }).policies, [rpc], 0);
+  const settings = useLive(async () => ((await rpc.call('settings.get', null)) as { settings: GovernorSettings }).settings, [rpc], 0, 'settings');
+  const policies = useLive(async () => ((await rpc.call('policies.list', null)) as { policies: ModelPolicy[] }).policies, [rpc], 0, 'policies');
   const [error, setError] = useState<string | null>(null);
   const [saved, setSaved] = useState<string | null>(null);
   const [askModel, setAskModel] = useState<string | null>(null);
@@ -251,7 +251,7 @@ const KIND_HELP: Record<string, string> = {
  */
 function Sources({ accountProviders, onSet }: { accountProviders: string[]; onSet: (title: string, ops: ChangeOp[], done: string) => void }) {
   const rpc = useGov();
-  const list = useLive(async () => ((await rpc.call('sources.list', null)) as { sources: SourceRow[] }).sources, [rpc], 60_000);
+  const list = useLive(async () => ((await rpc.call('sources.list', null)) as { sources: SourceRow[] }).sources, [rpc], 60_000, 'settings.sources');
   const rows = list.data ?? [];
   const value = (r: SourceRow) => (r.source.kind === 'account' ? `account:${r.source.quota_provider ?? ''}` : r.source.kind);
   const set = (r: SourceRow, v: string) => {

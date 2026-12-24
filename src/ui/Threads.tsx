@@ -267,9 +267,9 @@ function writeFolded(ids: string[]): void {
 export function Threads({ go, selected }: { go: Go; selected: string | null }) {
   const rpc = useGov();
   const nav = useBbNavigate();
-  const all = useLive(async () => (await rpc.call('threads.all', null)) as { threads: ListedRow[]; more?: boolean }, [rpc], 5_000);
+  const all = useLive(async () => (await rpc.call('threads.all', null)) as { threads: ListedRow[]; more?: boolean }, [rpc], 5_000, 'threads.all');
   const machines = useMachines();
-  const presets = useLive(async () => ((await rpc.call('presets.list', null)) as { presets: Preset[] }).presets, [rpc], 0);
+  const presets = useLive(async () => ((await rpc.call('presets.list', null)) as { presets: Preset[] }).presets, [rpc], 0, 'threads.presets');
   const [find, setFind] = useState('');
   const [show, setShow] = useState<Show>('all');
   // Filters on top of the state: subagents only, and threads on chosen machines; families on or off.
@@ -334,6 +334,12 @@ export function Threads({ go, selected }: { go: Go; selected: string | null }) {
       return v;
     });
   const noticeRef = useRef<HTMLParagraphElement>(null);
+  // A long list draws its first families at once and the rest a moment later, so the page opens fast.
+  const [drawAll, setDrawAll] = useState(false);
+  useEffect(() => {
+    const t = setTimeout(() => setDrawAll(true), 0);
+    return () => clearTimeout(t);
+  }, []);
   useEffect(() => {
     if (notice) noticeRef.current?.focus();
   }, [notice, noticeCount]);
@@ -490,7 +496,7 @@ export function Threads({ go, selected }: { go: Go; selected: string | null }) {
           )}
           <ScrollRegion label="Thread list, scrolls">
           <ul className="op-stack op-queue-list" style={{ gap: 6 }} aria-label="Threads, live">
-            {groups.map((g) => {
+            {(drawAll ? groups : groups.slice(0, 40)).map((g) => {
               const kids = g.rows.length - 1;
               const open = searching || !collapsed.includes(g.root.id);
               const rootName = shortTitle(g.root.title) ?? 'Untitled thread';
@@ -649,7 +655,7 @@ function ActivityTabs({ threadId }: { threadId: string }) {
 /** What Optimus recorded for this thread, newest first: its starts, waits, moves and changes. */
 function RecordedFeed({ threadId }: { threadId: string }) {
   const rpc = useGov();
-  const log = useLive(async () => (await rpc.call('logs.query', { threadId, limit: 12 })) as { events: { id: number; kind: string; at: number; detail: string | null }[] }, [rpc, threadId], 15_000);
+  const log = useLive(async () => (await rpc.call('logs.query', { threadId, limit: 12 })) as { events: { id: number; kind: string; at: number; detail: string | null }[] }, [rpc, threadId], 15_000, `thread.log:${threadId}`);
   if (!log.data) return log.error ? <ErrorNote error={`Couldn't read its record: ${log.error}`} /> : <Loading lines={2} />;
   if (!log.data.events.length) return <p className="op-muted">Nothing recorded yet. Optimus records each start, wait and change here.</p>;
   return (
@@ -679,7 +685,7 @@ interface MachineFitRow {
 /** Each machine for this thread, read only: its own, where it could start, where it can't and why. */
 function WhereItRuns({ threadId, hostId, provider, model }: { threadId: string; hostId: string | null; provider: string | null; model: string | null }) {
   const rpc = useGov();
-  const fits = useLive(async () => (await rpc.call('threads.machines', { threadId, hostId, provider, model })) as { lane: { provider: string; model: string | null } | null; mode: string | null; machines: MachineFitRow[] }, [rpc, threadId, hostId, provider, model], 60_000);
+  const fits = useLive(async () => (await rpc.call('threads.machines', { threadId, hostId, provider, model })) as { lane: { provider: string; model: string | null } | null; mode: string | null; machines: MachineFitRow[] }, [rpc, threadId, hostId, provider, model], 60_000, `thread.machines:${threadId}:${hostId}:${provider}:${model}`);
   const words = { current: 'Its machine', can: 'Can start here', cannot: "Can't start here", unknown: "Can't check" } as const;
   const tone = { current: undefined, can: 'ok', cannot: 'warn', unknown: undefined } as const;
   return (
@@ -746,9 +752,9 @@ function LiveFeed({ threadId }: { threadId: string }) {
 function WhyPanel({ threadId, listed, descendants, presets, titles, go, onOpen, onRemoved }: { threadId: string; listed: ListedRow | null; descendants: number; presets: Preset[]; titles: Map<string, string | null>; go: Go; onOpen: () => void; onRemoved: (message: string) => void }) {
   const ask = useAsk();
   const rpc = useGov();
-  const ex = useLive(async () => (await rpc.call('threads.explain', { threadId })) as Explanation, [rpc, threadId], 10_000);
+  const ex = useLive(async () => (await rpc.call('threads.explain', { threadId })) as Explanation, [rpc, threadId], 10_000, `thread.explain:${threadId}`);
   // Each preset checked against this thread's own machine; reading it changes nothing.
-  const fit = useLive(async () => (await rpc.call('presets.forThread', { threadId })) as { hostId: string | null; scoped: boolean; presets: { id: string; usable: number; unknown: number; total: number }[] }, [rpc, threadId], 0);
+  const fit = useLive(async () => (await rpc.call('presets.forThread', { threadId })) as { hostId: string | null; scoped: boolean; presets: { id: string; usable: number; unknown: number; total: number }[] }, [rpc, threadId], 0, `thread.presets:${threadId}`);
   const machines = useMachines();
   const machineName = fit.data?.hostId && machines.data ? machineNameOf(fit.data.hostId, machines.data.machines) : "this thread's machine";
   const [busy, setBusy] = useState<string | null>(null);

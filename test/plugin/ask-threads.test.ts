@@ -131,11 +131,10 @@ describe('Ask shows actual, configured and requested, then applies once with a r
     expect(x.warnings.join(' ')).toMatch(/picked by hand/);
   });
 
-  it('reads the saved priority and preset back after Apply', async () => {
+  it('applies it at once and reads the saved priority and preset back', async () => {
     const t = await load();
-    const a = (await t.rpc('ask', { text: 'Set Wall E Lead to the Smart preset and Normal priority' })) as { change: { id: number } };
-    const r = (await t.rpc('changes.apply', { id: a.change.id })) as { ok: boolean; readback: { threadId: string; title: string; priority: string | null; preset: string | null }[] };
-    expect(r.ok).toBe(true);
-    expect(r.readback).toEqual([{ threadId: LEAD, title: 'Wall E Lead', priority: 'Normal', preset: 'Smart' }]);
+    const a = (await t.rpc('ask', { text: 'Set Wall E Lead to the Smart preset and Normal priority' })) as { change: { id: number; status: string }; readback: { threadId: string; title: string; priority: string | null; preset: string | null }[] };
+    expect(a.change.status).toBe('applied');
+    expect(a.readback).toEqual([{ threadId: LEAD, title: 'Wall E Lead', priority: 'Normal', preset: 'Smart' }]);
   });
 });
