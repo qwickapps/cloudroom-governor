@@ -1,0 +1,111 @@
+// The restart loop of Dec 24 ~23:15 UTC (events 22930-22975): Claude at its hard stop, two P2 workers stopped for it, and each stop followed at
+// once by a resume message that started the worker again, which the hard stop stopped again. A resume now waits for budget; a turn that ends
+// or is stopped by hand cancels a stale resume; one resume goes out after the reset.
+import { describe, expect, it } from 'vitest';
+import { quotaView, type QuotaReading } from '../../src/core/quota.js';
+import { input, setup } from '../helpers.js';
+
+const HOUR = 3_600_000;
+const week = (used: number, resetsAt: number, label = '5h'): QuotaReading => ({ status: 'ok', windows: [{ label, usedPercent: used, resetsAt }] });
+const cl = (id: string, o = {}) => input(id, { providerId: 'claude-code', model: 'claude-x', ...o });
+const P2 = { parentThreadId: 'lead' };
+
+async function atHardStop() {
+  const t = setup();
+  const { core, cloud, clock } = t;
+  cloud.quota.set('claude-code', week(10, clock.t + 2 * HOUR));
+  await core.pollQuotas(clock.t, undefined, true);
+  expect((await core.decide(cl('w1', P2))).action).toBe('proceed');
+  clock.advance(6000);
+  expect((await core.decide(cl('w2', P2))).action).toBe('proceed');
+  cloud.quota.set('claude-code', week(98.5, clock.t + 2 * HOUR));
+  await core.pollQuotas(clock.t, undefined, true);
+  await core.tick(); // the hard stop stops both
+  expect(cloud.stopped.sort()).toEqual(['w1', 'w2']);
+  for (const id of ['w1', 'w2']) cloud.status.set(id, 'idle');
+  return t;
+}
+const resumes = (cloud: { sent: { threadId: string; text?: string }[] }, id: string) => cloud.sent.filter((m) => m.threadId === id);
+const pending = (db: { prepare(s: string): { get(): unknown } }) => (db.prepare('SELECT COUNT(*) AS n FROM resume_pending').get() as { n: number }).n;
+
+describe('a resume waits for the lane to have budget', () => {
+  it('sends nothing while the account is at its hard stop, on any number of passes, and keeps the pending resume', async () => {
+    const { core, cloud, clock, db } = await atHardStop();
+    for (const id of ['w1', 'w2']) await core.threadEnded(id, 'stopped (idle)');
+    for (let i = 0; i < 5; i++) {
+      clock.advance(6000);
+      await core.tick();
+    }
+    expect(resumes(cloud, 'w1')).toHaveLength(0);
+    expect(resumes(cloud, 'w2')).toHaveLength(0);
+    expect(pending(db)).toBe(2);
+    // The hold is logged once per thread, not on every pass.
+    const deferred = (db.prepare(`SELECT thread_id FROM governor_events WHERE kind = 'resume_deferred'`).all() as { thread_id: string }[]).map((r) => r.thread_id).sort();
+    expect(deferred).toEqual(['w1', 'w2']);
+  });
+
+  it('sends exactly one resume per thread once the account has room again, and no more after', async () => {
+    const { core, cloud, clock, db } = await atHardStop();
+    for (const id of ['w1', 'w2']) await core.threadEnded(id, 'stopped (idle)');
+    clock.advance(10 * 60_000);
+    await core.tick();
+    expect(resumes(cloud, 'w1')).toHaveLength(0);
+    // The window resets.
+    cloud.quota.set('claude-code', week(5, clock.t + 5 * HOUR));
+    await core.pollQuotas(clock.t, undefined, true);
+    await core.tick();
+    expect(resumes(cloud, 'w1')).toHaveLength(1);
+    expect(resumes(cloud, 'w2')).toHaveLength(1);
+    expect(pending(db)).toBe(0);
+    for (let i = 0; i < 4; i++) {
+      clock.advance(6000);
+      await core.tick();
+    }
+    expect(resumes(cloud, 'w1')).toHaveLength(1);
+    expect(resumes(cloud, 'w2')).toHaveLength(1);
+  });
+
+  it('a pause for a P0 (not a quota hold) still resumes at once, as before', async () => {
+    const { core, cloud, clock } = setup();
+    for (const i of ['a', 'b', 'c']) {
+      await core.decide(input(i, P2));
+      clock.advance(5000);
+    }
+    await core.decide(input('p0a', { originPluginId: 'director' }));
+    await core.decide(input('p0', { originPluginId: 'director' }));
+    const victim = cloud.stopped[0]!;
+    cloud.status.set(victim, 'idle');
+    await core.threadEnded(victim, 'stopped (idle)');
+    expect(resumes(cloud, victim)).toHaveLength(1);
+  });
+});
+
+describe('a stop by hand cancels a stale resume', () => {
+  it('a turn that ends on its own or by hand drops the pending resume, so it is never sent', async () => {
+    const { core, cloud, clock, db } = await atHardStop();
+    await core.threadEnded('w1', 'stopped (idle)');
+    expect(pending(db)).toBe(2);
+    // The account has room, the worker is started by hand, then stopped by hand: not the governor's pause.
+    cloud.quota.set('claude-code', week(5, clock.t + 5 * HOUR));
+    await core.pollQuotas(clock.t, undefined, true);
+    clock.advance(6000);
+    expect((await core.decide(cl('w1', P2))).action).toBe('proceed');
+    expect((db.prepare(`SELECT COUNT(*) AS n FROM resume_pending WHERE thread_id = 'w1'`).get() as { n: number }).n).toBe(0);
+    await core.threadEnded('w1', 'thread idle');
+    clock.advance(6000);
+    await core.tick();
+    expect(resumes(cloud, 'w1')).toHaveLength(0);
+  });
+
+  it('a running worker ended by hand while an old pending resume exists is not resumed', async () => {
+    const { core, cloud, clock, db } = setup();
+    cloud.quota.set('claude-code', week(10, clock.t + 2 * HOUR));
+    await core.pollQuotas(clock.t, undefined, true);
+    expect((await core.decide(cl('w', P2))).action).toBe('proceed');
+    db.prepare(`INSERT OR REPLACE INTO resume_pending (thread_id, requested_at) VALUES ('w', ?)`).run(clock.t - 60_000); // an old pause
+    await core.threadEnded('w', 'thread idle'); // ended by hand
+    await core.tick();
+    expect(resumes(cloud, 'w')).toHaveLength(0);
+    expect(quotaView).toBeDefined();
+  });
+});

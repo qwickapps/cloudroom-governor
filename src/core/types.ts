@@ -114,6 +114,7 @@ export type EventKind =
   | 'priority_set'
   | 'stop_failed'
   | 'resume_failed'
+  | 'resume_deferred'
   | 'hard_stop'
   | 'quota_unavailable'
   | 'quota_paused'
