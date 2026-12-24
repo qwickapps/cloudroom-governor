@@ -255,8 +255,11 @@ export function soleLane(name: string, alternatives: { lane: Lane; ok: boolean; 
   const reasons = new Map<string, number>();
   for (const a of alternatives) reasons.set(a.why, (reasons.get(a.why) ?? 0) + 1);
   const list = [...reasons.entries()].map(([why, n]) => `${n} ${n === 1 ? 'lane' : 'lanes'}: ${why}`).join('; ');
-  const permanent = alternatives.some((a) => /does not support|account is unknown/.test(a.why));
-  return ` ${name} is the only lane it can run on right now. The other ${alternatives.length} of ${preset} are out (${list}).${permanent ? ' It cannot move, so it waits for this lane.' : ' It moves when one of them has room.'}`;
+  // A lane out only for lack of room can open up; any other reason (a harness that cannot run in this permission mode, an unknown account) cannot change by waiting.
+  const short = (why: string) => /room|slots are busy|kept for Urgent/.test(why);
+  const n = alternatives.length;
+  const ending = alternatives.every((a) => !short(a.why)) ? ' It cannot move, so it waits for this lane.' : ' It moves when a lane that is only short of room has room; the others cannot change by waiting.';
+  return ` ${name} is the only lane it can run on right now. The other ${n} ${n === 1 ? 'lane' : 'lanes'} of ${preset} ${n === 1 ? 'is' : 'are'} out (${list}).${ending}`;
 }
 
 export function explain(core: GovernorCore, threadId: string, now = core.clock.now(), catalog?: Awaited<ReturnType<GovernorCore['catalogForPreset']>>): Explanation {

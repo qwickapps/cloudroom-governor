@@ -68,14 +68,14 @@ describe('the exact case: 16% used, pace line 25.7%, forecast 239%', () => {
     expect(r.left).toMatch(/16% used · pace line 2\d% · short-burst forecast 2\d\d% by the reset/);
     expect(r.left).not.toMatch(/150%|120%/); // the words are not capped
     expect(r.forecast).toBeCloseTo(1.2); // the bar is
-    expect(r.state).toBe('Holding background and low-priority work: short-burst forecast');
+    expect(r.state).toBe('Holding background and low-priority work (short-burst forecast)');
     const text = r.notes.join(' ');
     expect(text).toMatch(/Use now is 16%; the pace line allows 2\d% by now, so it is \d+ points under it/);
     expect(text).toMatch(/the last 6 hours used \d\.\d points an hour/);
     expect(text).toMatch(/A burst can overstate the week; the pace line is the steadier signal/);
-    expect(text).toMatch(/holding P2 and P3 \(background and low-priority\) work .* at or above 125%\. P0 and P1 are not held/);
+    expect(text).toMatch(/holding P2 and P3 \(background and low-priority\) work on this account\. The short-burst forecast reached 125% and is now 2\d\d%\. This hold does not touch P0 and P1\./);
     expect(text).toMatch(/3 usage readings in a row put the forecast under 112\.5% \(0 of 3 so far\)\. New use raises the forecast again, so this is not a promise of when it lifts/);
-    expect(text).toMatch(/Usage is read about every 5 minutes; the next reading is due about \w{3}, \w{3} \d+, \d+:\d\d (AM|PM)/);
+    expect(text).toMatch(/Usage is read about every 5 minutes; the next reading is due about .+, and held work is checked again then\./); // the date format follows the viewer's locale
   });
 
   it('held work is asked again at the next reading, bounded, with no promise; P0 and P1 start and the pacing, caps and reservations are as before', async () => {
@@ -111,6 +111,39 @@ describe('the exact case: 16% used, pace line 25.7%, forecast 239%', () => {
   });
 });
 
+describe('review fixes', () => {
+  const burst = [8.9, 9.5, 10.3, 11.9, 14.4, 16.0];
+  it('while the hold is counting down the page does not say the forecast is still over the line', async () => {
+    const w = await feed(burst, 132);
+    for (let i = 0; i < 40; i++) {
+      w.clock.advance(H / 2);
+      w.cloud.quota.set('claude-code', reading(16.0, w.reset, 20, w.clock.t + 4 * H));
+      await w.core.pollQuotas(w.clock.t, undefined, true);
+      const { win } = weekly(w);
+      if (win.holdsP2 && win.releaseReadsP2 >= 1) {
+        const text = rowOf(w).notes.join(' ');
+        expect(win.projected!).toBeLessThan(1.125);
+        expect(text).toMatch(new RegExp(`reached 125% and is now ${Math.round(win.projected! * 100)}%\\. This hold does not touch P0 and P1\\.`));
+        expect(text).toMatch(/\(\d of 3 so far\)/);
+        expect(text).not.toMatch(/is at or above/);
+        return;
+      }
+    }
+    throw new Error('the hold never started counting down');
+  });
+  it('an overdue reading is not retried every few seconds: held work waits up to a minute for it', async () => {
+    const w = await feed(burst, 132);
+    const s = getSettings(w.core.db);
+    const pol = listPolicies(w.core.db).find((p) => p.id === 'claude-code')!;
+    w.clock.advance(s.quota_poll_ms + 2 * 60_000); // the next reading is 2 minutes late, but the last one is still fresh enough to use
+    expect(w.core.load(pol, w.clock.t, s).paceRetryMs).toBe(60_000);
+    w.clock.advance(-s.quota_poll_ms + 1_000);
+    const soon = w.core.load(pol, w.clock.t, s).paceRetryMs!;
+    expect(soon).toBeGreaterThanOrEqual(5_000);
+    expect(soon).toBeLessThanOrEqual(s.quota_poll_ms);
+  });
+});
+
 describe('a sustained overrun', () => {
   it('says the true forecast, runs out before the reset, and holds P2 and P3', async () => {
     const w = await feed([34, 37, 40, 43, 46, 49], 100); // 3 points an hour, steadily, 49% used 68 hours in
@@ -135,7 +168,7 @@ describe('a real near-cap', () => {
     expect(win.holdsP2).toBe(false);
     expect(q.paceMaxPriority).toBe(2);
     const r = rowOf(w);
-    expect(r.notes.join(' ')).toMatch(/holding P3 \(low-priority\) work .* at or above 100%\. P0 and P1 are not held. The hold lifts after 3 usage readings in a row put the forecast under 90%/);
+    expect(r.notes.join(' ')).toMatch(/holding P3 \(low-priority\) work on this account\. The short-burst forecast reached 100% and is now 10\d%\. This hold does not touch P0 and P1\. It lifts after 3 usage readings in a row put the forecast under 90%/);
   });
 });
 

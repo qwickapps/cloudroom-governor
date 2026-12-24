@@ -2949,7 +2949,9 @@ export class GovernorCore {
         ? { reason: `the ${qp} ${full.label} window is used up (${Math.round(full.used * 100)}%)${full.resetsAt !== null ? `; it resets at ${new Date(full.resetsAt).toISOString().slice(0, 16).replace('T', ' ')} UTC` : ''}`, until: full.resetsAt }
         : null;
       // A forecast hold lifts only on a reading, so ask again when the next one is due: at least 5 s from now, at most one poll interval.
-      const paceRetryMs = q.paceMaxPriority < 3 && q.nextReadAt !== null ? Math.min(s.quota_poll_ms, Math.max(5_000, q.nextReadAt - now)) : null;
+      // A reading that is overdue (the provider is slow or throttling) is not retried every few seconds: wait up to a minute for it instead.
+      const due = q.nextReadAt !== null ? q.nextReadAt - now : null;
+      const paceRetryMs = q.paceMaxPriority < 3 && due !== null ? Math.min(s.quota_poll_ms, Math.max(Math.min(5_000, s.quota_poll_ms), due > 0 ? due : 60_000)) : null;
       return { source: 'account', fallbackReason: null, utilization, peak, inflight, quota: q, paceMaxPriority: q.paceMaxPriority, paceReason: q.paceReason, paceRetryMs, quotaProvider: qp, exhausted };
     }
     const why = q.state === 'stale' ? `account usage last read ${Math.round((now - (q.observedAt ?? now)) / 60_000)} min ago` : `account usage unavailable (${q.error ?? 'unknown'})`;

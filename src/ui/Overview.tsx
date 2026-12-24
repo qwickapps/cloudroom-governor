@@ -71,7 +71,7 @@ export function windowNotes(q: QuotaView, w: QuotaWindowView, now: number): stri
     const on = w.holdsP2 ? rule.p2At : rule.p3At;
     const release = Number((on * rule.releaseAtFraction).toFixed(1));
     out.push(
-      `Optimus is holding ${w.holdsP2 ? 'P2 and P3 (background and low-priority)' : 'P3 (low-priority)'} work on this account because the short-burst forecast is at or above ${on}%. P0 and P1 are not held. The hold lifts after ${rule.releaseReads} usage readings in a row put the forecast under ${release}% (${reads} of ${rule.releaseReads} so far). New use raises the forecast again, so this is not a promise of when it lifts.`,
+      `Optimus is holding ${w.holdsP2 ? 'P2 and P3 (background and low-priority)' : 'P3 (low-priority)'} work on this account. The short-burst forecast reached ${on}%${burst !== null ? ` and is now ${usedPct(burst)}` : ''}. This hold does not touch P0 and P1. It lifts after ${rule.releaseReads} usage readings in a row put the forecast under ${release}% (${reads} of ${rule.releaseReads} so far). New use raises the forecast again, so this is not a promise of when it lifts.`,
     );
     if (q.nextReadAt !== null) out.push(`Usage is read about every ${Math.round((q.nextReadAt - (q.observedAt ?? q.nextReadAt)) / 60_000)} minutes; the next reading is due about ${dateTime(q.nextReadAt)}, and held work is checked again then.`);
   }
@@ -135,7 +135,7 @@ export function accountRows(snap: StatusSnapshot, machines: readonly MachineRef[
           reset = 'Reset moves with each read';
           known = false;
         } else if (w.holdsP2 || w.holdsP3) {
-          state = `Holding ${w.holdsP2 ? 'background and low-priority' : 'low-priority'} work: short-burst forecast`;
+          state = `Holding ${w.holdsP2 ? 'background and low-priority' : 'low-priority'} work (short-burst forecast)`;
           tone = 'warn';
         } else if (projected !== null && projected >= 1 && w.limitAt !== null && (w.resetsAt === null || w.limitAt < w.resetsAt)) {
           state = `Runs out ${dateTime(w.limitAt)} if the last hours' pace continues`;

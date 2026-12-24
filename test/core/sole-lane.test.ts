@@ -13,7 +13,13 @@ describe('a held thread with no other lane says why', () => {
   });
   it('says it moves when another lane has room when the reasons are only room', () => {
     const text = soleLane('claude-code', [{ ...lane('codex', 'x'), ok: false, why: 'has no room for this tier now' }], 'Smart');
-    expect(text).toContain('It moves when one of them has room.');
+    expect(text).toContain('The other 1 lane of Smart is out');
+    expect(text).toContain('It moves when a lane that is only short of room has room');
+  });
+  it('a mix of reasons says only the room-short lanes can open up', () => {
+    const text = soleLane('claude-code', [{ ...lane('codex', 'x'), ok: false, why: 'has no room for this tier now' }, { ...lane('pi', 'free'), ok: false, why: 'its harness does not support auto permission' }], 'Smart');
+    expect(text).toContain('The other 2 lanes of Smart are out');
+    expect(text).toContain('the others cannot change by waiting');
   });
   it('says nothing when a lane is open, there is no preset or there is nothing else', () => {
     expect(soleLane('a', [{ ...lane('b'), ok: true, why: 'has room now' }], 'Smart')).toBe('');
