@@ -82,11 +82,11 @@ jobs:
       - name: Install Chromium
         run: npx playwright install --with-deps chromium
       - name: Audit them in Chromium with axe (contrast included)
-        run: A11Y_SHOTS_DIR=.a11y-shots node test/e2e/a11y.e2e.mjs .a11y
+        run: A11Y_SHOTS_DIR=a11y-shots node test/e2e/a11y.e2e.mjs .a11y
       - name: Keep screenshots of every page at both widths
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: page-screens
-          path: .a11y-shots
+          path: a11y-shots
           retention-days: 7
