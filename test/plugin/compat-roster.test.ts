@@ -171,3 +171,16 @@ describe('manual overrides survive lane spreading (compat 21-24 + roster)', () =
     expect(t.row('c')).toMatchObject({ priority: 2, preset: 'smart' });
   });
 });
+
+describe('presets.list says which lanes have room for an agent\'s work (rupa, Dec 24)', () => {
+  it('a lane over its pace line has no room for agent work, even where a person\'s message could still start', async () => {
+    const t = await load();
+    await t.tick(); // reads the accounts' use
+    const { presets } = (await t.rpc('presets.list', null)) as { presets: { id: string; lanes_detail: { lane: { provider: string }; room: boolean; room_agent: boolean }[] }[] };
+    const lanes = presets.flatMap((p) => p.lanes_detail);
+    expect(lanes.length).toBeGreaterThan(0);
+    const codex = lanes.filter((l) => l.lane.provider === 'codex');
+    expect(codex.length).toBeGreaterThan(0);
+    expect(codex.every((l) => !l.room_agent)).toBe(true); // codex is at 95% of its week on day 3
+  });
+});
