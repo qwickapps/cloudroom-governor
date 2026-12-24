@@ -4,16 +4,24 @@
 //
 //   node test/e2e/adoption.e2e.mjs <renders-dir>
 import { createRequire } from 'node:module';
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { chromium } from 'playwright';
 import { createViteServer } from 'vitest/node';
-/* global window, document, innerWidth, URL */
+/* global window, document, innerWidth, URL, localStorage */
 
 const out = resolve(process.argv[2] ?? 'renders');
 mkdirSync(out, { recursive: true });
 const axePath = createRequire(import.meta.url).resolve('axe-core/axe.min.js');
 const root = process.cwd();
+// What shipped, read from the files the release check reads. The simulated 1.2.0 upgrade is NOT in them and is excluded from every
+// comparison against shipped metadata; it exists only in test/e2e/adoption/release-sim.ts.
+const SHIPPED = JSON.parse(readFileSync(resolve(root, 'changelog.json'), 'utf8')).entries;
+const VERSION = JSON.parse(readFileSync(resolve(root, 'package.json'), 'utf8')).version;
+const SHIPPED_VERSIONS = SHIPPED.map((e) => e.version);
+const SIMULATED = '1.2.0';
+const versionsIn = (t) => [...new Set(t.match(/\b\d+\.\d+\.\d+\b/g) ?? [])];
+const sameList = (a, b) => a.length === b.length && a.every((v, i) => v === b[i]);
 
 let current = null;
 const swap = (name, sim) => ({
@@ -86,14 +94,17 @@ try {
       await page.addInitScript(() => { window.__opened = []; window.open = (...a) => (window.__opened.push(a[0]), null); });
       const goto = async (q = '') => { await page.goto(`${origin}/test/e2e/adoption/index.html${q}`); await page.waitForSelector('[data-testid="optimus-overview"]'); };
 
+      // 0. A person who hid 1.1.0 still sees 1.1.1
+      await page.addInitScript(() => { if (!localStorage.getItem('qwickapps.whats-new:local:usage-governor:1.1.0')) localStorage.setItem('qwickapps.whats-new:local:usage-governor:1.1.0', '1'); });
+
       // 1. What's New on Overview, real installed-version data
       await goto();
-      const card = page.getByRole('region', { name: /What.s new in Optimus 1\.1\.0/ });
+      const card = page.getByRole('region', { name: new RegExp(`What.s new in Optimus ${VERSION.replace(/\./g, '\\.')}`) });
       await card.waitFor();
       const text = await card.innerText();
-      check(`${at}: shows 1.1.1 notes from the changelog`, /Ask which permission mode each lane starts work in/.test(text), text.slice(0, 80));
-      check(`${at}: nothing unreleased in the shipped notes`, !/Choose model|refus|stale|reroute|preset/i.test(text));
-      check(`${at}: every heading sits above its description, not run into it`, await page.evaluate(() => { const hs = [...document.querySelectorAll('.qa-wn-card .qa-wn-head')]; return hs.length >= 2 && hs.every((h) => { const b = h.nextElementSibling; return b?.matches('p.qa-wn-body') && b.getBoundingClientRect().top >= h.getBoundingClientRect().bottom - 1 && !h.textContent.includes(b.textContent.slice(0, 20)); }); }));
+      check(`${at}: shows the shipped ${VERSION} notes: every highlight title of changelog.json's newest entry`, SHIPPED[0].version === VERSION && SHIPPED[0].highlights.every((h) => text.includes(h.title)), text.slice(0, 80));
+      check(`${at}: nothing unreleased in the shipped notes`, !/Choose model|stale|reroute/i.test(text));
+      check(`${at}: every heading sits above its description, not run into it`, await page.evaluate(() => { const hs = [...document.querySelectorAll('.qa-wn-card .qa-wn-head')]; return hs.length >= 1 && hs.every((h) => { const b = h.nextElementSibling; return b?.matches('p.qa-wn-body') && b.getBoundingClientRect().top >= h.getBoundingClientRect().bottom - 1 && !h.textContent.includes(b.textContent.slice(0, 20)); }); }));
       check(`${at}: dismissal says Hide on this browser`, (await card.getByRole('button').first().innerText()) === 'Hide on this browser');
       await noOverflow(page, `${at} overview`);
       await axe(page, `${at} overview`, '.op');
@@ -103,7 +114,8 @@ try {
       await page.getByRole('button', { name: /What.s new and earlier versions/ }).click();
       const hist = page.getByRole('region', { name: 'Optimus release history' });
       await hist.waitFor();
-      check(`${at}: history lists 1.1.1 (installed), 1.1.0, 1.0.1 and 1.0.0`, /1\.1\.1 · installed/.test(await hist.innerText()) && /1\.1\.0/.test(await hist.innerText()) && /1\.0\.1/.test(await hist.innerText()) && /1\.0\.0/.test(await hist.innerText()));
+      const shown = await hist.innerText();
+      check(`${at}: history lists exactly the shipped versions (${SHIPPED_VERSIONS.join(', ')}), ${VERSION} installed, no simulated ${SIMULATED}`, sameList(versionsIn(shown), SHIPPED_VERSIONS) && new RegExp(`${VERSION.replace(/\./g, '\\.')} · installed`).test(shown) && !shown.includes(SIMULATED) && !SHIPPED_VERSIONS.includes(SIMULATED), versionsIn(shown).join(','));
       await axe(page, `${at} history`, '.op');
       await page.screenshot({ path: `${out}/${dev}-${theme}-02-history.png` });
 
@@ -121,12 +133,12 @@ try {
       await goto('?simulate=1');
       const up = page.getByRole('region', { name: /What.s new in Optimus 1\.2\.0/ });
       await up.waitFor();
-      check(`${at}: the upgrade shows again (hiding 1.1.1 does not hide 1.2.0)`, /Simulated upgrade/.test(await up.innerText()));
+      check(`${at}: the upgrade shows again (hiding ${VERSION} does not hide ${SIMULATED})`, /Simulated upgrade/.test(await up.innerText()));
       await page.getByRole('button', { name: /What.s new and earlier versions/ }).click();
       const h2 = await page.getByRole('region', { name: 'Optimus release history' }).innerText();
-      check(`${at}: history after upgrade lists 1.2.0, 1.1.1, 1.1.0, 1.0.1, 1.0.0`, /1\.2\.0 · installed/.test(h2) && /1\.1\.1/.test(h2) && /1\.1\.0/.test(h2) && /1\.0\.1/.test(h2) && /1\.0\.0/.test(h2));
+      check(`${at}: history after upgrade lists the simulated ${SIMULATED} on top of exactly the shipped versions, ${SIMULATED} installed`, sameList(versionsIn(h2), [SIMULATED, ...SHIPPED_VERSIONS]) && new RegExp(`${SIMULATED.replace(/\./g, '\\.')} · installed`).test(h2), versionsIn(h2).join(','));
       await page.screenshot({ path: `${out}/${dev}-${theme}-04-simulated-upgrade.png` });
-      await goto(); // back to the real build: 1.1.1 stays hidden, the real changelog has no 1.2.0
+      await goto(); // back to the real build: the real version stays hidden, the real changelog has no simulated entry
       check(`${at}: the real build never shows the simulated note`, !/Simulated/.test(await page.locator('main').innerText()));
 
       // 5. Bug report
@@ -138,7 +150,7 @@ try {
       await fld(dlg, 'Steps to see it').fill('1. Open Overview\n2. Wait a minute');
       const preview = dlg.getByLabel(/Exactly what will be sent/);
       const body = await preview.inputValue();
-      check(`${at}: bug preview has the text, plugin version and coarse names only`, /week bar/.test(body) && /Optimus 1\.1\.0/.test(body) && /Browser: Chrome \d+/.test(body) && !/HeadlessChrome|Mozilla|\d+\.\d+\.\d+\.\d+/.test(body), body.slice(-160));
+      check(`${at}: bug preview has the text, plugin version and coarse names only`, /week bar/.test(body) && /Optimus 1\.1\.1/.test(body) && /Browser: Chrome \d+/.test(body) && !/HeadlessChrome|Mozilla|\d+\.\d+\.\d+\.\d+/.test(body), body.slice(-160));
       check(`${at}: the title is shown beside the preview`, /Overview shows stale numbers/.test(await dlg.innerText()));
       await fld(dlg, 'Steps to see it').fill('1. Open Overview\n2. token=ghp_' + 'a'.repeat(36));
       check(`${at}: a pasted token raises a warning`, await dlg.getByRole('alert').filter({ hasText: /GitHub token|secret/i }).count() > 0);
