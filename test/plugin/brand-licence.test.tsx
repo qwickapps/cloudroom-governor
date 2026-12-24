@@ -14,6 +14,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { BrandFooter } from '../../src/ui/brand/Brand.js';
 import { QWICK_ICON } from '../../src/ui/brand/qwick-icon.js';
 import { termsText } from '../../src/ui/brand/legal.js';
+import { licenceNoteProblem } from '../changelog-sections.js';
 import { OPTIMUS, OPTIMUS_LEGAL } from '../../src/ui/product.js';
 
 afterEach(() => cleanup());
@@ -70,7 +71,7 @@ describe('licence (#33)', () => {
 
   it('nothing still calls it proprietary, closed source or all rights reserved', () => {
     // CHANGELOG keeps its history (earlier builds did ship under a private licence) and says what changed.
-    expect(read('CHANGELOG.md').split('\n## ')[1]).toMatch(/PolyForm Shield 1\.0\.0/);
+    expect(licenceNoteProblem(read('CHANGELOG.md'))).toBeNull(); // found by release, so newer entries above it are fine
     const files = ['LICENSE', 'LICENSE-POLYFORM-SHIELD.txt', 'README.md', 'PLUGIN_OVERVIEW.md', '.npmignore', 'src/ui/brand/legal.ts', 'src/ui/brand/brand-info.ts', ...readdirSync(join(root, 'docs')).map((f) => `docs/${f}`)];
     for (const f of files) if (existsSync(join(root, f))) expect(read(f), f).not.toMatch(/proprietary|all rights reserved|closed source|private licence/i);
   });

@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **A folded Family is its header and counts only.** A folded family used to keep showing its top thread and every waiting subagent with their Open buttons, a half-folded block you could still Tab into. Now a folded family shows nothing under its header (the counts, and how many wait, stay on it), the choice survives a page refresh, and Back to the list from a thread inside a folded family lands on that family's header. (Ships with the fix for #55.)
+
 ## 1.1.0
 
 - **What's New on Overview.** After an upgrade, Overview shows what changed in the version you are running. You can hide it on this browser (Optimus has no user identity, so the choice is kept per browser and per version, and the next version shows its own notes), and the history of earlier versions is one click away.
