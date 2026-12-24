@@ -303,22 +303,48 @@ describe('thread families (#19)', () => {
   }
   const shownTitles = () => within(screen.getByRole('list', { name: 'Threads, live' })).queryAllByRole('button', { name: /^Open / }).map((x) => x.getAttribute('aria-label'));
 
-  it('keeps every waiting descendant and its ancestors visible when a family is folded', async () => {
+  beforeEach(() => localStorage.clear());
+
+  it('a folded family is its header and counts only: no rows, no Open buttons, nothing focusable, and it stays folded after a reload', async () => {
     const b = await fleet();
     const waiting = (await b.rpc['threads.all'](null)).threads.filter((t: { governed: string | null }) => t.governed === 'waiting').map((t: { id: string }) => t.id).sort();
     expect(waiting).toEqual(['g', 'k3']);
-    await open('threads', b);
+    const view = await open('threads', b);
     const toggle = await screen.findByRole('button', { name: /^Family: Main lead/ });
     expect(toggle.textContent).toContain('5 subagents, 2 waiting');
     expect(toggle.getAttribute('aria-expanded')).toBe('true');
     fireEvent.click(toggle);
     expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    expect(toggle.getAttribute('aria-controls')).toBeNull();
+    expect(toggle.textContent).toContain('5 subagents, 2 waiting'); // the counts stay
     const shown = shownTitles();
-    expect(shown).toEqual(expect.arrayContaining(['Open Main lead', 'Open Check docs', 'Open Grandchild task', 'Open Write code']));
-    expect(shown).not.toContain('Open Run tests');
-    expect(shown).not.toContain('Open Idle helper');
-    // Busy first is kept: the busy family comes before the idle one.
-    expect(shown.indexOf('Open Main lead')).toBeLessThan(shown.indexOf('Open Second lead'));
+    for (const t of ['Open Main lead', 'Open Write code', 'Open Run tests', 'Open Check docs', 'Open Grandchild task', 'Open Idle helper']) expect(shown).not.toContain(t);
+    expect(toggle.closest('li')!.querySelectorAll('button, a, input, [tabindex]').length).toBe(1); // only the header can be focused
+    expect(toggle.closest('li')!.querySelector('ul')).toBeNull();
+    // Another family is untouched; the choice outlives the page.
+    expect(shown.indexOf('Open Second lead')).toBeGreaterThanOrEqual(0);
+    view.unmount();
+    await open('threads', b);
+    const again = await screen.findByRole('button', { name: /^Family: Main lead/ });
+    expect(again.getAttribute('aria-expanded')).toBe('false');
+    expect(shownTitles()).not.toContain('Open Main lead');
+    fireEvent.click(again);
+    expect(again.getAttribute('aria-expanded')).toBe('true');
+    expect(shownTitles()).toEqual(expect.arrayContaining(['Open Main lead', 'Open Check docs', 'Open Grandchild task', 'Open Write code', 'Open Run tests']));
+  });
+
+  it('counts a waiting top thread on its folded header too, since no row is left to say it waits', async () => {
+    const b = await fleet();
+    await b.dispatch('z', { title: 'Late lead' }); // every slot is taken: the new top thread waits
+    b.listed.push({ ...makeThreadResponse({ id: 'zc', title: 'Late helper', status: 'idle' }), parentThreadId: 'z', lastActivityAt: 1 });
+    const waiting = (await b.rpc['threads.all'](null)).threads.filter((t: { id: string; governed: string | null }) => t.id === 'z' && t.governed === 'waiting');
+    expect(waiting).toHaveLength(1);
+    await open('threads', b);
+    const toggle = await screen.findByRole('button', { name: /^Family: Late lead/ });
+    expect(toggle.textContent).toContain('1 subagent, top thread waiting');
+    expect(toggle.textContent).not.toMatch(/, 1 waiting/); // never reads as a subagent count
+    fireEvent.click(toggle);
+    expect(toggle.textContent).toContain('1 subagent, top thread waiting');
   });
 
   it('shows matches and their ancestors while searching, and clearing restores each family as it was', async () => {
