@@ -1,0 +1,17 @@
+/* Neutral: system colours follow the host's light or dark scheme, so it fits any plugin. */
+.qa-wn { display: grid; gap: 8px; color: CanvasText; font: inherit; }
+.qa-wn-card { background: Canvas; border: 1px solid color-mix(in srgb, CanvasText 28%, transparent); border-inline-start: 4px solid LinkText; border-radius: 10px; padding: 14px 16px; display: grid; gap: 10px; }
+.qa-wn-title { margin: 0; font-size: 1.05rem; }
+.qa-wn-entry { display: grid; gap: 6px; }
+.qa-wn-version { margin: 0; font-size: .95rem; }
+.qa-wn-date, .qa-wn-current { font-weight: 400; opacity: .85; }
+.qa-wn-list { margin: 0; padding-inline-start: 18px; display: grid; gap: 6px; }
+.qa-wn-kind { display: inline-block; font-size: .75rem; font-weight: 700; padding: 1px 7px; border-radius: 999px; border: 1px solid currentColor; }
+.qa-wn-head { margin: 0; }
+.qa-wn-body { margin: 2px 0 0; opacity: .92; }
+.qa-wn-actions { display: flex; gap: 8px; }
+.qa-wn-btn { font: inherit; border-radius: 8px; padding: 6px 14px; border: 1px solid color-mix(in srgb, CanvasText 45%, transparent); background: Canvas; color: CanvasText; cursor: pointer; }
+.qa-wn-btn-primary { background: LinkText; color: Canvas; border-color: LinkText; }
+.qa-wn-link { font: inherit; justify-self: start; background: none; border: 0; padding: 4px 0; color: LinkText; text-decoration: underline; cursor: pointer; }
+.qa-wn-btn:focus-visible, .qa-wn-link:focus-visible { outline: 3px solid Highlight; outline-offset: 2px; }
+.qa-wn-history { display: grid; gap: 14px; border: 1px solid color-mix(in srgb, CanvasText 28%, transparent); border-radius: 10px; padding: 12px 16px; background: Canvas; }

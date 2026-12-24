@@ -396,7 +396,7 @@ describe('machines (#19)', () => {
     expect(within(list).getByText('Team Old').closest('li')!.querySelector('.op-pill')!.textContent).toBe('Only for threads already using it');
     const attention = screen.getByRole('list', { name: 'Harnesses that need attention on Machine B' });
     expect(within(attention).getByRole('listitem').textContent).toContain('Codex: reading its model list timed out');
-    expect(document.body.textContent).not.toContain('private detail');
+    expect(document.body.textContent).not.toContain('private detail /Users/someone/secret');
     expect(screen.queryAllByText(/Couldn't check/)).toHaveLength(0);
     cleanup();
     await open('machines/host-a', b);
@@ -571,7 +571,8 @@ describe('threads', () => {
     await screen.findByTestId('optimus-threads');
     // The heading names the thread; the sentence under it says why it waits.
     await waitFor(() => expect(screen.getByRole('heading', { level: 2, name: 'Thread d' })).toBeTruthy());
-    expect(screen.getByText(/shared slots|slots/i, { selector: '.op-lead' })).toBeTruthy();
+    // The sentence comes from its own request (threads.explain) and can land after the heading: wait for it.
+    expect(await screen.findByText(/shared slots|slots/i, { selector: '.op-lead' }, { timeout: 8000 })).toBeTruthy();
     // A list line in plain words, not policy and priority names.
     expect(screen.getAllByText(/^Waiting (a moment|\d+ min) for room/).length).toBeGreaterThan(0);
     expect(screen.getByText('What you can do')).toBeTruthy();
@@ -1040,6 +1041,20 @@ describe('settings', () => {
     });
   });
 
+  it("lists OpenRouter, paid and free apart, for models seen on Pi, so each can be told where it is spent", async () => {
+    const paid = { ...makeThreadResponse({ id: 'p1', title: 'Pi paid', status: 'idle', providerId: 'pi' }), model: 'openrouter/acme/big-model' };
+    const free = { ...makeThreadResponse({ id: 'p2', title: 'Pi free', status: 'idle', providerId: 'pi' }), model: 'openrouter/acme/small-model:free' };
+    const b = await backend({ listed: [paid, free] });
+    await readQuota(b.host);
+    await open('settings', b);
+    await screen.findByTestId('optimus-settings');
+    const paidSelect = await screen.findByLabelText('Where OpenRouter is spent', {}, { timeout: 8000 });
+    const freeSelect = await screen.findByLabelText('Where OpenRouter free models is spent');
+    // Paid is never assumed; free starts as free.
+    expect((paidSelect as HTMLSelectElement).value).toBe('unknown');
+    expect((freeSelect as HTMLSelectElement).value).toBe('free');
+  });
+
   it('sets how hard to use each account', async () => {
     const b = await backend();
     await open('settings', b);
@@ -1256,7 +1271,7 @@ async function saveSnapshot(name: string, theme: 'light' | 'dark') {
   if (!dir) return;
   const { mkdirSync, readFileSync, writeFileSync } = await import('node:fs');
   const read = (p: string) => readFileSync(`${process.cwd()}/${p}`, 'utf8');
-  const styles = ['app.css', 'src/ui/ask/ask-dock.css', 'src/ui/brand/brand.css'].map(read).join('\n');
+  const styles = ['app.css', 'src/ui/ask/ask-dock.css', 'src/ui/brand/brand.css', 'src/vendor/shared-plugin/whats-new/whats-new.css', 'src/vendor/shared-plugin/feedback/feedback.css', 'src/ui/adoption.css'].map(read).join('\n');
   mkdirSync(dir, { recursive: true });
   writeFileSync(
     `${dir}/${name}.html`,

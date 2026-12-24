@@ -33,7 +33,7 @@ import { getSettings, type GovernorSettings } from './settings.js';
 import { accountWords, machineName, type MachineRef } from './machines.js';
 import { providerLabel } from './labels.js';
 import { repointRemovedHarnesses } from './repoint.js';
-import { getSource, noteSource, noteSourcesFor, sourceOf } from './upstreams.js';
+import { getSource, isAcpProvider, noteSource, noteSourcesFor, sourceOf } from './upstreams.js';
 import type { EventKind, GovernorEvent, LeaseRow, ModelPolicy, Priority, Role, ThreadClassRow, WaiterRow } from './types.js';
 
 export interface Clock {
@@ -255,9 +255,9 @@ export function permissionWhy(modes: readonly string[] | null | undefined, mode:
   return PERMISSION_MODES.every((m) => modes.includes(m)) ? null : `its harness supports only ${modes.join(' and ')} permission, and this thread’s mode isn’t known`;
 }
 
-/** An ACP runtime (Hermes, OpenCode, ...): Cloudroom doesn't say which account it spends. */
+/** An ACP runtime (Hermes, OpenCode, ...) or Pi: Cloudroom doesn't say which account it spends. */
 export function isAcp(provider: string): boolean {
-  return provider.startsWith('acp-');
+  return isAcpProvider(provider);
 }
 
 /** A running turn's reservation never drops below this share of a turn: turns often run long. */

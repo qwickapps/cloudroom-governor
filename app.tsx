@@ -10,6 +10,7 @@ import './src/ui/ask/ask-dock.css';
 import { BrandFooter } from './src/ui/brand/Brand.js';
 import './src/ui/brand/brand.css';
 import { AskContext, OptimusAsk, type AskOptions } from './src/ui/OptimusAsk.js';
+import { FeedbackButton } from './src/ui/Adoption.js';
 import { Overview } from './src/ui/Overview.js';
 import { Presets } from './src/ui/Presets.js';
 import { SettingsPage } from './src/ui/SettingsPage.js';
@@ -214,6 +215,9 @@ function Shell({ subPath, parts }: { subPath: string; parts: OpParts }) {
         </header>
         {page}
         <div className="op-footer-wrap">
+          <div className="op-feedback-row">
+            <FeedbackButton />
+          </div>
           <BrandFooter product={OPTIMUS} onLegal={(d) => go(d)} />
         </div>
       </div>
