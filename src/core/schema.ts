@@ -523,14 +523,20 @@ export const MIGRATIONS: string[] = [
   // last message asked for.
   `ALTER TABLE thread_class ADD COLUMN set_provider TEXT`,
   `ALTER TABLE thread_class ADD COLUMN set_model TEXT`,
-  // Superseded by held_ask and stale_ask below (nothing reads or writes these three any more); a recorded migration is never edited.
+  // Superseded by unstarted_asks below (nothing reads or writes these three any more); a recorded migration is never edited.
   `ALTER TABLE thread_class ADD COLUMN set_at INTEGER`,
   `ALTER TABLE thread_class ADD COLUMN queued_ask TEXT`,
   `ALTER TABLE thread_class ADD COLUMN queued_at INTEGER`,
-  // The ask (provider|model) of the latest message that has not started, noted before any hold and cleared when a message is admitted. It outlives the waiter row (swept after minutes unasked).
-  `ALTER TABLE thread_class ADD COLUMN held_ask TEXT`,
-  // The ask a pick overtook: copied from held_ask when a model is picked, kept until that message is cancelled or a later pick overtakes another. Only a message with this exact ask is held "by a pick".
-  `ALTER TABLE thread_class ADD COLUMN stale_ask TEXT`,
+  // Every message that has not started, one row each: by Cloudroom's queued-message id when the dispatch gives one, else by its ask (provider|model). Noted before any hold, removed when
+  // that message starts or is cancelled. A pick marks every row it overtakes (stale = 1); only a stale row's message is held "by a pick". It outlives the waiter row (swept after minutes unasked).
+  `CREATE TABLE IF NOT EXISTS unstarted_asks (
+    thread_id TEXT NOT NULL,
+    key TEXT NOT NULL,
+    ask TEXT NOT NULL,
+    message_id TEXT,
+    stale INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (thread_id, key)
+  )`,
 ];
 
 /** One policy as seeded. */

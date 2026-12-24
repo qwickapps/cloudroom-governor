@@ -587,6 +587,7 @@ export function toDispatchInput(ctx: MessageDispatchHookContext, metadata: Recor
     initiator: ctx.initiator ?? null,
     hostId: ctx.host?.id ?? null,
     permissionMode: ctx.requestedExecution.permissionMode ?? null,
+    queuedMessageId: ctx.queuedMessage?.id ?? null,
   };
 }
 
@@ -962,7 +963,7 @@ export function createPlugin(options: PluginOptions = {}) {
     bb.events.on('message.cancelled', ({ entry }) => {
       const w = entry.waitingOn as { kind?: string; pluginId?: string } | null;
       if (w?.kind === 'plugin' && w.pluginId === bb.pluginId) {
-        core.messageCancelled(entry.threadId);
+        core.messageCancelled(entry.threadId, { id: entry.id, model: entry.model });
         changed();
       }
     });

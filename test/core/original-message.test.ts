@@ -255,7 +255,7 @@ describe('the message a pick overtook stays held, whatever else happens on the t
     const w = await stuck();
     await w.core.moveThread('wi', { provider: 'claude-code', model: 'claude-haiku-5-5' }, 'you');
     await opusStillHeld(w);
-    w.core.messageCancelled('wi');
+    w.core.messageCancelled('wi', { id: 'cancelled', model: 'claude-opus-5-6' });
     w.clock.advance(3_600_000);
     const d = await w.core.decide(asks('wi', 'claude-opus-5-6'));
     expect(reasonOf(d)).not.toMatch(/by a pick/);
