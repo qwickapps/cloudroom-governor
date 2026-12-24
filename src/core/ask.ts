@@ -2,7 +2,7 @@
 // answers, and when you asked for a change it proposes operations. A proposed change is forecast
 // and saved; nothing applies until you press Apply on the page.
 
-import { propose, ChangeError, type ChangeRecord } from './changes.js';
+import { decide, ChangeError, validateOps, type ChangeRecord } from './changes.js';
 import { resolveThreads, type FoundThread, type Resolution, type SeenThread } from './find.js';
 import type { GovernorCore } from './governor.js';
 import { machineNames, nameMachines, poolWords } from './machines.js';
@@ -213,7 +213,7 @@ function prompt(core: GovernorCore, text: string, history: AskTurn[], looking: s
 Rules:
 - Answer only from the state below. If it doesn't say, say you can't tell.
 - For a question, answer it and set change to null.
-- For a request to change how you work, propose the smallest change that does it, as operations. It will be forecast and shown to the person; nothing applies until they press Apply. Never change a thread's model if they pinned it unless they asked.
+- For a request to change how you work, propose the smallest change that does it, as operations. Optimus applies it at once and records it in History, where it can be undone; only a change that deletes a lane or a preset waits for the person. Never change a thread's model if they pinned it unless they asked.
 - Never invent thread ids, lane ids or preset ids; use the ones below.
 - A thread the person names is found for you under "Threads the person named"; use that id. Never say a thread does not exist: say which threads you can see instead.
 - When the person asks for a thread's priority and its preset together, put both operations in ONE change.
@@ -295,7 +295,9 @@ export async function ask(
       const fields = typeof op.json === 'string' ? (JSON.parse(op.json) as Record<string, unknown>) : {};
       return { ...fields, kind: op.kind };
     });
-    const change = propose(core, {
+    // What each thread has now and what is asked, read before the change applies.
+    const targets = targetsOf(core, { ops: validateOps(core, ops as never) } as ChangeRecord, visible);
+    const change = await decide(core, {
       title: typeof raw.title === 'string' && raw.title ? raw.title : text.slice(0, 120),
       ops: ops as never,
       who: who.by,
@@ -303,7 +305,7 @@ export async function ask(
       threadId: who.threadId ?? null,
       note: typeof raw.tradeoff === 'string' ? raw.tradeoff : null,
     });
-    return { reply, change, threadId, fallback: null, targets: targetsOf(core, change, visible) };
+    return { reply, change, threadId, fallback: null, targets };
   } catch (err) {
     const why = err instanceof ChangeError || err instanceof SyntaxError ? err.message : String(err);
     return { reply: `${reply} I couldn't turn that into a change I can check (${why}). Could you say it another way?`, change: null, threadId, fallback: null };

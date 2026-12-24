@@ -576,6 +576,54 @@ export async function applyNew(core: GovernorCore, c: NewChange): Promise<Change
   return getChange(core, Number(r.lastInsertRowid))!;
 }
 
+/**
+ * Why a change must wait for the owner, or null when Optimus decides it itself. Optimus is AI first:
+ * routing, presets, priorities, pacing, retries and recovery are its own decisions, applied at once
+ * with a record and an undo. Only a step that deletes what someone set up waits: it can't be fully
+ * judged from the governor's data alone.
+ */
+export function ownerReason(ops: ChangeOp[]): string | null {
+  const del = ops.find((o) => o.kind === 'policyDelete' || o.kind === 'presetDelete');
+  if (del) return del.kind === 'policyDelete' ? `it deletes the lane "${del.id}"` : `it deletes the preset "${del.id}"`;
+  return null;
+}
+
+/**
+ * Decide a change: apply it now when it is Optimus's to decide (recorded with its undo), or keep it
+ * waiting for the owner, with the reason, when it deletes something.
+ */
+export async function decide(core: GovernorCore, c: NewChange): Promise<ChangeRecord> {
+  const ops = validateOps(core, c.ops);
+  const why = ownerReason(ops);
+  if (why) return propose(core, { ...c, ops, note: [c.note, `Waits for you because ${why}. I recommend applying it if you no longer use it.`].filter(Boolean).join(' ') });
+  return applyNew(core, { ...c, ops });
+}
+
+/**
+ * Proposals from before Optimus decided changes itself: apply each one it may decide, and discard
+ * one that no longer checks out (its thread or preset is gone), saying why. Owner-only ones stay.
+ */
+export async function settlePending(core: GovernorCore): Promise<number> {
+  const rows = core.db.prepare(`SELECT id, ops, title FROM changes WHERE status = 'proposed' ORDER BY id`).all() as { id: number; ops: string; title: string }[];
+  let n = 0;
+  for (const r of rows) {
+    let ops: ChangeOp[];
+    try {
+      ops = validateOps(core, JSON.parse(r.ops));
+    } catch (err) {
+      core.db.prepare(`UPDATE changes SET status = 'discarded', decided_at = ?, note = ? WHERE id = ?`).run(core.clock.now(), `Optimus dropped it: ${err instanceof Error ? err.message : String(err)}`.slice(0, 500), r.id);
+      core.event('change_discarded', { detail: `#${r.id} ${r.title} (no longer valid)` });
+      n++;
+      continue;
+    }
+    if (ownerReason(ops)) continue;
+    await applyProposed(core, r.id);
+    core.db.prepare(`UPDATE changes SET who = 'optimus', note = COALESCE(note || ' ', '') || 'Optimus applied it itself.' WHERE id = ?`).run(r.id);
+    n++;
+  }
+  return n;
+}
+
 /** Apply a proposed change. */
 export async function applyProposed(core: GovernorCore, id: number): Promise<ChangeRecord> {
   const r = core.db.prepare(`SELECT * FROM changes WHERE id = ?`).get(id) as Row | undefined;
