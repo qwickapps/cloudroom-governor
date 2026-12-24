@@ -1,0 +1,17 @@
+/* The shared What's New and feedback pieces use system colours; here they take Optimus's own tokens so they match the page in light and dark. */
+.op[data-op-theme='dark'] { color-scheme: dark; }
+.op .qa-wn { color: var(--op-ink); }
+.op .qa-wn-card { background: var(--op-surface); border-color: var(--op-border); border-inline-start-color: var(--op-accent); box-shadow: var(--op-shadow); }
+.op .qa-wn-history { background: var(--op-surface); border-color: var(--op-border); }
+.op .qa-wn-btn, .op .qa-fb-open, .op .qa-fb-btn { background: var(--op-surface); color: var(--op-ink); border-color: var(--op-btn-border); }
+.op .qa-wn-btn-primary, .op .qa-fb-btn-primary { background: var(--op-accent); color: var(--op-on-accent); border-color: var(--op-accent); }
+.op .qa-wn-link { color: var(--op-accent-ink); }
+.op .qa-wn-kind { color: var(--op-accent-ink); }
+.op .qa-wn-kind-fixed { color: var(--op-ok); }
+.op .qa-fb-dialog { background: var(--op-surface); color: var(--op-ink); border-color: var(--op-border); }
+.op .qa-fb-field :is(input:not([type=file]), textarea) { background: var(--op-bg); color: var(--op-ink); border-color: var(--op-btn-border); }
+.op .qa-fb-warn { color: var(--op-bad); background: var(--op-bad-bg); }
+.op .qa-wn-card, .op .qa-wn-history { margin-bottom: 4px; }
+.op .qa-wn-list { display: grid; gap: 8px; }
+.op .qa-wn-body { margin-top: 2px; }
+.op-feedback-row { display: flex; justify-content: flex-end; padding: 8px 0; }

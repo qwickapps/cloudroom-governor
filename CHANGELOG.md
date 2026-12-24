@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.1.0
+
+- **What's New on Overview.** After an upgrade, Overview shows what changed in the version you are running. You can hide it on this browser (Optimus has no user identity, so the choice is kept per browser and per version, and the next version shows its own notes), and the history of earlier versions is one click away.
+- **Report a bug or suggest a feature.** A button in the page footer opens a short form with the exact text to be sent, a warning when it looks like it contains a token, key or password, and the browser and system names (coarse, can be switched off). Opening the GitHub issue page sends the title and text to GitHub in the link, and it is posted publicly only when you press Submit there. Copy and Download send nothing. A report marked private is never offered for a public issue and stays copy and download only.
+- **Screenshots you can cover first.** Pick a picture, cover private parts or outline the problem, and save it as a file to attach yourself. Nothing is uploaded.
+- Shared What's New and feedback components are included as a pinned copy (`src/vendor/shared-plugin`), under the same PolyForm Shield 1.0.0 licence as Optimus; `changelog.json` is the structured changelog, checked against the version by `npm run check:release` and by a test.
+
 ## 1.0.1
 
 - **Licence corrected.** 1.0.0 shipped `LICENSE-POLYFORM-SHIELD.txt` with text copied from another

@@ -6,6 +6,7 @@ import { useAsk } from './OptimusAsk.js';
 import { ago, at, count, usedPct, when } from './format.js';
 import { isRoute } from '../core/upstreams.js';
 import { accountWords, machineNames, type MachineRef } from '../core/machines.js';
+import { WhatsNewPanel } from './Adoption.js';
 import { Card, ErrorNote, Loading, UsageBar, useDetails, useGov, useLive, useMachineRefs, type Go } from './shared.js';
 
 type Tone = 'ok' | 'warn' | 'bad' | 'quiet';
@@ -301,6 +302,7 @@ export function Overview({ go }: { go: Go }) {
   return (
     <main className="op-main" data-testid="optimus-overview">
       <ErrorNote error={status.error ? `Last refresh failed: ${status.error}` : null} />
+      <WhatsNewPanel />
       <section className="op-hero">
         <div className="op-hero-text">
           <p className={`op-status op-tone-${h.tone}`}>
