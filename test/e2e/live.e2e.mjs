@@ -751,6 +751,47 @@ try {
       check(`${where}: no page errors`, errors.length === 0, errors.join(' | '));
       await page.close();
     }
+
+  // Paid keys and project routes (Settings): spend, what is left, resets, source and freshness, with a fake
+  // provider and a placeholder secret. No real key, call or amount.
+  const doc = { data: { limit: 50, limit_reset: 'monthly', limit_remaining: 41.5, usage_daily: 0.8, usage_weekly: 2.1, usage_monthly: 8.5, effective_budget: { scope: 'key_limit', remaining_usd: 41.5, resets_at: '2027-01-01T00:00:00.000Z' } } };
+  for (const [w, h] of [
+    [1280, 900],
+    [390, 844],
+  ])
+    for (const theme of ['light', 'dark']) {
+      const where = `Paid keys ${w}px ${theme}`;
+      current = await backend({ keySecret: async () => 'placeholder-secret', keyFetch: async () => ({ ok: true, status: 200, json: async () => doc }) });
+      await current.host.harness.callRpc('changes.apply', { title: 'k', ops: [
+        { kind: 'paidKey', input: { id: 'k1', label: 'Example key', source: 'openrouter', daily_usd: 2, weekly_usd: 10, monthly_usd: 30, turn_reserve_usd: 0.25, reader: 'openrouter', secret_slot: 'paid_key_secret_1' } },
+        { kind: 'paidKey', input: { id: 'k2', label: 'Unread key', source: 'acme', monthly_usd: 100, reader: 'none' } },
+        { kind: 'route', input: { id: 'r1', label: 'Example route', project: 'proj-a', exclusive: true, steps: [{ label: 'Local model', provider: 'acp-free-local' }, { label: 'Subscription', provider: 'claude-code' }, { label: 'Paid API', kind: 'emergency-only', provider: 'pay-api', key_id: 'k1' }] } },
+      ] });
+      const page = await browser.newPage({ viewport: { width: w, height: h } });
+      const errors = [];
+      page.on('pageerror', (e) => errors.push(e.message));
+      await page.goto(`http://127.0.0.1:${port}/test/e2e/live/index.html?path=settings&theme=${theme}`);
+      const card = page.getByTestId('key-k1');
+      await card.waitFor();
+      check(`${where}: an unread key is held and says why`, /Held/.test(await page.getByTestId('key-k2').innerText()) && /no spend reading/.test(await page.getByTestId('key-k2').innerText()));
+      await card.getByRole('button', { name: 'Read now: Example key' }).click();
+      await card.getByText('Can start work').waitFor();
+      const text = await card.innerText();
+      check(`${where}: each cap shows spend, what is left and its reset`, /Daily: \$0\.80 of \$2\.00 used · \$0\.95 left/.test(text) && /Monthly: \$8\.50 of \$30\.00 used/.test(text) && /resets \d{4}-\d\d-\d\d \d\d:\d\d UTC/.test(text), text);
+      check(`${where}: the provider's limit is marked as the provider's to enforce, and the source and age are shown`, /the provider enforces this one/.test(text) && /From the provider's key endpoint · read/.test(text));
+      check(`${where}: the secret is nowhere on the page`, !(await page.content()).includes('placeholder-secret'));
+      check(`${where}: the route lists its steps and the urgent-only kind`, /Paid API \(explicitly urgent work only\)/.test(await page.getByTestId('route-r1').innerText()));
+      await page.getByText('Add a paid key').click();
+      await page.getByLabel('Key id (lowercase letters, digits, dashes)').focus();
+      check(`${where}: the form's first field takes the keyboard focus`, await page.evaluate(() => document.activeElement?.tagName === 'INPUT'));
+      if (renders) await page.screenshot({ path: `${renders}/37-paid-keys-${w}-${theme}.png`, fullPage: true });
+      await page.addScriptTag({ path: axePath });
+      const violations = await page.evaluate(async () => (await window.axe.run(document.querySelector('[data-testid="optimus-settings"]'), { runOnly: { type: 'tag', values: ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa'] } })).violations.map((v) => `${v.id}:${v.nodes.length}`));
+      check(`${where}: axe WCAG A/AA on the page`, violations.length === 0, violations.join(','));
+      check(`${where}: no horizontal overflow`, await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+      check(`${where}: no page errors`, errors.length === 0, errors.join(' | '));
+      await page.close();
+    }
 } finally {
   await browser.close();
   await server.close();

@@ -13,6 +13,7 @@ import { at, usedPct } from './format.js';
 import { Card, ErrorNote, Loading, Pill, useDetails, useGov, useLive, useMachineRefs } from './shared.js';
 import type { MachineRef } from '../core/machines.js';
 import { SettingsView } from './Settings.js';
+import { PaidKeys } from './PaidKeys.js';
 
 const TARGETS = [
   { name: 'Careful', reserve: 25, ends: 75 },
@@ -109,6 +110,7 @@ export function SettingsPage({ embedded = false, onLegal, onOpen }: { embedded?:
       </Card>
 
       <Sources accountProviders={accountProviders} onSet={(title, ops, done) => void apply(title, ops, done)} />
+      <PaidKeys onSet={(title, ops, done) => void apply(title, ops, done)} />
 
       <Card className="op-stack-lg" label="op-push-h">
         <div className="op-stack">
