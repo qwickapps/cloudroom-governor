@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.1.1
+
+- **Ask which permission mode each lane starts work in.** `presets.list` takes an optional request: the mode wanted (or flexible), the parent's mode and the modes the launcher allows. Each lane then reports its harness's modes and a `start` (the mode to enqueue with, whether it has room for an agent's work, or why not), and each preset a `pick` or a reason to `wait`. A flexible request takes the narrowest mode the harness supports that the parent and launcher allow; Full is offered only when both allow it, and never when the launcher gives no list. A mode asked for by name is kept or refused, never swapped. Without a request nothing changes. Nothing in Optimus uses it to start threads yet.
+
 ## 1.1.0
 
 - **What's New on Overview.** After an upgrade, Overview shows what changed in the version you are running. You can hide it on this browser (Optimus has no user identity, so the choice is kept per browser and per version, and the next version shows its own notes), and the history of earlier versions is one click away.

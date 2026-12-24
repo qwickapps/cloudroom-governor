@@ -29,7 +29,8 @@ describe('the release', () => {
     expect(RELEASE.changelog.entries[0]?.version).toBe(pkg.version);
   });
   it('says only what shipped, and the privacy-relevant facts about sending', () => {
-    const notes = JSON.stringify(RELEASE.changelog.entries[0]);
+    // The 1.1.0 entry, found by version: a newer release above it must not break what it says.
+    const notes = JSON.stringify(RELEASE.changelog.entries.find((e) => e.version === '1.1.0'));
     expect(notes).toMatch(/sends the title and text to GitHub in the link/);
     expect(notes).toMatch(/Copy and Download send nothing/);
     expect(notes).toMatch(/copy and download only/);

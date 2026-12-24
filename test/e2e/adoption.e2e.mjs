@@ -91,7 +91,7 @@ try {
       const card = page.getByRole('region', { name: /What.s new in Optimus 1\.1\.0/ });
       await card.waitFor();
       const text = await card.innerText();
-      check(`${at}: shows 1.1.0 notes from the changelog`, /What.s New on Overview/.test(text) && /Report a bug or suggest a feature/.test(text), text.slice(0, 80));
+      check(`${at}: shows 1.1.1 notes from the changelog`, /Ask which permission mode each lane starts work in/.test(text), text.slice(0, 80));
       check(`${at}: nothing unreleased in the shipped notes`, !/Choose model|refus|stale|reroute|preset/i.test(text));
       check(`${at}: every heading sits above its description, not run into it`, await page.evaluate(() => { const hs = [...document.querySelectorAll('.qa-wn-card .qa-wn-head')]; return hs.length >= 2 && hs.every((h) => { const b = h.nextElementSibling; return b?.matches('p.qa-wn-body') && b.getBoundingClientRect().top >= h.getBoundingClientRect().bottom - 1 && !h.textContent.includes(b.textContent.slice(0, 20)); }); }));
       check(`${at}: dismissal says Hide on this browser`, (await card.getByRole('button').first().innerText()) === 'Hide on this browser');
@@ -103,7 +103,7 @@ try {
       await page.getByRole('button', { name: /What.s new and earlier versions/ }).click();
       const hist = page.getByRole('region', { name: 'Optimus release history' });
       await hist.waitFor();
-      check(`${at}: history lists 1.1.0 (installed), 1.0.1 and 1.0.0`, /1\.1\.0 · installed/.test(await hist.innerText()) && /1\.0\.1/.test(await hist.innerText()) && /1\.0\.0/.test(await hist.innerText()));
+      check(`${at}: history lists 1.1.1 (installed), 1.1.0, 1.0.1 and 1.0.0`, /1\.1\.1 · installed/.test(await hist.innerText()) && /1\.1\.0/.test(await hist.innerText()) && /1\.0\.1/.test(await hist.innerText()) && /1\.0\.0/.test(await hist.innerText()));
       await axe(page, `${at} history`, '.op');
       await page.screenshot({ path: `${out}/${dev}-${theme}-02-history.png` });
 
@@ -121,12 +121,12 @@ try {
       await goto('?simulate=1');
       const up = page.getByRole('region', { name: /What.s new in Optimus 1\.2\.0/ });
       await up.waitFor();
-      check(`${at}: the upgrade shows again (hiding 1.1.0 does not hide 1.2.0)`, /Simulated upgrade/.test(await up.innerText()));
+      check(`${at}: the upgrade shows again (hiding 1.1.1 does not hide 1.2.0)`, /Simulated upgrade/.test(await up.innerText()));
       await page.getByRole('button', { name: /What.s new and earlier versions/ }).click();
       const h2 = await page.getByRole('region', { name: 'Optimus release history' }).innerText();
-      check(`${at}: history after upgrade lists 1.2.0, 1.1.0, 1.0.1, 1.0.0`, /1\.2\.0 · installed/.test(h2) && /1\.1\.0/.test(h2) && /1\.0\.1/.test(h2) && /1\.0\.0/.test(h2));
+      check(`${at}: history after upgrade lists 1.2.0, 1.1.1, 1.1.0, 1.0.1, 1.0.0`, /1\.2\.0 · installed/.test(h2) && /1\.1\.1/.test(h2) && /1\.1\.0/.test(h2) && /1\.0\.1/.test(h2) && /1\.0\.0/.test(h2));
       await page.screenshot({ path: `${out}/${dev}-${theme}-04-simulated-upgrade.png` });
-      await goto(); // back to the real build: 1.1.0 stays hidden, the real changelog has no 1.2.0
+      await goto(); // back to the real build: 1.1.1 stays hidden, the real changelog has no 1.2.0
       check(`${at}: the real build never shows the simulated note`, !/Simulated/.test(await page.locator('main').innerText()));
 
       // 5. Bug report
