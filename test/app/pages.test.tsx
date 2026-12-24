@@ -545,7 +545,8 @@ describe('threads', () => {
     await screen.findByTestId('optimus-threads');
     // The heading names the thread; the sentence under it says why it waits.
     await waitFor(() => expect(screen.getByRole('heading', { level: 2, name: 'Thread d' })).toBeTruthy());
-    expect(screen.getByText(/shared slots|slots/i, { selector: '.op-lead' })).toBeTruthy();
+    // The explanation loads after the heading (which can come from the thread list), so wait for it.
+    expect(await screen.findByText(/shared slots|slots/i, { selector: '.op-lead' })).toBeTruthy();
     // A list line in plain words, not policy and priority names.
     expect(screen.getAllByText(/^Waiting (a moment|\d+ min) for room/).length).toBeGreaterThan(0);
     expect(screen.getByText('What you can do')).toBeTruthy();
