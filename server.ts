@@ -1007,7 +1007,10 @@ export function createPlugin(options: PluginOptions = {}) {
       'presets.list': () => ({
         presets: listPresets(db).map((p) => ({
           ...p,
-          lanes_detail: core.presetCandidates(p).map((c) => ({ ...c, kind: core.laneKind(c.lane), room: c.usable && laneOpen(core, c.lane, '', 1, null).ok })),
+          // room: for a person's message (P1); room_agent: for an agent's work (P2), which daily caps and pace
+          // lines hold first. Jarvis starts cards (P2) and read room alone, so it moved held cards onto a lane
+          // over its daily cap (rupa, Dec 24: Gemini at 18 of 14 points).
+          lanes_detail: core.presetCandidates(p).map((c) => ({ ...c, kind: core.laneKind(c.lane), room: c.usable && laneOpen(core, c.lane, '', 1, null).ok, room_agent: c.usable && laneOpen(core, c.lane, '', 2, null).ok })),
         })),
       }),
       'models.list': () => ({
