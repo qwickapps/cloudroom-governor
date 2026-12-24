@@ -20,7 +20,7 @@ describe("What's New on Overview", () => {
   it('shows the installed version, hides on this browser, stays hidden after a remount, and keeps the history one click away', async () => {
     await open('', await backend());
     const card = await screen.findByRole('region', { name: new RegExp(`What.s new in Optimus ${VERSION.replace(/\./g, '\\.')}`) });
-    expect(card.textContent).toMatch(/Optimus decides changes itself/);
+    expect(card.textContent).toMatch(/No prompt about model sources/);
     fireEvent.click(within(card).getByRole('button', { name: 'Hide on this browser' }));
     await waitFor(() => expect(screen.queryByRole('region', { name: /What.s new in Optimus/ })).toBeNull());
     cleanup();

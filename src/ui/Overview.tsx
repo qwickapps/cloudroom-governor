@@ -300,7 +300,6 @@ export function Overview({ go }: { go: Go }) {
   const rpc = useGov();
   const status = useLive(async () => (await rpc.call('status', null)) as StatusSnapshot, [rpc], 10_000, 'status');
   const pending = useLive(async () => (await rpc.call('changes.list', { status: ['proposed'], limit: 5 })) as { changes: ChangeRecord[] }, [rpc], 15_000, 'overview.proposed');
-  const sources = useLive(async () => ((await rpc.call('sources.list', null)) as { sources: { source: { kind: string }; routes: unknown[]; label: string }[] }).sources, [rpc], 60_000, 'overview.sources');
   const ask = useAsk();
   const machines = useMachineRefs();
   const snap = status.data;
@@ -356,19 +355,6 @@ export function Overview({ go }: { go: Go }) {
         )}
       </Card>
 
-      {(() => {
-        const unset = (sources.data ?? []).filter((x) => x.source.kind === 'unknown' && x.routes.length);
-        return unset.length ? (
-          <div className="op-note op-between" style={{ alignItems: 'center' }} data-testid="sources-unset">
-            <span>
-              Where {unset.length === 1 ? `${unset[0]!.label}'s models are` : `${unset.length} model sources are`} spent isn't set yet, so those models run only when someone picks them.
-            </span>
-            <button type="button" className="op-btn op-btn-sm" onClick={() => go('settings')}>
-              Set them
-            </button>
-          </div>
-        ) : null;
-      })()}
 
       {snap.ungoverned.length > 0 && (
         <div className="op-note" data-testid="ungoverned">
