@@ -180,3 +180,24 @@ describe('recovery is not assumed: an idle thread, a pending first turn and a th
     expect(w.cloud.moved).toEqual([]);
   });
 });
+
+describe('a held thread whose first turn has not run (rupa, Dec 24: a move to codex every few seconds, each an HTTP 409)', () => {
+  it('asks again after a minute, then less and less often, and logs the refusal once', async () => {
+    const w = setup();
+    w.cloud.ready = ['claude-code'];
+    w.cloud.catalog.set('claude-code', [{ model: 'claude-opus-5-6' }, { model: 'claude-haiku-5-5' }]);
+    await w.core.syncProviders();
+    upsertPolicy(w.db, { id: 'claude-code', min_launch_interval_ms: 2_000, max_concurrent: 6 }, w.clock.t);
+    // the thread sits on the second lane; the first has room, so the governor moves it there
+    upsertPreset(w.db, { id: 'smart', lanes: 'claude-code:claude-haiku-5-5,claude-code:claude-opus-5-6', mode: 'auto' }, w.clock.t);
+    w.cloud.failUpdate = true;
+    w.cloud.failWith = 'HTTP 409: Wait until the agent finishes, then switch.';
+    w.core.setThreadPreset('a', 'smart');
+    for (let i = 0; i < 20; i++) {
+      await step(w, 5_000); // the old 5 s rhythm, for 100 s
+      await w.core.decide(agent('a', 'claude-opus-5-6'));
+    }
+    expect(w.cloud.tried).toBeLessThanOrEqual(2); // at the start and after a minute, not 20 times
+    expect(count(w, 'reroute_failed', 'a')).toBe(1);
+  });
+});

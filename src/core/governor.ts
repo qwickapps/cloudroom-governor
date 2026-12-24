@@ -254,6 +254,14 @@ const PERMISSION_MODES = ['accept-edits', 'auto', 'full'];
  * thread's own mode. A thread whose mode isn't known takes only a harness offering every mode.
  * Modes the machine didn't report are not checked.
  */
+/** What a move refused because the thread's first turn hasn't run yet says (Cloudroom can't switch it until then). */
+export const PENDING_SWITCH = "the thread hasn't started its first turn, and Cloudroom switches a thread only once it has";
+
+/** A move Cloudroom refuses because the thread is busy or hasn't started: asking again soon changes nothing. */
+function switchBusy(err: unknown): boolean {
+  return /\b409\b|until the agent finishes|hasn't started its first turn/i.test(msg(err));
+}
+
 export function permissionWhy(modes: readonly string[] | null | undefined, mode: string | null): string | null {
   if (!modes?.length) return null;
   if (mode) return modes.includes(mode) ? null : `its harness does not support ${mode} permission`;
@@ -1080,10 +1088,21 @@ export class GovernorCore {
       return null;
     }
     target = pick;
+    // a move Cloudroom refused is not asked again before its time (it ran every tick before, Dec 24)
+    const targetKey = `${target.provider}:${target.model}`;
+    const guard = this.db.prepare(`SELECT target, count, reason, next_at FROM reroute_guard WHERE thread_id = ?`).get(input.threadId) as { target: string; count: number; reason: string | null; next_at: number | null } | undefined;
+    if (guard && guard.target === targetKey && guard.reason === 'refused' && guard.next_at !== null && now < guard.next_at) return null;
     try {
       await this.port.updateThread(input.threadId, target.provider, target.model);
     } catch (err) {
-      this.event('reroute_failed', { thread_id: input.threadId, priority, detail: `to ${laneName(target)}: ${msg(err)}` });
+      const busy = switchBusy(err);
+      const count = guard && guard.target === targetKey && guard.reason === 'refused' ? guard.count + 1 : 1;
+      const delay = (busy ? [60_000, 300_000, 900_000] : [5_000, 15_000, 60_000, 300_000])[Math.min(count - 1, busy ? 2 : 3)]!;
+      this.db
+        .prepare(`INSERT INTO reroute_guard (thread_id, target, count, first_at, last_at, stuck, reason, next_at) VALUES (?, ?, ?, ?, ?, 0, 'refused', ?)
+                  ON CONFLICT(thread_id) DO UPDATE SET target = excluded.target, count = excluded.count, last_at = excluded.last_at, reason = 'refused', next_at = excluded.next_at`)
+        .run(input.threadId, targetKey, count, now, now, now + delay);
+      if (count === 1) this.event('reroute_failed', { thread_id: input.threadId, priority, detail: `to ${laneName(target)}: ${msg(err)}` });
       return null;
     }
     // Its next start comes on the new lane: until then it must not hold up work on the old one.
@@ -1297,14 +1316,16 @@ export class GovernorCore {
     try {
       await this.port.updateThread(input.threadId, target.provider, target.model, preset.effort);
     } catch (err) {
-      const busy = /\b409\b|until the agent finishes/i.test(msg(err));
+      const busy = switchBusy(err);
       const count = guard && guard.target === targetKey && guard.reason === 'refused' ? guard.count + 1 : 1;
-      const delay = [5_000, 15_000, 60_000, 300_000][Math.min(count - 1, 3)]!;
+      // a thread that can't be switched yet is asked again after a minute, then less and less often
+      const delay = (busy ? [60_000, 300_000, 900_000] : [5_000, 15_000, 60_000, 300_000])[Math.min(count - 1, busy ? 2 : 3)]!;
       this.db
         .prepare(`INSERT INTO reroute_guard (thread_id, target, count, first_at, last_at, stuck, reason, next_at) VALUES (?, ?, ?, ?, ?, 0, 'refused', ?)
                   ON CONFLICT(thread_id) DO UPDATE SET target = excluded.target, count = excluded.count, last_at = excluded.last_at, reason = 'refused', next_at = excluded.next_at`)
         .run(input.threadId, targetKey, count, now, now, now + delay);
-      this.event('reroute_failed', { thread_id: input.threadId, priority, detail: `to ${laneName(target)}: ${msg(err)}` });
+      // said once per refusal run, not at every try (rupa, Dec 24: thousands of the same line)
+      if (count === 1) this.event('reroute_failed', { thread_id: input.threadId, priority, detail: `to ${laneName(target)}: ${msg(err)}` });
       // On a lane its preset lists, the move can wait: it runs where it is. Off the preset it must not run at all.
       if (here) return null;
       const why = busy
