@@ -523,11 +523,14 @@ export const MIGRATIONS: string[] = [
   // last message asked for.
   `ALTER TABLE thread_class ADD COLUMN set_provider TEXT`,
   `ALTER TABLE thread_class ADD COLUMN set_model TEXT`,
-  // When a pick (by hand or an explicit pick) last set the lane: a queued message first seen after it is a newer request, not one the pick overtook.
+  // Superseded by held_ask and stale_ask below (nothing reads or writes these three any more); a recorded migration is never edited.
   `ALTER TABLE thread_class ADD COLUMN set_at INTEGER`,
-  // The ask (provider|model) a held queued message carries, and when it was first seen: it outlives the waiter row (swept after minutes unasked), so a message queued before a pick is still recognised after a long gap.
   `ALTER TABLE thread_class ADD COLUMN queued_ask TEXT`,
   `ALTER TABLE thread_class ADD COLUMN queued_at INTEGER`,
+  // The ask (provider|model) of the latest message that has not started, noted before any hold and cleared when a message is admitted. It outlives the waiter row (swept after minutes unasked).
+  `ALTER TABLE thread_class ADD COLUMN held_ask TEXT`,
+  // The ask a pick overtook: copied from held_ask when a model is picked, kept until that message is cancelled or a later pick overtakes another. Only a message with this exact ask is held "by a pick".
+  `ALTER TABLE thread_class ADD COLUMN stale_ask TEXT`,
 ];
 
 /** One policy as seeded. */

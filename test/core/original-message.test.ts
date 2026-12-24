@@ -176,3 +176,89 @@ describe('a hand pick after the original message is stuck', () => {
   });
 });
 
+describe('the message a pick overtook stays held, whatever else happens on the thread (round 3 repros)', () => {
+  /** A Lightweight thread whose Opus message was moved off and is now stuck, still queued. */
+  async function stuck() {
+    const w = await fleet();
+    w.cloud.catalog.set('claude-code', [{ model: 'claude-opus-5-6' }, { model: 'claude-haiku-5-5' }, { model: 'claude-sonnet-5-6' }]);
+    await w.core.syncProviders();
+    w.core.setThreadPreset('wi', 'lightweight');
+    w.clock.advance(6_000);
+    expect(reasonOf(await w.core.decide(asks('wi', 'claude-opus-5-6')))).toMatch(/moved to claude-code \(claude-haiku-5-5\)/);
+    w.clock.advance(6_000);
+    expect(reasonOf(await w.core.decide(asks('wi', 'claude-opus-5-6')))).toMatch(/remove it and send it again/);
+    return w;
+  }
+  const endTurn = (w: Awaited<ReturnType<typeof fleet>>) => void w.db.prepare(`DELETE FROM leases WHERE thread_id = 'wi'`).run();
+  const opusStillHeld = async (w: Awaited<ReturnType<typeof fleet>>, gap = 6_000, idle = true) => {
+    w.clock.advance(gap);
+    const d = await w.core.decide(asks('wi', 'claude-opus-5-6'));
+    expect(d.action).toBe('wait');
+    expect(reasonOf(d)).toMatch(/by a pick/);
+    if (idle) expect(leased(w)).toEqual([]);
+    expect(w.db.prepare(`SELECT turn_model FROM leases WHERE thread_id = 'wi'`).get()).not.toMatchObject({ turn_model: 'claude-opus-5-6' }); // it never started on Opus
+  };
+
+  it('a) a newer message on the picked model starts; the Opus message is still held', async () => {
+    const w = await stuck();
+    await w.core.moveThread('wi', { provider: 'claude-code', model: 'claude-haiku-5-5' }, 'you');
+    w.clock.advance(6_000);
+    expect((await w.core.decide(asks('wi', 'claude-haiku-5-5'))).action).toBe('proceed');
+    endTurn(w);
+    await opusStillHeld(w);
+  });
+  it('b) the same with an explicit pick sent from the composer', async () => {
+    const w = await stuck();
+    w.clock.advance(6_000);
+    expect((await w.core.decide({ ...asks('wi', 'claude-haiku-5-5'), pinned: true, fromComposer: true, initiator: 'user' })).action).toBe('proceed');
+    endTurn(w);
+    await opusStillHeld(w);
+  });
+  it('c) a newer message on another model, held or not, does not release it', async () => {
+    const w = await stuck();
+    await w.core.moveThread('wi', { provider: 'claude-code', model: 'claude-haiku-5-5' }, 'you');
+    w.clock.advance(6_000);
+    await w.core.decide(asks('wi', 'claude-sonnet-5-6')); // a Sonnet turn runs, or waits: either way the Opus message is not released
+    await opusStillHeld(w, 6_000, false);
+    w.clock.advance(6_000);
+    await w.core.decide({ ...asks('wi', 'claude-haiku-5-5'), pinned: true });
+    endTurn(w);
+    await opusStillHeld(w);
+  });
+  it('d) an Opus message waiting behind a running turn is held after a pick too', async () => {
+    const w = await fleet();
+    w.cloud.catalog.set('claude-code', [{ model: 'claude-opus-5-6' }, { model: 'claude-haiku-5-5' }, { model: 'claude-sonnet-5-6' }]);
+    await w.core.syncProviders();
+    w.core.setThreadPreset('wi', 'lightweight');
+    w.clock.advance(6_000);
+    expect((await w.core.decide(asks('wi', 'claude-haiku-5-5'))).action).toBe('proceed'); // a turn is running on Haiku
+    w.clock.advance(6_000);
+    expect(reasonOf(await w.core.decide(asks('wi', 'claude-opus-5-6')))).toMatch(/a turn is running/);
+    await w.core.moveThread('wi', { provider: 'claude-code', model: 'claude-sonnet-5-6' }, 'you');
+    endTurn(w);
+    await opusStillHeld(w);
+  });
+  it('e) a pick made while the Opus message was held for the route, an outage or a day cap does not lose it either', async () => {
+    const w = await stuck();
+    w.db.prepare(`DELETE FROM waiters WHERE thread_id = 'wi'`).run(); // the waiter row is gone, as those holds leave it
+    await w.core.moveThread('wi', { provider: 'claude-code', model: 'claude-haiku-5-5' }, 'you');
+    await opusStillHeld(w, 3 * 3_600_000);
+  });
+  it('f) an explicit pick of the model Optimus already set still overtakes the Opus message', async () => {
+    const w = await stuck();
+    w.clock.advance(6_000);
+    expect((await w.core.decide({ ...asks('wi', 'claude-haiku-5-5'), pinned: true })).action).toBe('proceed'); // Optimus had set Haiku already
+    endTurn(w);
+    await opusStillHeld(w);
+  });
+  it('removing the message ends the hold: a new Opus message later is a new request', async () => {
+    const w = await stuck();
+    await w.core.moveThread('wi', { provider: 'claude-code', model: 'claude-haiku-5-5' }, 'you');
+    await opusStillHeld(w);
+    w.core.messageCancelled('wi');
+    w.clock.advance(3_600_000);
+    const d = await w.core.decide(asks('wi', 'claude-opus-5-6'));
+    expect(reasonOf(d)).not.toMatch(/by a pick/);
+  });
+});
+

@@ -593,6 +593,11 @@ export class GovernorCore {
     let priority = cls.priority;
     if (input.fromComposer && settings.composer_priority < priority) priority = settings.composer_priority as Priority;
 
+    // The ask of this message, noted before any hold below (a running turn's included): if a model is picked while it waits, it is the message the pick overtook.
+    const askKey = `${input.providerId}|${input.model ?? ''}`;
+    // What was waiting before this message: a pick made by this very message (an explicit pick from the composer) overtakes that, not itself.
+    const priorAsk = (this.db.prepare(`SELECT held_ask FROM thread_class WHERE thread_id = ?`).get(input.threadId) as { held_ask: string | null } | undefined)?.held_ask ?? null;
+    this.db.prepare(`UPDATE thread_class SET held_ask = ? WHERE thread_id = ?`).run(askKey, input.threadId);
     const existing = this.lease(input.threadId);
     if (existing?.status === 'running') {
       // The thread already holds a slot (its last turn hasn't been seen to end yet).
@@ -612,6 +617,9 @@ export class GovernorCore {
           return { action: 'wait', reason: clipReason(`${REASON_PREFIX}: a turn is running on this thread and this message asks for ${laneName({ provider: input.providerId, model: input.model })}, which ${preset.name} does not list; not started, asking again in 30 s`), sendAt: now + 30_000 };
         }
       }
+      // The message a pick overtook does not ride a running turn either.
+      const overtaken = this.overtakenBy(input, askKey);
+      if (overtaken) return { action: 'wait', reason: clipReason(`${REASON_PREFIX}: ${overtaken}`), sendAt: now + 60_000 };
       if (moved) {
         const veto = this.gate(input, priority, now, settings);
         if (veto) return this.routeHold(input, priority, veto, now);
@@ -621,6 +629,7 @@ export class GovernorCore {
         const spent = this.paidGate(input, now, settings);
         if (spent) return this.routeHold(input, priority, spent, now);
       }
+      this.admittedAsk(input.threadId);
       return { action: 'proceed' };
     }
 
@@ -630,26 +639,19 @@ export class GovernorCore {
       const load = this.load(policy, now, settings, host);
       return { policy, load, adm: admit(policy, load, now) };
     });
-    const askKey = `${input.providerId}|${input.model ?? ''}`;
-    const queued = this.db.prepare(`SELECT queued_ask, queued_at FROM thread_class WHERE thread_id = ?`).get(input.threadId) as { queued_ask: string | null; queued_at: number | null } | undefined;
     const waiter = this.touchWaiter(input.threadId, primary.id, priority, cls.role, now);
-    if (queued && queued.queued_ask !== askKey) this.db.prepare(`UPDATE thread_class SET queued_ask = ?, queued_at = ? WHERE thread_id = ?`).run(askKey, now, input.threadId);
     const blocking = checks.filter((c) => !allows(c.adm, priority));
 
     // Agent work (not a message a person sent) is held to its share of each account per day,
     // and may move to an alternative lane when its own can't take it. A thread whose provider
     // or model was picked is never moved.
-    const pinned = this.notePin(input, now);
+    const pinned = this.notePin(input, now, priorAsk);
     // A thread set by a pick (here by hand or an explicit pick) follows its pick. A queued message that is not itself an explicit pick keeps
     // the model it was queued with and cannot follow: it must not run on a third model that is neither the pick nor the preset.
-    // Only the message that was already queued when the pick was made is held (recognised by its ask, which outlives the waiter row); a
-    // message first asked after the pick is a newer request and proceeds.
-    if (pinned && !input.pinned && input.model) {
-      const set = this.db.prepare(`SELECT set_provider, set_model, set_at FROM thread_class WHERE thread_id = ?`).get(input.threadId) as { set_provider: string | null; set_model: string | null; set_at: number | null } | undefined;
-      if (set?.set_provider && set.set_at != null && queued?.queued_ask === askKey && queued.queued_at != null && queued.queued_at <= set.set_at && !covers({ provider: set.set_provider, model: set.set_model }, { provider: input.providerId, model: input.model })) {
-        return this.hold(waiter, `remove it and send it again: the thread was set to ${laneName({ provider: set.set_provider, model: set.set_model })} by a pick, and this queued message asks for ${laneName({ provider: input.providerId, model: input.model })}, which Cloudroom cannot change`, now + 60_000, now, true);
-      }
-    }
+    // Only the message a pick overtook is held: the one whose ask was copied into stale_ask when the model was picked. A message with any other ask
+    // (or the same ask once that message was cancelled) is a newer request and proceeds.
+    const staleWhy = this.overtakenBy(input, askKey);
+    if (pinned && staleWhy) return this.hold(waiter, staleWhy, now + 60_000, now, true);
     const agentWork = !input.fromComposer && input.initiator !== 'user';
     const overCap = agentWork ? this.threadOverDayCap(input.threadId, policies, now, settings, host) : null;
     // A thread with a preset has handed the choice of model to the governor, whoever sends the
@@ -695,6 +697,7 @@ export class GovernorCore {
       }
       this.acquire(input.threadId, policies, priority, cls.role, now, host, { provider: input.providerId, model: input.model });
       this.noteKeyTurn(input, true, now);
+      this.admittedAsk(input.threadId);
       // On a provider back from a pause, this turn is its one try (unless another turn already is).
       this.claimTrial(input.providerId, input.threadId, now, settings);
       await this.setBaseline(input.threadId);
@@ -920,7 +923,31 @@ export class GovernorCore {
 
   private removeWaiter(threadId: string): void {
     this.db.prepare(`DELETE FROM waiters WHERE thread_id = ?`).run(threadId);
-    this.db.prepare(`UPDATE thread_class SET queued_ask = NULL, queued_at = NULL WHERE thread_id = ?`).run(threadId);
+  }
+
+  /**
+   * Why this message is held by a pick, or null: the thread was set by a pick (by hand or an explicit pick) and this message, which is not itself
+   * an explicit pick, is the very one the pick overtook (its ask was copied into stale_ask) and asks for another model. It must not run on a
+   * third model that is neither the pick nor the preset. A message with any other ask is a newer request and is not held.
+   */
+  private overtakenBy(input: DispatchInput, askKey: string): string | null {
+    if (input.pinned || !input.model) return null;
+    const set = this.db.prepare(`SELECT pinned, set_provider, set_model, stale_ask FROM thread_class WHERE thread_id = ?`).get(input.threadId) as { pinned: number; set_provider: string | null; set_model: string | null; stale_ask: string | null } | undefined;
+    if (!set || set.pinned !== 1 || !set.set_provider || set.stale_ask !== askKey) return null;
+    if (covers({ provider: set.set_provider, model: set.set_model }, { provider: input.providerId, model: input.model })) return null;
+    return `remove it and send it again: the thread was set to ${laneName({ provider: set.set_provider, model: set.set_model })} by a pick, and this queued message asks for ${laneName({ provider: input.providerId, model: input.model })}, which Cloudroom cannot change`;
+  }
+
+  /** A message started: the latest ask no longer waits. The ask a pick overtook is kept: that message is still queued. */
+  private admittedAsk(threadId: string): void {
+    this.db.prepare(`UPDATE thread_class SET held_ask = NULL WHERE thread_id = ?`).run(threadId);
+  }
+
+  /** A pick copies the waiting ask (unless it is the picked lane's own) so only that message is held by it; a pick with no waiting ask keeps what is already there. */
+  private overtakeAsk(threadId: string, picked: Lane, waiting?: string | null): void {
+    const key = `${picked.provider}|${picked.model ?? ''}`;
+    const ask = waiting !== undefined ? waiting : ((this.db.prepare(`SELECT held_ask FROM thread_class WHERE thread_id = ?`).get(threadId) as { held_ask: string | null } | undefined)?.held_ask ?? null);
+    if (ask !== null && ask !== key) this.db.prepare(`UPDATE thread_class SET stale_ask = ? WHERE thread_id = ?`).run(ask, threadId);
   }
 
   private acquire(threadId: string, policies: ModelPolicy[], priority: Priority, role: Role, now: number, host: string | null = null, turn: Lane | null = null): void {
@@ -1344,7 +1371,7 @@ export class GovernorCore {
    * thread the governor moved that now arrives on a lane the governor didn't pick was switched
    * by hand: that choice replaces the stored lane state (the old home is forgotten) and pins it.
    */
-  private notePin(input: DispatchInput, now: number): boolean {
+  private notePin(input: DispatchInput, now: number, priorAsk: string | null): boolean {
     const current: Lane = { provider: input.providerId, model: input.model };
     const row = this.laneRow(input.threadId);
     if (row) {
@@ -1356,7 +1383,8 @@ export class GovernorCore {
       const stale = !!this.threadPreset(input.threadId);
       if (!covers(placed, current) && !stale) {
         this.db.prepare(`DELETE FROM thread_lanes WHERE thread_id = ?`).run(input.threadId);
-        this.db.prepare(`UPDATE thread_class SET pinned = 1, set_provider = ?, set_model = ?, set_at = ? WHERE thread_id = ?`).run(current.provider, current.model, now, input.threadId);
+        this.db.prepare(`UPDATE thread_class SET pinned = 1, set_provider = ?, set_model = ? WHERE thread_id = ?`).run(current.provider, current.model, input.threadId);
+        this.overtakeAsk(input.threadId, current, priorAsk);
         this.event('lane_manual', {
           thread_id: input.threadId,
           detail: `switched to ${laneName(current)} by hand (the governor had it on ${laneName(placed)}); kept there, ${laneName({ provider: row.home_provider, model: row.home_model })} is no longer its home`,
@@ -1370,7 +1398,8 @@ export class GovernorCore {
       }
     }
     if (input.pinned) {
-      this.db.prepare(`UPDATE thread_class SET pinned = 1, set_at = CASE WHEN set_provider IS ? AND set_model IS ? THEN set_at ELSE ? END, set_provider = ?, set_model = ? WHERE thread_id = ?`).run(current.provider, current.model, now, current.provider, current.model, input.threadId);
+      this.db.prepare(`UPDATE thread_class SET pinned = 1, set_provider = ?, set_model = ? WHERE thread_id = ?`).run(current.provider, current.model, input.threadId);
+      this.overtakeAsk(input.threadId, current, priorAsk);
       if (row) this.db.prepare(`DELETE FROM thread_lanes WHERE thread_id = ?`).run(input.threadId);
       return true;
     }
@@ -1758,6 +1787,8 @@ export class GovernorCore {
   /** A message the governor held was cancelled by the user before it ran. */
   messageCancelled(threadId: string): void {
     this.removeWaiter(threadId);
+    // The message a pick overtook is gone: a new message asking for the same model is a new request.
+    this.db.prepare(`UPDATE thread_class SET held_ask = NULL, stale_ask = NULL WHERE thread_id = ?`).run(threadId);
   }
 
   /**
@@ -3074,7 +3105,8 @@ export class GovernorCore {
 
   private setHandState(threadId: string, lane: Lane, was: HandState = { pinned: true, home: null }): void {
     this.db.transaction(() => {
-      this.db.prepare(`UPDATE thread_class SET provider = ?, model = ?, set_provider = ?, set_model = ?, pinned = ?, set_at = ? WHERE thread_id = ?`).run(lane.provider, lane.model, lane.provider, lane.model, was.pinned ? 1 : 0, this.clock.now(), threadId);
+      this.db.prepare(`UPDATE thread_class SET provider = ?, model = ?, set_provider = ?, set_model = ?, pinned = ? WHERE thread_id = ?`).run(lane.provider, lane.model, lane.provider, lane.model, was.pinned ? 1 : 0, threadId);
+      this.overtakeAsk(threadId, lane);
       this.db.prepare(`DELETE FROM thread_lanes WHERE thread_id = ?`).run(threadId);
       // A pick ends the move or outage the retry record described; it must not label the held message afterwards.
       this.db.prepare(`DELETE FROM reroute_guard WHERE thread_id = ?`).run(threadId);
