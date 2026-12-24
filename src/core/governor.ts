@@ -1799,11 +1799,11 @@ export class GovernorCore {
   /** A message the governor held was cancelled by the user before it ran. */
   messageCancelled(threadId: string, entry?: { id?: string | null; model?: string | null }): void {
     this.removeWaiter(threadId);
-    // Only the cancelled message is forgotten; any other message still queued keeps its mark. Cloudroom's cancel carries the queued-message id (and the
-    // model): a row noted under that id goes. A message that was noted by ask alone (a dispatch with no queued id) can only be matched by its model, so
-    // only those rows for that model go. With no identity at all nothing is forgotten: a stale message must never be released by a guess.
+    // Only the cancelled message is forgotten, and only when it is identified: Cloudroom's cancel carries the queued message's id, and a row noted under that exact
+    // id goes. Nothing else is ever cleared by a cancel: a cancel with no id, or with an id this thread has no row for, is ambiguous (the model alone cannot say which
+    // provider's message, or whether it is one of ours at all), and a stale message must never be released on a guess. A message noted without an id (a dispatch
+    // that had no queued id) is not a queued message, so Cloudroom has nothing to cancel for it; its mark ends when a message with that ask is admitted.
     if (entry?.id) this.db.prepare(`DELETE FROM unstarted_asks WHERE thread_id = ? AND key = ?`).run(threadId, `id:${entry.id}`);
-    if (entry?.model) this.db.prepare(`DELETE FROM unstarted_asks WHERE thread_id = ? AND message_id IS NULL AND ask LIKE ?`).run(threadId, `%|${entry.model}`);
   }
 
   /**

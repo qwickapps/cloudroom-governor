@@ -251,14 +251,22 @@ describe('the message a pick overtook stays held, whatever else happens on the t
     endTurn(w);
     await opusStillHeld(w);
   });
-  it('removing the message ends the hold: a new Opus message later is a new request', async () => {
-    const w = await stuck();
+  it('removing the message ends the hold: a new Opus message later is a new request (the host identifies the message it cancels by its queued id)', async () => {
+    const w = await fleet();
+    w.cloud.catalog.set('claude-code', [{ model: 'claude-opus-5-6' }, { model: 'claude-haiku-5-5' }]);
+    await w.core.syncProviders();
+    w.core.setThreadPreset('wi', 'lightweight');
+    const opus = asks('wi', 'claude-opus-5-6', { queuedMessageId: 'qm-opus' });
+    w.clock.advance(6_000);
+    await w.core.decide(opus);
+    w.clock.advance(6_000);
+    await w.core.decide(opus);
     await w.core.moveThread('wi', { provider: 'claude-code', model: 'claude-haiku-5-5' }, 'you');
-    await opusStillHeld(w);
-    w.core.messageCancelled('wi', { id: 'cancelled', model: 'claude-opus-5-6' });
+    w.clock.advance(6_000);
+    expect(reasonOf(await w.core.decide(opus))).toMatch(/by a pick/);
+    w.core.messageCancelled('wi', { id: 'qm-opus', model: 'claude-opus-5-6' });
     w.clock.advance(3_600_000);
-    const d = await w.core.decide(asks('wi', 'claude-opus-5-6'));
-    expect(reasonOf(d)).not.toMatch(/by a pick/);
+    expect(reasonOf(await w.core.decide(asks('wi', 'claude-opus-5-6', { queuedMessageId: 'qm-opus-2' })))).not.toMatch(/by a pick/);
   });
 });
 

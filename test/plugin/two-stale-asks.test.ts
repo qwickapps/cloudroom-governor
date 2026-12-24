@@ -93,6 +93,8 @@ describe.each([
     for (const f of ['f1', 'f2', 'f3']) await p.end(f);
     await p.cancel('wi', `q-${A}`, A);
     expect(why(await p.dispatch('wi', `q-${B}`, B))).toMatch(/by a pick/);
+    await p.cancel('wi', 'an-id-we-never-saw', B); // not ours, and a model alone is not an identity: B stays held
+    expect(why(await p.dispatch('wi', `q-${B}`, B))).toMatch(/by a pick/);
     expect((await p.dispatch('wi', 'q-new-a', A)).action).toBe('proceed'); // a new request, once
     expect(p.started.filter((s) => s.startsWith('wi:'))).toEqual([`wi:q-new-a:${A}`]);
     await p.end('wi');
