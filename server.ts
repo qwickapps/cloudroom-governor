@@ -19,6 +19,7 @@ import { explainThread, laneOpen, modelChoices, pools, simulate, type Change } f
 import { PRIORITY_NAMES, shortTitle } from './src/core/labels.js';
 import { listSources, SOURCE_KINDS, sourceLabel, sourceOf } from './src/core/upstreams.js';
 import { LOG_GROUPS, queryLogs } from './src/core/logs.js';
+import { chooseMode } from './src/core/modes.js';
 import { fixForCode, loadErrorWords, machineNames, machineSummary, nameMachines, needsAttention, poolWords, threadFits, type CapacityFit, type MachineCatalog, type MachineProvider, type MachineRef } from './src/core/machines.js';
 import { deletePreset, EFFORTS, getPreset, knownContext, laneFits, listPresets, presetLanes, PresetError, tagModel, upsertPreset, type CatalogModel } from './src/core/presets.js';
 import { windowWords } from './src/core/quota.js';
@@ -89,7 +90,11 @@ export const rpcContract = defineRpcContract({
     output: resultSchema,
   },
   'threads.setPreset': { input: z.object({ threadId: z.string().min(1), preset: z.string().nullable() }).strict(), output: resultSchema },
-  'presets.list': { input: z.null(), output: z.any() },
+  'presets.list': {
+    // A request is optional: a caller that names how it will start work gets each lane's mode and a pick.
+    input: z.union([z.null(), z.object({ mode: z.enum(['accept-edits', 'auto', 'full', 'flexible']), parentMode: z.enum(['accept-edits', 'auto', 'full']).nullable().optional(), launcherModes: z.array(z.enum(['accept-edits', 'auto', 'full'])).nullable().optional() }).strict()]),
+    output: z.any(),
+  },
   /** Read only: every preset checked against one thread's own machine (its environment's catalog). */
   'presets.forThread': { input: z.object({ threadId: z.string().min(1) }).strict(), output: z.any() },
   /** Read only: every model on the thread's own machine, eligible first, the rest with why not. */
@@ -253,6 +258,7 @@ export function sdkPort(bb: RoomPluginApi, clock: Clock = systemClock): Cloudroo
         pluginId?: string;
         icon?: { glyph?: string } | null;
         strings?: { iconTint?: { light: string; dark: string } };
+        capabilities?: { permissionModes?: string[] };
       }[];
       return list.map((p) => ({
         id: p.id,
@@ -261,6 +267,7 @@ export function sdkPort(bb: RoomPluginApi, clock: Clock = systemClock): Cloudroo
         pluginId: p.pluginId ?? null,
         glyph: p.icon?.glyph ?? null,
         tint: p.strings?.iconTint ?? null,
+        modes: p.capabilities?.permissionModes ?? null,
       }));
     },
     async fleetProviders() {
@@ -1004,14 +1011,24 @@ export function createPlugin(options: PluginOptions = {}) {
         const r = await changeResult(() => fromPage(`${threadTitle(threadId)}: preset ${preset ? (getPreset(db, preset)?.name ?? preset) : 'none'}`, [{ kind: 'threadPreset', threadId, preset }]));
         return { ok: r.ok, error: r.error };
       },
-      'presets.list': () => ({
-        presets: listPresets(db).map((p) => ({
-          ...p,
+      'presets.list': (request) => ({
+        presets: listPresets(db).map((p) => {
+          const modesOf = (provider: string) => core.providerInfoList?.find((i) => i.id === provider)?.modes ?? null;
           // room: for a person's message (P1); room_agent: for an agent's work (P2), which daily caps and pace
           // lines hold first. Jarvis starts cards (P2) and read room alone, so it moved held cards onto a lane
           // over its daily cap (rupa, Dec 24: Gemini at 18 of 14 points).
-          lanes_detail: core.presetCandidates(p).map((c) => ({ ...c, kind: core.laneKind(c.lane), room: c.usable && laneOpen(core, c.lane, '', 1, null).ok, room_agent: c.usable && laneOpen(core, c.lane, '', 2, null).ok })),
-        })),
+          const lanes_detail = core.presetCandidates(p).map((c) => {
+            const modes = modesOf(c.lane.provider);
+            // Modes Cloudroom hasn't reported are not guessed: a caller is told, not given a mode that may be refused.
+            const choice = request ? (modes?.length ? chooseMode(modes, request) : { mode: null, why: 'its harness’s permission modes have not been read yet' }) : null;
+            const room_agent = c.usable && laneOpen(core, c.lane, '', 2, null).ok;
+            // start: the mode to enqueue this lane with, or null with the reason it can't start now.
+            const start = choice ? { mode: choice.mode, ok: room_agent && choice.mode !== null, why: choice.mode === null ? choice.why : room_agent ? null : c.usable ? 'has no room for an agent’s work now' : c.why } : undefined;
+            return { ...c, kind: core.laneKind(c.lane), room: c.usable && laneOpen(core, c.lane, '', 1, null).ok, room_agent, modes, ...(start ? { start } : {}) };
+          });
+          const pick = request ? lanes_detail.find((l) => !l.stepDown && l.start?.ok) ?? lanes_detail.find((l) => l.start?.ok) : undefined;
+          return { ...p, lanes_detail, ...(request ? { pick: pick ? { lane: pick.lane, mode: pick.start!.mode } : null, wait: pick ? null : lanes_detail.length ? `No lane can start now: ${lanes_detail.map((l) => `${l.lane.provider}${l.lane.model ? `:${l.lane.model}` : ''} ${l.start?.why ?? ''}`.trim()).join('; ')}` : 'the preset has no lanes' } : {}) };
+        }),
       }),
       'models.list': () => ({
         models: (
