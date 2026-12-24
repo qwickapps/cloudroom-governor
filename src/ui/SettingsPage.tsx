@@ -277,7 +277,7 @@ function Sources({ accountProviders, onSet }: { accountProviders: string[]; onSe
           Model sources
         </h2>
         <p className="op-small">
-          OpenCode, Hermes and other harnesses can reach many providers, so Optimus asks where each source's models are spent, once, and it holds for every harness and machine that
+          OpenCode, Hermes, Pi and other harnesses can reach many providers, so Optimus asks where each source's models are spent, once, and it holds for every harness and machine that
           uses that source.
         </p>
       </div>
