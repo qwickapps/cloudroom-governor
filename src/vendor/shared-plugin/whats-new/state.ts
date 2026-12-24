@@ -52,7 +52,8 @@ export function browserStorage(store?: Pick<Storage, 'getItem' | 'setItem'>): St
     get(key) {
       try {
         const s = store ?? pageStorage();
-        if (s) return s.getItem(key); // working storage is the truth
+        // Working storage is the truth; a value it refused to take (a write that threw) is still in this visit's memory.
+        if (s) return s.getItem(key) ?? visitMemory.get(key) ?? null;
       } catch {
         /* fall through to the visit's memory */
       }

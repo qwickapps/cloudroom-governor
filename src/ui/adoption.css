@@ -12,4 +12,6 @@
 .op .qa-fb-field :is(input:not([type=file]), textarea) { background: var(--op-bg); color: var(--op-ink); border-color: var(--op-btn-border); }
 .op .qa-fb-warn { color: var(--op-bad); background: var(--op-bad-bg); }
 .op .qa-wn-card, .op .qa-wn-history { margin-bottom: 4px; }
+.op .qa-wn-list { display: grid; gap: 8px; }
+.op .qa-wn-body { margin-top: 2px; }
 .op-feedback-row { display: flex; justify-content: flex-end; padding: 8px 0; }

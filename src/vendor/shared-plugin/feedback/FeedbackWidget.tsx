@@ -1,5 +1,5 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
-import { blankDraft, coarseEnvironment, destinationFor, environmentBlock, findSecrets, renderFull, renderMarkdown, renderTitle, type DestinationConfig, type FeedbackDraft, type FeedbackKind } from './draft.js';
+import { blankDraft, coarseEnvironment, destinationFor, findSecrets, renderFull, renderMarkdown, renderTitle, withoutEnvironment, type DestinationConfig, type FeedbackDraft, type FeedbackKind } from './draft.js';
 import { ScreenshotEditor } from './ScreenshotEditor.js';
 import './feedback.css';
 
@@ -49,9 +49,11 @@ export function FeedbackWidget(p: FeedbackWidgetProps) {
   const dest = destinationFor(draft, body, { ...(p.repo ? { repo: p.repo } : {}), ...(p.privateContact ? { privateContact: p.privateContact } : {}), ...(p.labels ? { labels: p.labels } : {}) });
   const secrets = findSecrets(`${renderTitle(draft)}\n${body}`);
   const full = renderFull(draft, body);
-  const stateKey = `${dest.kind}\n${full}`;
+  const stateKey = `${dest.kind}\n${dest.url ?? ''}\n${full}`;
   const setStatus = (text: string, key: string | null = stateKey) => setSaid({ text, key });
   const status = said.key === null || said.key === stateKey ? said.text : '';
+  // A message about text that has since changed goes for good: undoing the edit does not bring it back.
+  useEffect(() => setSaid((s) => (s.key === null || s.key === stateKey ? s : { text: '', key: null })), [stateKey]);
   const set = (patch: Partial<FeedbackDraft>) => setDraft((d) => ({ ...d, ...patch }));
   const id = (n: string) => `${uid}-${n}`;
 
@@ -107,7 +109,7 @@ export function FeedbackWidget(p: FeedbackWidgetProps) {
             </>
           ) : null}
           <label className="qa-fb-check">
-            <input type="checkbox" checked={draft.includeEnvironment} onChange={(e) => { set({ includeEnvironment: e.target.checked }); if (!e.target.checked && edited !== null) setEdited(edited.replace(environmentBlock(draft.environment), '')); }} /> Include the plugin version, browser and system names (shown in the text below)
+            <input type="checkbox" checked={draft.includeEnvironment} onChange={(e) => { set({ includeEnvironment: e.target.checked }); if (!e.target.checked && edited !== null) setEdited(withoutEnvironment(edited, draft.environment)); }} /> Include the plugin version, browser and system names (shown in the text below)
           </label>
           <label className="qa-fb-check">
             <input type="checkbox" checked={draft.sensitive} onChange={(e) => set({ sensitive: e.target.checked })} /> This contains private details (it will not be offered for a public issue)

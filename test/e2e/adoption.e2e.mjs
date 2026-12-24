@@ -201,7 +201,7 @@ try {
       await page.mouse.move(box.x + box.width * 0.6, box.y + box.height * 0.4, { steps: 6 });
       await page.mouse.up();
       const covered = await canvas.evaluate((c) => { const x = c.getContext('2d'); const d = x.getImageData(Math.floor(c.width * 0.3), Math.floor(c.height * 0.2), 1, 1).data; return [...d]; });
-      check(`${at}: a dragged cover box overwrites the pixels (solid, not see-through)`, covered[0] === covered[1] && covered[1] === covered[2] && covered[3] === 255 && covered[0] < 40, JSON.stringify(covered));
+      check(`${at}: a dragged cover box overwrites the pixels (solid, not see-through)`, covered[0] === 0 && covered[1] === 0 && covered[2] === 0 && covered[3] === 255, JSON.stringify(covered));
       const dl = page.waitForEvent('download');
       await dlg.getByRole('button', { name: 'Save annotated screenshot' }).click();
       const file = await dl;

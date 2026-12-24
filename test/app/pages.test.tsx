@@ -352,7 +352,7 @@ describe('machines (#19)', () => {
     const byId = Object.fromEntries(r1.machines.map((m: { id: string }) => [m.id, m]));
     expect(byId['host-c']).toMatchObject({ online: false, reason: 'Machine C is disconnected', providers: [] });
     expect(byId['host-b'].providers.find((p: { id: string }) => p.id === 'codex')).toMatchObject({ error: 'reading its model list timed out', models: [] });
-    expect(JSON.stringify(r1)).not.toContain('private detail /Users/someone/secret');
+    expect(JSON.stringify(r1)).not.toContain('private detail');
     await b.rpc['machines.catalog']({});
     expect(calls.length).toBe(once); // cached
     await b.rpc['machines.catalog']({ refresh: true });

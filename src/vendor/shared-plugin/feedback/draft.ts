@@ -79,6 +79,19 @@ export function environmentBlock(e: Environment): string {
   return heading('Details you chose to include') + `${rows.join('\n')}\n\n`;
 }
 
+/**
+ * The text without its details section, wherever that section stands and whatever follows it: it is cut by its heading and list, not by the exact
+ * blank lines `renderMarkdown` leaves, so text edited by hand loses it too.
+ */
+export function withoutEnvironment(text: string, e: Environment): string {
+  const block = environmentBlock(e).trimEnd();
+  const i = text.indexOf(block);
+  if (i < 0) return text;
+  const before = text.slice(0, i);
+  const after = text.slice(i + block.length);
+  return after.trim() === '' ? `${before.trimEnd()}\n` : `${before}${after}`.replace(/\n{3,}/g, '\n\n');
+}
+
 export interface Destination {
   kind: 'github' | 'private' | 'copy-only';
   /** Where the user is sent to submit (a prefilled page), when there is one. */

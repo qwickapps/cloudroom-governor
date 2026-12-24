@@ -11,7 +11,10 @@ beforeAll(() => {
   proto.close = function (this: HTMLDialogElement) { this.removeAttribute('open'); this.dispatchEvent(new Event('close')); };
 });
 beforeEach(() => localStorage.clear());
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
 
 describe("What's New on Overview", () => {
   it('shows the installed version, hides on this browser, stays hidden after a remount, and keeps the history one click away', async () => {
@@ -57,3 +60,31 @@ describe('Report a bug or suggest a feature', () => {
     expect(fetchSpy.mock.calls.length).toBe(calls); // the widget itself made no request
   });
 });
+
+describe('review fixes on the real page', () => {
+  it('Hide holds for the visit even when the browser refuses writes', async () => {
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new DOMException('full', 'QuotaExceededError'); });
+    await open('', await backend());
+    const card = await screen.findByRole('region', { name: /What.s new in Optimus/ });
+    fireEvent.click(within(card).getByRole('button', { name: 'Hide on this browser' }));
+    await waitFor(() => expect(screen.queryByRole('region', { name: /What.s new in Optimus/ })).toBeNull());
+  });
+  it('unticking the details removes them from text edited by hand, and an Opened message does not come back', async () => {
+    vi.spyOn(window, 'open').mockReturnValue(null);
+    await open('', await backend());
+    fireEvent.click(await screen.findByRole('button', { name: 'Report a bug or suggest a feature' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Send feedback about Optimus' });
+    fireEvent.change(within(dialog).getByRole('textbox', { name: 'Title' }), { target: { value: 'Synthetic title' } });
+    const preview = within(dialog).getByLabelText(/Exactly what will be sent/) as HTMLTextAreaElement;
+    fireEvent.change(preview, { target: { value: preview.value.replace('(not filled in)', 'Synthetic text, edited by hand.') } });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Open prefilled GitHub issue' }));
+    expect(within(dialog).getByRole('status').textContent).toMatch(/Opened in a new tab/);
+    fireEvent.click(within(dialog).getByLabelText(/Include the plugin version, browser and system names/));
+    expect(within(dialog).getByRole('status').textContent).toBe('');
+    expect(preview.value).not.toMatch(/Details you chose|Optimus 1\.1\.0/);
+    expect(preview.value).toMatch(/Synthetic text, edited by hand\./);
+    fireEvent.click(within(dialog).getByLabelText(/Include the plugin version, browser and system names/));
+    expect(within(dialog).getByRole('status').textContent).toBe('');
+  });
+});
+
