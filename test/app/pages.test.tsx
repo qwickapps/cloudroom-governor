@@ -7,11 +7,14 @@ import { VERSION } from '../../src/version.js';
 import app, { parseRoute } from '../../app.js';
 import { WRITE_RPCS } from '../../server.js';
 import type { Complete } from '../../src/core/ask.js';
+import { markUseful, resetStar } from '../../src/ui/star.js';
+import { familyState } from '../../src/ui/Threads.js';
 import { backend, open, readQuota } from './backend.js';
 
 afterEach(() => {
   cleanup();
   sessionStorage.clear();
+  resetStar();
 });
 
 const ok = (id: string, models: { model: string; displayName: string; isDefault?: boolean }[], selected: { model: string; displayName: string }[] = []) => ({
@@ -331,6 +334,58 @@ describe('thread families (#19)', () => {
     fireEvent.click(again);
     expect(again.getAttribute('aria-expanded')).toBe('true');
     expect(shownTitles()).toEqual(expect.arrayContaining(['Open Main lead', 'Open Check docs', 'Open Grandchild task', 'Open Write code', 'Open Run tests']));
+  });
+
+  it('the folded line carries the name, the family state and the counts, and reads as one sentence to a screen reader', async () => {
+    const b = await fleet();
+    await open('threads', b);
+    const toggle = await screen.findByRole('button', { name: /^Family: Main lead/ });
+    fireEvent.click(toggle);
+    expect(toggle.textContent).toContain('Family: Main lead');
+    expect(toggle.getAttribute('aria-label')).toBeNull(); // the visible words are the name, so a screen reader hears what is shown
+    // The visible line: the name in its own cut-off cell, the state as a pill, the counts after them.
+    expect(toggle.querySelector('.op-family-name')!.textContent).toBe('Family: Main lead');
+    expect(toggle.querySelector('.op-family-state')!.textContent).toBe('Waiting');
+    expect(toggle.querySelector('.op-family-counts')!.textContent).toContain('5 subagents, 2 waiting');
+    expect(toggle.getAttribute('title')).toBe('Main lead'); // the whole name on hover when the line cuts it
+    // Another family with nothing waiting says so with its own state.
+    const second = screen.getByRole('button', { name: /^Family: Second lead/ });
+    expect(second.querySelector('.op-family-state')!.textContent).toBe('Idle');
+  });
+
+  it('the family state is the most urgent of the family: needs you, failed, waiting, stopping, running, idle', () => {
+    const row = (o: object) => o as never;
+    expect(familyState([row({ status: 'idle' }), row({ status: 'idle' })])).toBe('idle');
+    expect(familyState([row({ status: 'idle' }), row({ status: 'active' })])).toBe('running');
+    expect(familyState([row({ status: 'active' }), row({ governed: 'waiting' })])).toBe('waiting');
+    expect(familyState([row({ governed: 'waiting' }), row({ status: 'error' })])).toBe('failed');
+    expect(familyState([row({ status: 'error' }), row({ needsYou: true })])).toBe('needs');
+    expect(familyState([])).toBe('idle');
+  });
+
+  it('a thread picked inside a folded family is not in the list (nothing of the family shows but its line) while its panel stays', async () => {
+    const b = await fleet();
+    localStorage.setItem('optimus.threads.folded', JSON.stringify(['p']));
+    await open('threads/k1', b);
+    const toggle = await screen.findByRole('button', { name: /^Family: Main lead/ });
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    expect(shownTitles()).not.toContain('Open Write code');
+    expect(toggle.closest('li')!.querySelector('ul')).toBeNull();
+    expect((await screen.findAllByText('Write code')).length).toBeGreaterThan(0); // its own panel
+  });
+
+  it('a new waiting subagent arriving does not unfold the family: the counts grow on the same one line', async () => {
+    const b = await fleet();
+    const first = await open('threads', b);
+    fireEvent.click(await screen.findByRole('button', { name: /^Family: Main lead/ }));
+    first.unmount();
+    b.clock.advance(2000);
+    await b.dispatch('k9', { parent: 'p', title: 'Late helper' }); // another page load after a new child arrived
+    await open('threads', b);
+    const toggle = await screen.findByRole('button', { name: /^Family: Main lead/ });
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    expect(toggle.textContent).toMatch(/6 subagents, 3 waiting/);
+    expect(shownTitles()).not.toContain('Open Late helper');
   });
 
   it('counts a waiting top thread on its folded header too, since no row is left to say it waits', async () => {
@@ -1210,6 +1265,14 @@ describe('accessibility (axe, WCAG 2.1 AA)', () => {
     ['presets', 'presets'],
     ['machines', 'machines/host-b'],
     ['machines-offline', 'machines/host-c'],
+    ['feedback-open', '', async () => {
+      fireEvent.click(await screen.findByRole('button', { name: /Send feedback/ }));
+      await screen.findByRole('dialog', { name: 'Send feedback about Optimus' });
+    }],
+    ['star-offer', '', async () => {
+      markUseful();
+      await screen.findByRole('region', { name: 'Star Optimus on GitHub' });
+    }],
     ['family-collapsed', 'threads', async () => {
       fireEvent.click(await screen.findByRole('button', { name: /^Family: Lead/ }));
     }],

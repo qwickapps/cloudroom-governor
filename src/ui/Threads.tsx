@@ -1,3 +1,4 @@
+import { setFeedbackContext } from './feedback/context.js';
 import { useBbNavigate } from '@cloudroom-dev/plugin-sdk/app';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import type { ThreadLive } from '../core/activity.js';
@@ -191,6 +192,13 @@ function stateWord(t: ListedRow): { text: string; tone: 'ok' | 'warn' | undefine
   return STATE_WORDS[k];
 }
 
+/** A family's one state: the most urgent of its threads (needs you, then failed, waiting, stopping, running, idle). */
+const FAMILY_ORDER: StateKey[] = ['needs', 'failed', 'waiting', 'stopping', 'running', 'idle'];
+export function familyState(rows: ListedRow[]): StateKey {
+  const seen = new Set(rows.map(stateOf));
+  return FAMILY_ORDER.find((k) => seen.has(k)) ?? 'idle';
+}
+
 /** Busy threads first (waiting, then running), then the rest by newest activity. */
 export function orderThreads(rows: ListedRow[]): ListedRow[] {
   const rank = (t: ListedRow) => (t.governed === 'waiting' ? 0 : t.governed || BUSY.has(t.status) ? 1 : 2);
@@ -302,9 +310,9 @@ export function Threads({ go, selected }: { go: Go; selected: string | null }) {
     .filter((h) => h.name)
     .sort((a, b) => a.name.localeCompare(b.name));
   // Each top-level thread with its family, in the order families() gives.
-  const groups: { root: ListedRow; rows: { row: ListedRow; depth: number }[]; waiting: number; rootWaiting: boolean }[] = [];
+  const groups: { root: ListedRow; rows: { row: ListedRow; depth: number }[]; waiting: number; rootWaiting: boolean; state: StateKey }[] = [];
   for (const item of shown) {
-    if (item.depth === 0 || !groups.length) groups.push({ root: item.row, rows: [], waiting: 0, rootWaiting: false });
+    if (item.depth === 0 || !groups.length) groups.push({ root: item.row, rows: [], waiting: 0, rootWaiting: false, state: 'idle' });
     const g = groups[groups.length - 1]!;
     g.rows.push(item);
     if (item.row.governed === 'waiting') {
@@ -313,6 +321,22 @@ export function Threads({ go, selected }: { go: Go; selected: string | null }) {
       else g.rootWaiting = true;
     }
   }
+  for (const g of groups) g.state = familyState(g.rows.map((x) => x.row));
+  // What the feedback form may say about this page: the filters that are on and counts, never names or what was typed into the search.
+  const stateCounts = rows.reduce<Record<string, number>>((acc, t) => ({ ...acc, [stateOf(t)]: (acc[stateOf(t)] ?? 0) + 1 }), {});
+  const filterFacts = [
+    show !== 'all' ? `State: ${STATE_WORDS[show as StateKey].text}` : null,
+    onlyKids ? 'Subagents only' : null,
+    onHosts.length ? `${onHosts.length} machine${onHosts.length === 1 ? '' : 's'} chosen` : null,
+    !grouped ? 'Group by parent is off' : null,
+    q ? 'A search is active' : null,
+  ].filter((x): x is string => !!x);
+  const noteFacts = [`Threads listed: ${matches.length} of ${rows.length}`, ...Object.entries(stateCounts).map(([k, n]) => `${n} ${STATE_WORDS[k as StateKey].text.toLowerCase()}`)];
+  const contextKey = JSON.stringify([filterFacts, noteFacts]);
+  useEffect(() => {
+    setFeedbackContext({ view: 'threads', filters: filterFacts, notes: noteFacts });
+    return () => setFeedbackContext({ filters: [], notes: [] });
+  }, [contextKey]);
   const titles = new Map(rows.map(t => [t.id, shortTitle(t.title)]));
   const live = useThreadLive(matches.slice(0, 40).map(row => row.id));
   const [selection, setSelection] = useState({ query: q, id: null as string | null });
@@ -414,7 +438,7 @@ export function Threads({ go, selected }: { go: Go; selected: string | null }) {
               return (
                 <li key={t.id} className="op-attn-row">
                   <div className="op-grow">
-                    <div className="op-h3">{name}</div>
+                    <div className="op-h3" data-redact>{name}</div>
                     <p className="op-small op-muted">
                       {stateOf(t) === 'needs'
                         ? 'Waiting for your answer in Cloudroom: open the thread to reply.'
@@ -510,14 +534,22 @@ export function Threads({ go, selected }: { go: Go; selected: string | null }) {
                       data-family={g.root.id}
                       aria-controls={open ? `op-family-${g.root.id}` : undefined}
                       disabled={searching}
-                      title={searching ? 'Clear the search to fold or unfold families' : undefined}
+                      title={searching ? 'Clear the search to fold or unfold families' : rootName}
                       onClick={() => setCollapsed((c) => (c.includes(g.root.id) ? c.filter((x) => x !== g.root.id) : [...c, g.root.id]))}
                     >
                       <span aria-hidden="true">{open ? '▾' : '▸'}</span>
-                      <span className="op-grow op-wrap">Family: {rootName}</span>
-                      <span className="op-muted op-small">
-                        {kids} {kids === 1 ? 'subagent' : 'subagents'}
-                        {g.waiting ? `, ${g.waiting} waiting` : ''}{g.rootWaiting ? ', top thread waiting' : ''}
+                      {/* One line: the name takes what is left and is cut with an ellipsis; the state and the counts keep their room. */}
+                      <span className="op-family-name">Family: {rootName}</span>
+                      <span className="op-family-state">
+                        <Pill tone={STATE_WORDS[g.state].tone}>{STATE_WORDS[g.state].text}</Pill>
+                      </span>
+                      <span className="op-muted op-small op-family-counts">
+                        <span className="op-family-full">
+                          {kids} {kids === 1 ? 'subagent' : 'subagents'}
+                          {g.waiting ? `, ${g.waiting} waiting` : ''}{g.rootWaiting ? ', top thread waiting' : ''}
+                        </span>
+                        {/* On a phone the same counts, shorter, so the line still shows them. */}
+                        <span className="op-family-short">{kids}{g.waiting || g.rootWaiting ? ` · ${g.waiting + (g.rootWaiting ? 1 : 0)} waiting` : ''}</span>
                       </span>
                     </button>
                   )}
@@ -853,7 +885,7 @@ function WhyPanel({ threadId, listed, descendants, presets, titles, go, onOpen, 
                 {i + 1}
               </span>
               <div>
-                <div className="op-h3">{s.title}</div>
+                <div className="op-h3" data-redact>{s.title}</div>
                 <div className="op-small">{s.body}</div>
               </div>
             </li>
@@ -1040,11 +1072,11 @@ function FocusPanel({ row, parent, machine, live, now, focusOnMount, onOpen, onB
         <span className="op-focus-eyebrow">{waiting ? 'Needs attention' : 'Selected thread'}</span>
         <Pill tone={word.tone}>{word.text}</Pill>
       </div>
-      <h2 id="op-focus-h" ref={title} tabIndex={-1} className="op-focus-title" title={row.title ?? undefined}>
+      <h2 id="op-focus-h" ref={title} tabIndex={-1} className="op-focus-title" title={row.title ?? undefined} data-redact>
         {name}
       </h2>
       <p className="op-focus-by">
-        {row.parentThreadId ? `Subagent of ${shortTitle(parent) ?? 'a thread outside this list'}` : 'Top-level thread'} · {machine}
+        <span data-redact>{row.parentThreadId ? `Subagent of ${shortTitle(parent) ?? 'a thread outside this list'}` : 'Top-level thread'}</span> · {machine}
         {row.updatedAt ? ` · active ${now - row.updatedAt < 60_000 ? 'just now' : `${forWords(now - row.updatedAt)} ago`}` : ''}
       </p>
       {reason && <p className="op-focus-reason">{reason}</p>}

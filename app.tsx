@@ -10,7 +10,9 @@ import './src/ui/ask/ask-dock.css';
 import { BrandFooter } from './src/ui/brand/Brand.js';
 import './src/ui/brand/brand.css';
 import { AskContext, OptimusAsk, type AskOptions } from './src/ui/OptimusAsk.js';
-import { FeedbackButton } from './src/ui/Adoption.js';
+import { setFeedbackContext } from './src/ui/feedback/context.js';
+import { StarPrompt } from './src/ui/StarPrompt.js';
+import { FloatingFeedback } from './src/ui/FloatingFeedback.js';
 import { Overview } from './src/ui/Overview.js';
 import { Presets } from './src/ui/Presets.js';
 import { SettingsPage } from './src/ui/SettingsPage.js';
@@ -110,6 +112,10 @@ function Shell({ subPath, parts }: { subPath: string; parts: OpParts }) {
   const nav = useBbNavigate();
   const rpc = useGov();
   const route = parseRoute(subPath);
+  // The feedback form names the view; the Threads page adds its own filters and counts while it is open.
+  useEffect(() => {
+    if (route.tab !== 'threads') setFeedbackContext({ view: route.tab, filters: [], notes: [] });
+  }, [route.tab]);
   const go: Go = (p) => nav.toPluginPanel(PANEL_PATH, { subPath: p });
   const counts = useLive(
     async () => {
@@ -188,11 +194,11 @@ function Shell({ subPath, parts }: { subPath: string; parts: OpParts }) {
       <div className="op-shell-main" ref={main}>
         <header className="op-header">
           <div className="op-header-in">
-            <div className="op-brand">
+            <div className="op-brand" data-static>
               <OptimusMark size={26} />
               Optimus
             </div>
-            <nav className="op-nav" aria-label="Optimus">
+            <nav className="op-nav" aria-label="Optimus" data-static>
               {TABS.map((t) => {
                 const n = badge(t.id);
                 return (
@@ -217,11 +223,10 @@ function Shell({ subPath, parts }: { subPath: string; parts: OpParts }) {
         </header>
         {page}
         <div className="op-footer-wrap">
-          <div className="op-feedback-row">
-            <FeedbackButton />
-          </div>
           <BrandFooter product={OPTIMUS} onLegal={(d) => go(d)} />
         </div>
+        <FloatingFeedback />
+        <StarPrompt />
       </div>
       <OptimusAsk
         go={go}

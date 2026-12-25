@@ -1,3 +1,4 @@
+import { markUseful } from './star.js';
 import { useState } from 'react';
 import { providerLabel } from '../core/labels.js';
 import type { ResetRow } from '../core/stats.js';
@@ -40,6 +41,7 @@ export function UsageResets({ resets, accounts, onChange }: { resets: ResetRow[]
       if (!r.ok) setError(r.error);
       else {
         if (method === 'resets.add') setAdding(false);
+        if (method === 'resets.used') markUseful();
         onChange();
       }
     } catch (err) {
