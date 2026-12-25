@@ -4,7 +4,7 @@
 import { describe, expect, it } from 'vitest';
 import { admit } from '../../src/core/admission.js';
 import { listPolicies } from '../../src/core/policies.js';
-import { quotaView, type QuotaReading } from '../../src/core/quota.js';
+import { type QuotaReading } from '../../src/core/quota.js';
 import { input, setup } from '../helpers.js';
 
 const HOUR = 3_600_000;
@@ -279,15 +279,80 @@ describe('a stop by hand cancels a stale resume', () => {
     expect(resumes(cloud, 'w1')).toHaveLength(0);
   });
 
-  it('a running worker ended by hand while an old pending resume exists is not resumed', async () => {
+  // Reproduced on 5f4cfdd: threadEnded fell back to a stale 'running' status when the lease vanished during its token read, and deleted the owed row.
+  it('a pause owed when the lease vanishes while the end of the turn reads tokens is kept, and sent once after the reset', async () => {
     const { core, cloud, clock, db } = setup();
     cloud.quota.set('claude-code', week(10, clock.t + 2 * HOUR));
     await core.pollQuotas(clock.t, undefined, true);
     expect((await core.decide(cl('w', P2))).action).toBe('proceed');
-    db.prepare(`INSERT OR REPLACE INTO resume_pending (thread_id, requested_at) VALUES ('w', ?)`).run(clock.t - 60_000); // an old pause
-    await core.threadEnded('w', 'thread idle'); // ended by hand
-    await core.tick();
+    const victim = db.prepare(`SELECT * FROM leases WHERE thread_id = 'w'`).get();
+    const internals = core as unknown as { readTokens(id: string): Promise<void>; stopForPreemption(v: unknown, f: string, s: unknown, n: number, p: string): Promise<void> };
+    const read = internals.readTokens.bind(core);
+    let first = true;
+    internals.readTokens = async (id: string) => {
+      if (first) {
+        first = false;
+        cloud.quota.set('claude-code', week(98.5, clock.t + 2 * HOUR)); // the account is at its hard stop
+        await core.pollQuotas(clock.t, undefined, true);
+        await internals.stopForPreemption(victim, 'the hard stop', core.settings(), clock.t, 'claude-code'); // the hard stop lands during the read
+        db.prepare(`DELETE FROM leases WHERE thread_id = 'w'`).run(); // and the control loop releases the lease meanwhile
+        db.prepare(`DELETE FROM lease_policies WHERE thread_id = 'w'`).run();
+      }
+      return read(id);
+    };
+    await core.threadEnded('w', 'stopped (idle)');
+    cloud.status.set('w', 'idle'); // the stop finished
+    expect(pending(db)).toBe(1); // owed, not lost
+    expect(resumes(cloud, 'w')).toHaveLength(0); // and not sent into the hard stop
+    for (let i = 0; i < 3; i++) {
+      clock.advance(6000);
+      await core.tick();
+    }
     expect(resumes(cloud, 'w')).toHaveLength(0);
-    expect(quotaView).toBeDefined();
+    clock.advance(10 * 60_000);
+    cloud.quota.set('claude-code', week(5, clock.t + 5 * HOUR)); // the window resets
+    await core.pollQuotas(clock.t, undefined, true);
+    await core.tick();
+    expect(resumes(cloud, 'w')).toHaveLength(1);
+    for (let i = 0; i < 3; i++) {
+      clock.advance(6000);
+      await core.tick();
+    }
+    expect(resumes(cloud, 'w')).toHaveLength(1);
+    expect(pending(db)).toBe(0);
+  });
+
+  it('a normal turn end still records that its provider works', async () => {
+    const { core, cloud, clock, db } = setup();
+    cloud.quota.set('claude-code', week(10, clock.t + 2 * HOUR));
+    await core.pollQuotas(clock.t, undefined, true);
+    expect((await core.decide(cl('w', P2))).action).toBe('proceed');
+    // The provider had a failure on record (a trial or an old outage); a turn that ran and ended normally clears it.
+    db.prepare(`INSERT OR REPLACE INTO provider_health (provider, failures, first_failure_at) VALUES ('claude-code', 1, ?)`).run(clock.t);
+    await core.threadEnded('w', 'thread idle');
+    expect(db.prepare(`SELECT COUNT(*) AS n FROM provider_health WHERE provider = 'claude-code'`).get()).toEqual({ n: 0 });
+  });
+
+  it('a second pause with the SAME timestamp made while a send is in flight keeps its own row', async () => {
+    const { core, cloud, clock, db } = await atHardStop();
+    const firstPause = (db.prepare(`SELECT requested_at FROM resume_pending WHERE thread_id = 'w1'`).get() as { requested_at: number }).requested_at;
+    cloud.quota.set('claude-code', week(5, clock.t + 5 * HOUR));
+    await core.pollQuotas(clock.t, undefined, true);
+    const send = cloud.sendMessage.bind(cloud);
+    cloud.sendMessage = async (id: string, text: string) => {
+      clock.advance(10_000);
+      expect((await core.decide(cl('w1', P2))).action).toBe('proceed'); // started again (removes the first row)
+      const victim = db.prepare(`SELECT * FROM leases WHERE thread_id = 'w1'`).get();
+      // paused again, stamped with the very same time as the first pause: requested_at alone cannot tell the two rows apart
+      await (core as unknown as { stopForPreemption(v: unknown, f: string, s: unknown, n: number, p: string): Promise<void> }).stopForPreemption(victim, 'the hard stop', core.settings(), firstPause, 'claude-code');
+      return send(id, text);
+    };
+    await core.threadEnded('w1', 'stopped (idle)');
+    const row = db.prepare(`SELECT requested_at FROM resume_pending WHERE thread_id = 'w1'`).get() as { requested_at: number } | undefined;
+    expect(row?.requested_at).toBe(firstPause); // the second pause is still owed
+    cloud.status.set('w1', 'idle');
+    await core.threadEnded('w1', 'stopped (idle)');
+    await core.tick();
+    expect(resumes(cloud, 'w1')).toHaveLength(2); // one for each pause, none lost
   });
 });

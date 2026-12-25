@@ -1016,6 +1016,7 @@ export class GovernorCore {
       .run(now, forWhat, victim.thread_id);
     // The lease is gone: the thread ended (or a person stopped it) after this victim was picked. There is nothing to stop and no pause to undo.
     if (marked.changes === 0) return;
+    this.pauseSeq.set(victim.thread_id, (this.pauseSeq.get(victim.thread_id) ?? 0) + 1);
     if (settings.resume_after_preemption) {
       this.db.prepare(`INSERT OR REPLACE INTO resume_pending (thread_id, requested_at) VALUES (?, ?)`).run(victim.thread_id, now);
     }
@@ -1739,13 +1740,10 @@ export class GovernorCore {
     endKeyTurn(this.db, threadId, this.clock.now());
     if (lease) {
       await this.readTokens(threadId);
-      // Its status as it is now: the governor may have started stopping it while tokens were being read, and that pause is still owed.
-      const was = this.lease(threadId)?.status ?? lease.status;
       this.release(lease, why);
-      // A turn the governor did not stop (it ended on its own, or a person stopped it) is not a pause to undo: drop any older pending resume.
-      if (was === 'running') this.db.prepare(`DELETE FROM resume_pending WHERE thread_id = ?`).run(threadId);
-      // A turn that ran and ended normally: its provider works.
-      if (why === 'thread idle' && was === 'running') {
+      // A turn that ran and ended normally: its provider works. A pending resume is never touched here: a started turn already removed any older
+      // one, and one made while this turn ended (the hard stop landed during the token read) is still owed.
+      if (why === 'thread idle' && lease.status === 'running') {
         this.providerWorks(threadId);
         await this.noteOutcomeCompleted(threadId);
       }
@@ -1787,6 +1785,7 @@ export class GovernorCore {
     // is never left stopped; it is then removed only if it is still this pause's row (a new start already removed it, a newer pause replaced it).
     if (this.resumeInFlight.has(threadId)) return;
     this.resumeInFlight.add(threadId);
+    const seq = this.pauseSeq.get(threadId) ?? 0;
     try {
       // Each pause gets its own text: Cloudroom holds a message identical to one that already ran five times, which would strand the sixth resume.
       await this.port.sendMessage(threadId, `${this.settings().resume_message}\n\n(Paused at ${new Date(pending.requested_at).toISOString()}.)`);
@@ -1797,7 +1796,8 @@ export class GovernorCore {
     } finally {
       this.resumeInFlight.delete(threadId);
     }
-    this.db.prepare(`DELETE FROM resume_pending WHERE thread_id = ? AND requested_at = ?`).run(threadId, pending.requested_at);
+    // Only this pause's row: a newer pause (a different time, or the same time but a later pause) keeps its own.
+    if ((this.pauseSeq.get(threadId) ?? 0) === seq) this.db.prepare(`DELETE FROM resume_pending WHERE thread_id = ? AND requested_at = ?`).run(threadId, pending.requested_at);
     this.event('resumed', { thread_id: threadId, detail: 'asked to carry on; waits for a slot' });
   }
 
@@ -1806,6 +1806,9 @@ export class GovernorCore {
 
   /** Threads whose resume is being sent now: the idle event and the control loop can reach one pending row together, and only one sends. */
   private resumeInFlight = new Set<string>();
+
+  /** Counts a thread's pauses in this process. A send that finishes after a newer pause (even one stamped with the same time) leaves that pause's row alone. */
+  private pauseSeq = new Map<string, number>();
 
   /**
    * Why a stopped thread's resume must wait, or null when it can be sent. A quota hold on the thread's own lane (the hard stop, a used-up
