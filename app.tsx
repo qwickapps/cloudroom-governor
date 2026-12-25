@@ -11,6 +11,7 @@ import { BrandFooter } from './src/ui/brand/Brand.js';
 import './src/ui/brand/brand.css';
 import { AskContext, OptimusAsk, type AskOptions } from './src/ui/OptimusAsk.js';
 import { setFeedbackContext } from './src/ui/feedback/context.js';
+import { StarPrompt } from './src/ui/StarPrompt.js';
 import { FloatingFeedback } from './src/ui/FloatingFeedback.js';
 import { Overview } from './src/ui/Overview.js';
 import { Presets } from './src/ui/Presets.js';
@@ -226,6 +227,7 @@ function Shell({ subPath, parts }: { subPath: string; parts: OpParts }) {
         </div>
       </div>
       <FloatingFeedback />
+      <StarPrompt />
       <OptimusAsk
         go={go}
         machineId={askMachine ?? (route.tab === 'machines' ? route.rest : null)}

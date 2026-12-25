@@ -7,12 +7,14 @@ import { VERSION } from '../../src/version.js';
 import app, { parseRoute } from '../../app.js';
 import { WRITE_RPCS } from '../../server.js';
 import type { Complete } from '../../src/core/ask.js';
+import { markUseful, resetStar } from '../../src/ui/star.js';
 import { familyState } from '../../src/ui/Threads.js';
 import { backend, open, readQuota } from './backend.js';
 
 afterEach(() => {
   cleanup();
   sessionStorage.clear();
+  resetStar();
 });
 
 const ok = (id: string, models: { model: string; displayName: string; isDefault?: boolean }[], selected: { model: string; displayName: string }[] = []) => ({
@@ -1262,6 +1264,14 @@ describe('accessibility (axe, WCAG 2.1 AA)', () => {
     ['presets', 'presets'],
     ['machines', 'machines/host-b'],
     ['machines-offline', 'machines/host-c'],
+    ['feedback-open', '', async () => {
+      fireEvent.click(await screen.findByRole('button', { name: /Send feedback/ }));
+      await screen.findByRole('dialog', { name: 'Send feedback about Optimus' });
+    }],
+    ['star-offer', '', async () => {
+      markUseful();
+      await screen.findByRole('region', { name: 'Star Optimus on GitHub' });
+    }],
     ['family-collapsed', 'threads', async () => {
       fireEvent.click(await screen.findByRole('button', { name: /^Family: Lead/ }));
     }],
