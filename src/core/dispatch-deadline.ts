@@ -134,8 +134,9 @@ export class DispatchGate {
     // while the thread is marked gone releases (a superseded hung one too); the mark clears when none is left running.
     const ended = this.endedWhile.get(threadId);
     if (ended) {
-      this.o.log?.('info', `dispatch for ${threadId} finished after the thread was archived or deleted: releasing what it took`);
-      void Promise.resolve(this.o.onLateEnded?.(threadId, ended)).catch((err: unknown) => this.o.log?.('warn', `releasing ${threadId} after a late decision failed: ${errText(err)}`));
+      this.safeLog('info', `dispatch for ${threadId} finished after the thread was archived or deleted: releasing what it took`);
+      // A release or a logger that throws (even synchronously) must never become an unhandled rejection.
+      void (async () => this.o.onLateEnded?.(threadId, ended))().catch((err: unknown) => this.safeLog('warn', `releasing ${threadId} after a late decision failed: ${errText(err)}`));
     }
     const left = this.live.get(threadId);
     left?.delete(task);
@@ -145,7 +146,15 @@ export class DispatchGate {
     }
     if (this.overdue.has(task)) {
       this.late++;
-      this.o.log?.('info', `dispatch for ${threadId} finished after its message was deferred (${ok ? 'answer kept as state, asked again' : 'failed'})`);
+      this.safeLog('info', `dispatch for ${threadId} finished after its message was deferred (${ok ? 'answer kept as state, asked again' : 'failed'})`);
+    }
+  }
+
+  private safeLog(level: 'info' | 'warn', text: string): void {
+    try {
+      this.o.log?.(level, text);
+    } catch {
+      // a logger that throws must not break a decision
     }
   }
 

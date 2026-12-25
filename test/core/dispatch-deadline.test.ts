@@ -221,6 +221,25 @@ describe('late mutations, duplicate starts and stale work', () => {
     expect(g.running).toBe(0);
   });
 
+  it('a release or a logger that throws synchronously is contained (no unhandled rejection)', async () => {
+    const unhandled: unknown[] = [];
+    const on = (e: unknown) => { unhandled.push(e); };
+    process.on('unhandledRejection', on);
+    try {
+      let finish: (d: Decision) => void = () => undefined;
+      const g = new DispatchGate({ now: () => t, rand: () => 0.5, deadlineMs: 5, onLateEnded: () => { throw new Error('boom'); }, log: () => { throw new Error('log boom'); } });
+      const d = await g.answer('t', () => new Promise<Decision>((r) => { finish = r; }));
+      expect(d.action).toBe('wait');
+      g.noteEnded('t', { gone: true, deleted: false });
+      finish(PROCEED);
+      await tick(40);
+      expect(unhandled).toEqual([]);
+      expect(g.running).toBe(0);
+    } finally {
+      process.off('unhandledRejection', on);
+    }
+  });
+
   it('a hung decision does not strand the thread: after 30 s the next ask starts a fresh one', async () => {
     let now = 1_000_000;
     const g = new DispatchGate({ now: () => now, rand: () => 0.5, deadlineMs: 15 });
