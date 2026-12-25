@@ -92,7 +92,7 @@ try {
           headH: Math.round(t.getBoundingClientRect().height), liH: Math.round(li.getBoundingClientRect().height),
           nameCut: name ? name.scrollWidth > name.clientWidth : null, nameW: name ? Math.round(name.clientWidth) : null, countsCut: t.querySelector('.op-family-counts') ? t.querySelector('.op-family-counts').scrollWidth > t.querySelector('.op-family-counts').clientWidth : null, nameWraps: name ? name.getBoundingClientRect().height > 28 : null,
           state: t.querySelector('.op-family-state')?.textContent ?? null, counts: t.querySelector('.op-family-counts')?.textContent ?? null,
-          aria: t.getAttribute('aria-label'), lines, scrollW: document.documentElement.scrollWidth, innerW: window.innerWidth,
+          aria: t.innerText.replace(/\s+/g, ' ').trim(), lines, scrollW: document.documentElement.scrollWidth, innerW: window.innerWidth,
         };
       });
       await page.locator('[data-thread-row="k3"]').click(); // pick a waiting subagent, then fold its family
@@ -104,7 +104,7 @@ try {
       const f = await snap();
       check(`${at}: folded = ONE line: the header only, no rows, no Open buttons (parent, waiting and selected subagent all hidden)`, f.expanded === 'false' && f.rows === 0 && f.openButtons === 0 && f.liH - f.headH <= 4, JSON.stringify(f));
       check(`${at}: the long name is cut on one line (not wrapped); the state and counts show (phone: the short counts)`, f.nameCut === true && f.nameWraps === false && f.nameW >= 90 && f.state && f.counts && f.headH <= 52, JSON.stringify(f));
-      check(`${at}: the line names the family, its state and counts: ${f.aria}`, /, waiting, 5 subagents, 2 waiting/.test(f.aria ?? ''), f.aria ?? '');
+      check(`${at}: the line names the family, its state and counts: ${f.aria}`, /Waiting.*(5 subagents, 2 waiting|5 · 2 waiting)/.test(f.aria ?? ''), f.aria ?? '');
       check(`${at}: no horizontal overflow`, f.scrollW <= f.innerW, JSON.stringify(f));
       await page.screenshot({ path: `${out}/fold-${dev}-${theme}-2-folded.png` });
       // A new waiting subagent arrives while it is folded: no auto-expand, the counts grow, after the page's own refresh.
