@@ -150,6 +150,55 @@ describe('daily caps (route_lead HARNESS_DAY_CAP and LEAD_DAY_CAP)', () => {
 });
 
 describe('lanes: held work keeps moving on an eligible alternative', () => {
+  it('a move Cloudroom refuses (HTTP 409, first turn still pending) is asked again after a minute, not at every check, and logged once', async () => {
+    // rupa, Dec 24: three held cards asked to move to codex every few seconds, each refused with a 409
+    const { core, cloud, clock, start } = day3();
+    cloud.quota.set('claude-code', week(40, start + 7 * DAY));
+    cloud.quota.set('codex', week(10, start + 7 * DAY));
+    await core.pollQuotas(clock.t, undefined, true);
+    cloud.failUpdate = true;
+    cloud.failWith = 'HTTP 409: Wait until the agent finishes, then switch.';
+    for (let i = 0; i < 13; i++) {
+      await core.decide(cl('w', P2));
+      clock.advance(5_000); // a minute in all
+    }
+    expect(cloud.tried).toBe(2); // at the start and once a minute later, not 13 times
+    expect(events(core, 'reroute_failed')).toHaveLength(1);
+    expect(cloud.moved).toEqual([]);
+    // once the thread can be switched, it moves
+    cloud.failUpdate = false;
+    clock.advance(5 * 60_000);
+    await core.pollQuotas(clock.t, undefined, true);
+    await core.decide(cl('w', P2));
+    expect(cloud.moved).toEqual([{ threadId: 'w', providerId: 'codex', model: 'gpt-6-astra' }]);
+  });
+
+  it('the waits after a refused move grow: a minute, then 5, then 15 minutes, and never shrink back to every check', async () => {
+    const { core, cloud, clock, start } = day3();
+    cloud.quota.set('claude-code', week(40, start + 7 * DAY));
+    cloud.quota.set('codex', week(10, start + 7 * DAY));
+    await core.pollQuotas(clock.t, undefined, true);
+    cloud.failUpdate = true;
+    cloud.failWith = 'HTTP 409: Wait until the agent finishes, then switch.';
+    const tries: number[] = [];
+    let last = 0;
+    for (let sec = 0; sec <= 3 * 3600; sec += 5) {
+      if (sec % 60 === 0) {
+        cloud.quota.set('claude-code', week(40, start + 7 * DAY));
+        cloud.quota.set('codex', week(10, start + 7 * DAY));
+        await core.pollQuotas(clock.t, undefined, true); // readings stay fresh, as the control loop keeps them
+      }
+      await core.decide(cl('w', P2));
+      if (cloud.tried > last) { tries.push(sec); last = cloud.tried; }
+      clock.advance(5_000);
+    }
+    const gaps = tries.slice(1).map((t, i) => t - tries[i]!);
+    expect(gaps.slice(0, 3)).toEqual([60, 300, 900]);
+    expect(gaps.slice(2).every((g) => g >= 900)).toBe(true);
+    expect(tries.length).toBeLessThanOrEqual(14); // three hours: about one try a quarter hour, not 2,160
+    expect(events(core, 'reroute_failed')).toHaveLength(1);
+  });
+
   it('moves agent work off a lane over its pace line to the fallback, and runs it there', async () => {
     const { core, cloud, clock, start } = day3();
     cloud.quota.set('claude-code', week(40, start + 7 * DAY));

@@ -14,7 +14,7 @@ import { availableParallelism, hostname, loadavg, platform } from 'node:os';
 import { z } from 'zod';
 import { fromMeminfo, type HostPressure } from './src/core/hostload.js';
 import { DispatchGate, boundPort, withTimeout } from './src/core/dispatch-deadline.js';
-import { clipReason, GovernorCore, msg, systemClock, type Clock, type CloudroomPort, type DispatchInput, type ListedThread } from './src/core/governor.js';
+import { clipReason, GovernorCore, msg, PENDING_SWITCH, systemClock, type Clock, type CloudroomPort, type DispatchInput, type ListedThread } from './src/core/governor.js';
 import { ask, type AskTurn, type Complete } from './src/core/ask.js';
 import type { SeenThread } from './src/core/find.js';
 import { liveFrom, type ItemEvent } from './src/core/activity.js';
@@ -326,6 +326,9 @@ export function sdkPort(bb: RoomPluginApi, clock: Clock = systemClock, readRoom:
     async updateThread(threadId, providerId, model, effort) {
       if (!model) throw new Error(`no model to pick on ${providerId}`);
       const current = (await bb.sdk.threads.get({ threadId })) as { providerId?: string | null; status?: string | null };
+      // A thread whose first turn hasn't run yet (pending) can't be switched at all: Cloudroom answers 409 for as long as its first message
+      // waits, so asking only fills the log (rupa, Dec 24). Say so here, with no HTTP call.
+      if (current?.status === 'pending') throw new Error(PENDING_SWITCH);
       const sameHarness = !current?.providerId || current.providerId === providerId;
       // The move to another harness goes without idleSessionOnly, which is what refused a busy
       // thread. Refuse it here as Cloudroom would: it counts starting and active as running.

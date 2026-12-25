@@ -68,8 +68,13 @@ export class FakeCloudroom implements CloudroomPort {
   /** Reasoning effort asked for with each move (same order as moved). */
   efforts: (string | null)[] = [];
   failUpdate = false;
+  /** The error a failing move throws (Cloudroom's own words for a thread that can't be switched yet). */
+  failWith = 'thread is busy';
+  /** Every move asked for, refused or not. */
+  tried = 0;
   async updateThread(threadId: string, providerId: string, model: string | null, effort?: string | null): Promise<void> {
-    if (this.failUpdate) throw new Error('thread is busy');
+    this.tried += 1;
+    if (this.failUpdate) throw new Error(this.failWith);
     // As Cloudroom does: an idle-session pick needs the harness and the model together.
     if (!model) throw new Error('HTTP 400: An idle-session model pick needs a harness and model and cannot resend.');
     this.moved.push({ threadId, providerId, model });

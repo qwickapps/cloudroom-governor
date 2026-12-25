@@ -13,6 +13,11 @@ export const CHANGELOG: Changelog = {
           "kind": "fixed",
           "title": "Waiting agents no longer get stranded under load",
           "body": "Under load, several waiting agents could fail with “did not decide within 10000ms” and no time to try again, leaving their work stranded. Optimus now always answers inside six seconds. If its decision isn’t ready, or Cloudroom is slow, the message waits and is asked again after a short, growing, randomised pause (5 to 60 seconds). It never starts on an undecided check, however many times it waits, and a repeat ask never starts the work twice."
+        },
+        {
+          "kind": "fixed",
+          "title": "A refused move is no longer asked again at every check",
+          "body": "When Cloudroom would not switch a waiting thread to another lane (its turn was pending or running), Optimus asked again every few seconds and filled the log. It now asks again after a minute, then 5 and 15 minutes, says so once, and never starts anything off the lane meanwhile."
         }
       ]
     },

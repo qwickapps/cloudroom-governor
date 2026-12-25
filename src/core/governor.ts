@@ -258,6 +258,14 @@ const PERMISSION_MODES = ['accept-edits', 'auto', 'full'];
  * thread's own mode. A thread whose mode isn't known takes only a harness offering every mode.
  * Modes the machine didn't report are not checked.
  */
+/** What a move refused because the thread's first turn hasn't run yet says (Cloudroom can't switch it until then). */
+export const PENDING_SWITCH = "the thread hasn't started its first turn, and Cloudroom switches a thread only once it has";
+
+/** A move Cloudroom refuses because the thread is busy or hasn't started: asking again soon changes nothing. */
+function switchBusy(err: unknown): boolean {
+  return /\b409\b|until the agent finishes|hasn't started its first turn/i.test(msg(err));
+}
+
 export function permissionWhy(modes: readonly string[] | null | undefined, mode: string | null): string | null {
   if (!modes?.length) return null;
   if (mode) return modes.includes(mode) ? null : `its harness does not support ${mode} permission`;
@@ -292,6 +300,32 @@ export class GovernorCore {
 
   settings(): GovernorSettings {
     return getSettings(this.db);
+  }
+
+  // ---------------------------------------------------------------- refused moves
+
+  /**
+   * Moves Cloudroom refused, per thread: the lane asked for, how many refusals in a row, and when to ask again. A thread that can't be switched
+   * yet (a turn pending or running, or its first message waiting) is asked again after a minute, then 5 and 15 minutes; any other refusal after
+   * 5 s, 15 s, 1 min, 5 min. Kept in memory: a reload starts the run over, and a refused move costs one call, never a start.
+   */
+  private refusedMoves = new Map<string, { target: string; count: number; nextAt: number }>();
+
+  /** Whether a move to this lane was refused too recently to ask again. */
+  private moveWaits(threadId: string, target: Lane, now: number): boolean {
+    const r = this.refusedMoves.get(threadId);
+    return !!r && r.target === `${target.provider}:${target.model}` && now < r.nextAt;
+  }
+
+  private moveRefused(input: DispatchInput, priority: Priority, target: Lane, err: unknown, now: number): void {
+    const key = `${target.provider}:${target.model}`;
+    const before = this.refusedMoves.get(input.threadId);
+    const count = before && before.target === key ? before.count + 1 : 1;
+    const busy = switchBusy(err);
+    const delay = (busy ? [60_000, 300_000, 900_000] : [5_000, 15_000, 60_000, 300_000])[Math.min(count - 1, busy ? 2 : 3)]!;
+    this.refusedMoves.set(input.threadId, { target: key, count, nextAt: now + delay });
+    // said once per run of refusals, not at every try (rupa, Dec 24: thousands of the same line)
+    if (count === 1) this.event('reroute_failed', { thread_id: input.threadId, priority, detail: `to ${laneName(target)}: ${msg(err)}` });
   }
 
   // ---------------------------------------------------------------- dispatch checkpoint
@@ -765,12 +799,15 @@ export class GovernorCore {
       return null;
     }
     target = pick;
+    // a move Cloudroom refused is not asked again before its time (it ran at every check before)
+    if (this.moveWaits(input.threadId, target, now)) return null;
     try {
       await this.port.updateThread(input.threadId, target.provider, target.model);
     } catch (err) {
-      this.event('reroute_failed', { thread_id: input.threadId, priority, detail: `to ${laneName(target)}: ${msg(err)}` });
+      this.moveRefused(input, priority, target, err, now);
       return null;
     }
+    this.refusedMoves.delete(input.threadId);
     // Its next start comes on the new lane: until then it must not hold up work on the old one.
     this.db.prepare(`UPDATE thread_class SET provider = ?, model = ? WHERE thread_id = ?`).run(target.provider, target.model, input.threadId);
     const back = sameLane(target, home);
@@ -914,12 +951,14 @@ export class GovernorCore {
       return null;
     }
     target = pick;
+    if (this.moveWaits(input.threadId, target, now)) return null;
     try {
       await this.port.updateThread(input.threadId, target.provider, target.model, preset.effort);
     } catch (err) {
-      this.event('reroute_failed', { thread_id: input.threadId, priority, detail: `to ${laneName(target)}: ${msg(err)}` });
+      this.moveRefused(input, priority, target, err, now);
       return null;
     }
+    this.refusedMoves.delete(input.threadId);
     // Its next start comes on the new lane: until then it must not hold up work on the old one.
     this.db.prepare(`UPDATE thread_class SET provider = ?, model = ? WHERE thread_id = ?`).run(target.provider, target.model, input.threadId);
     if (sameLane(target, first)) {
@@ -1308,6 +1347,7 @@ export class GovernorCore {
       if (why === 'thread idle' && lease.status === 'running') this.providerWorks(threadId);
     }
     if (opts.gone) {
+      this.refusedMoves.delete(threadId);
       // A thread that is gone can't finish a provider's try; let another turn try it.
       this.db.prepare(`UPDATE provider_health SET trial_thread = NULL, trial_until = 0 WHERE trial_thread = ?`).run(threadId);
       this.db.transaction(() => {
