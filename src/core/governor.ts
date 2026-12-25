@@ -1806,7 +1806,11 @@ export class GovernorCore {
     const s = this.settings();
     const priority = row.priority as Priority;
     for (const p of this.policiesFor(lane.provider, lane.model)) {
-      const adm = admit(p, this.load(p, now, s, row.host_id ?? null), now);
+      const load = this.load(p, now, s, row.host_id ?? null);
+      // A budget that fell back to tokens because account usage can't be read never stops running work (enforceHardStops skips it), so it
+      // must not keep a resume waiting either: the resume would be held at the door, not stopped in a loop.
+      if (load.degraded) continue;
+      const adm = admit(p, load, now);
       const kind = holdKindFor(adm, priority);
       if (kind && kind !== 'slots' && kind !== 'interval' && kind !== 'operator') return adm.holdReason ?? `${p.display_name} has no budget for this tier now`;
     }

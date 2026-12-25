@@ -80,6 +80,22 @@ describe('a resume waits for the lane to have budget', () => {
   });
 });
 
+describe('a degraded budget does not strand a paused thread', () => {
+  it('sends the resume when account usage can no longer be read (the hard stop is not enforced then either)', async () => {
+    const { core, cloud, clock } = await atHardStop();
+    for (const id of ['w1', 'w2']) await core.threadEnded(id, 'stopped (idle)');
+    clock.advance(10 * 60_000);
+    await core.tick();
+    expect(resumes(cloud, 'w1')).toHaveLength(0); // still readable and at the hard stop: waits
+    cloud.quota.clear(); // the account usage becomes unreadable
+    clock.advance(3 * HOUR); // and stale
+    await core.pollQuotas(clock.t, undefined, true);
+    await core.tick();
+    expect(resumes(cloud, 'w1')).toHaveLength(1);
+    expect(resumes(cloud, 'w2')).toHaveLength(1);
+  });
+});
+
 describe('a stop by hand cancels a stale resume', () => {
   it('a turn that ends on its own or by hand drops the pending resume, so it is never sent', async () => {
     const { core, cloud, clock, db } = await atHardStop();
