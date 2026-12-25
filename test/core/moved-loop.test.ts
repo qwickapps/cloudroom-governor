@@ -124,4 +124,24 @@ describe('a queued message whose model its preset no longer lists', () => {
     const later = await w.core.decide(msg('later', 'claude-sonnet-5-6'));
     expect(later.action).toBe('proceed');
   });
+
+  it('with no preset, a stale message is not bounced between fallback lanes as their room changes', async () => {
+    const w = await fleet();
+    w.cloud.ready = ['claude-code', 'codex', 'pi'];
+    w.cloud.catalog.set('codex', [{ model: 'gpt-x' }]);
+    w.cloud.catalog.set('pi', [{ model: 'q' }]);
+    await w.core.syncProviders();
+    for (const p of ['codex', 'pi']) upsertPolicy(w.db, { id: p, provider: p, model_pattern: '*', min_launch_interval_ms: 0, max_concurrent: 6 }, w.clock.t);
+    upsertPolicy(w.db, { id: 'claude-code', quota_provider: null, fallbacks: 'codex,pi' }, w.clock.t);
+    const limit = (policy: string, ms: number) => w.db.prepare(`INSERT INTO model_state (policy_id, provider_hold_until, provider_hold_reason) VALUES (?, ?, 'rate limited') ON CONFLICT(policy_id) DO UPDATE SET provider_hold_until = excluded.provider_hold_until`).run(policy, w.clock.t + ms);
+    limit('claude-code', 3_600_000);
+    for (let i = 0; i < 12; i++) {
+      limit('codex', i % 2 ? 3_600_000 : 0);
+      limit('pi', i % 2 ? 0 : 3_600_000);
+      await w.core.decide(msg('solo', 'claude-sonnet-5-5'));
+      w.clock.advance(6_000);
+    }
+    // Moved once; the next ask of the same message reads as a switch back by hand, so it stays on its own lane and waits there.
+    expect(w.cloud.tried).toBe(1);
+  });
 });
