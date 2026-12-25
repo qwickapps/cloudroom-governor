@@ -438,7 +438,7 @@ export function Threads({ go, selected }: { go: Go; selected: string | null }) {
               return (
                 <li key={t.id} className="op-attn-row">
                   <div className="op-grow">
-                    <div className="op-h3">{name}</div>
+                    <div className="op-h3" data-redact>{name}</div>
                     <p className="op-small op-muted">
                       {stateOf(t) === 'needs'
                         ? 'Waiting for your answer in Cloudroom: open the thread to reply.'
@@ -545,8 +545,12 @@ export function Threads({ go, selected }: { go: Go; selected: string | null }) {
                         <Pill tone={STATE_WORDS[g.state].tone}>{STATE_WORDS[g.state].text}</Pill>
                       </span>
                       <span className="op-muted op-small op-family-counts" aria-hidden="true">
-                        {kids} {kids === 1 ? 'subagent' : 'subagents'}
-                        {g.waiting ? `, ${g.waiting} waiting` : ''}{g.rootWaiting ? ', top thread waiting' : ''}
+                        <span className="op-family-full">
+                          {kids} {kids === 1 ? 'subagent' : 'subagents'}
+                          {g.waiting ? `, ${g.waiting} waiting` : ''}{g.rootWaiting ? ', top thread waiting' : ''}
+                        </span>
+                        {/* On a phone the same counts, shorter, so the line still shows them. */}
+                        <span className="op-family-short">{kids}{g.waiting || g.rootWaiting ? ` · ${g.waiting + (g.rootWaiting ? 1 : 0)} waiting` : ''}</span>
                       </span>
                     </button>
                   )}
@@ -882,7 +886,7 @@ function WhyPanel({ threadId, listed, descendants, presets, titles, go, onOpen, 
                 {i + 1}
               </span>
               <div>
-                <div className="op-h3">{s.title}</div>
+                <div className="op-h3" data-redact>{s.title}</div>
                 <div className="op-small">{s.body}</div>
               </div>
             </li>
@@ -1069,11 +1073,11 @@ function FocusPanel({ row, parent, machine, live, now, focusOnMount, onOpen, onB
         <span className="op-focus-eyebrow">{waiting ? 'Needs attention' : 'Selected thread'}</span>
         <Pill tone={word.tone}>{word.text}</Pill>
       </div>
-      <h2 id="op-focus-h" ref={title} tabIndex={-1} className="op-focus-title" title={row.title ?? undefined}>
+      <h2 id="op-focus-h" ref={title} tabIndex={-1} className="op-focus-title" title={row.title ?? undefined} data-redact>
         {name}
       </h2>
       <p className="op-focus-by">
-        {row.parentThreadId ? `Subagent of ${shortTitle(parent) ?? 'a thread outside this list'}` : 'Top-level thread'} · {machine}
+        <span data-redact>{row.parentThreadId ? `Subagent of ${shortTitle(parent) ?? 'a thread outside this list'}` : 'Top-level thread'}</span> · {machine}
         {row.updatedAt ? ` · active ${now - row.updatedAt < 60_000 ? 'just now' : `${forWords(now - row.updatedAt)} ago`}` : ''}
       </p>
       {reason && <p className="op-focus-reason">{reason}</p>}

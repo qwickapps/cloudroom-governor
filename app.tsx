@@ -225,9 +225,9 @@ function Shell({ subPath, parts }: { subPath: string; parts: OpParts }) {
         <div className="op-footer-wrap">
           <BrandFooter product={OPTIMUS} onLegal={(d) => go(d)} />
         </div>
+        <FloatingFeedback />
+        <StarPrompt />
       </div>
-      <FloatingFeedback />
-      <StarPrompt />
       <OptimusAsk
         go={go}
         machineId={askMachine ?? (route.tab === 'machines' ? route.rest : null)}

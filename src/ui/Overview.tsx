@@ -437,7 +437,7 @@ function WaitingRow({ t, go }: { t: ThreadRow; go: Go }) {
   return (
     <div className="op-list-row">
       <div className="op-grow">
-        <div className="op-h3 op-ellipsis">{shortTitle(t.title) ?? 'Untitled thread'}</div>
+        <div className="op-h3 op-ellipsis" data-redact>{shortTitle(t.title) ?? 'Untitled thread'}</div>
         <div className="op-small">
           {t.preset ? `${t.preset} preset · ` : ''}
           {t.stuck ? 'Stuck, not waiting for capacity · ' : t.retry ? 'Switch refused, asking again · ' : ''}

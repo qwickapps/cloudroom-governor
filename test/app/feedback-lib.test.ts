@@ -50,6 +50,20 @@ describe('capture helpers', () => {
     expect(privateRects().length).toBe(4 - 1); // the public paragraph is not private
   });
 
+  it('every place the page shows a thread title is marked private, so a picture covers it by default', async () => {
+    const { readFileSync } = await import('node:fs');
+    const need: [string, RegExp][] = [
+      ['src/ui/Threads.tsx', /<div className="op-h3" data-redact>\{name\}<\/div>/], // the attention rows
+      ['src/ui/Threads.tsx', /className="op-focus-title"[^>]*data-redact/], // the selected thread's title
+      ['src/ui/Threads.tsx', /<div className="op-h3" data-redact>\{s\.title\}<\/div>/],
+      ['src/ui/Overview.tsx', /op-ellipsis" data-redact>/],
+      ['src/ui/ChangeCard.tsx', /<div data-redact>\s*<ChangeLines/],
+      ['src/ui/OptimusAsk.tsx', /<caption[^>]*data-redact>/],
+      ['src/ui/Logs.tsx', /className="op-link" data-redact/],
+    ];
+    for (const [f, re] of need) expect(readFileSync(f, 'utf8'), `${f} ${re}`).toMatch(re);
+  });
+
   it('pointing: Enter picks the highlighted element, arrows move it, Escape cancels, and the layer is always removed', async () => {
     document.body.innerHTML = '<main><section id="a"><p id="p1">one</p><p id="p2">two</p></section></main>';
     for (const el of document.querySelectorAll('main, main *')) (el as HTMLElement).getBoundingClientRect = () => ({ left: 5, top: 5, width: 50, height: 20 }) as DOMRect;

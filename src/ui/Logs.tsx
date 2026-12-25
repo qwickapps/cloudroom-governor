@@ -215,7 +215,7 @@ export function Logs({ go, thread }: { go: Go; thread: string | null }) {
                     </td>
                     <td>
                       {e.thread_id ? (
-                        <button type="button" className="op-link" style={{ fontSize: 13, textAlign: 'left' }} onClick={() => go(`threads/${encodeURIComponent(e.thread_id!)}`)}>
+                        <button type="button" className="op-link" data-redact style={{ fontSize: 13, textAlign: 'left' }} onClick={() => go(`threads/${encodeURIComponent(e.thread_id!)}`)}>
                           {shortTitle(e.title) ?? 'A thread'}
                         </button>
                       ) : (

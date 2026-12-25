@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **A folded Family is exactly one compact line.** The line carries the family name, its most urgent state and its counts (short form on narrow screens); the parent card and every descendant, including waiting, running and the selected thread, are hidden. Live refreshes never unfold it; opening it restores the family.
+- **Floating Send feedback button on every page.** It replaces the footer report link. The bug/feature form fills in the safe current view, filters, version and coarse browser details, each removable. Optional element or page picture with highlight, automatic cover over thread names and contents, preview, remove and cancel; without capture you can attach a file or send text only. You read the exact text and see where it goes before the Open button works. Nothing is sent by Optimus itself and no new service is used.
+- **One-time Star on GitHub offer.** After a first useful success (a change applied, or a usage reset marked used), a small dismissible note links to the official repo. Not now, Don't ask again (permanent) and the link are the only actions; nothing is starred automatically.
 - **A folded Family is its header and counts only.** A folded family used to keep showing its top thread and every waiting subagent with their Open buttons, a half-folded block you could still Tab into. Now a folded family shows nothing under its header (the counts, and how many wait, stay on it), the choice survives a page refresh, and Back to the list from a thread inside a folded family lands on that family's header. (Ships with the fix for #55.)
 
 ## 1.1.3

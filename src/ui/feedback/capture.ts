@@ -144,8 +144,12 @@ export function pickElement(root: HTMLElement = document.body): Promise<Element 
       done(under(e.clientX, e.clientY) ?? current);
     };
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') return void done(null);
-      if (e.key === 'Enter') return void done(current);
+      if (e.key === 'Escape' || e.key === 'Enter') {
+        // The key is ours: the browser's own Escape handling must not reach a form that is opened again right after.
+        e.preventDefault();
+        e.stopPropagation();
+        return void done(e.key === 'Escape' ? null : current);
+      }
       const cur = current ?? document.querySelector('main') ?? root;
       const next = e.key === 'ArrowUp' ? cur.parentElement : e.key === 'ArrowDown' ? cur.firstElementChild : e.key === 'ArrowLeft' ? cur.previousElementSibling : e.key === 'ArrowRight' ? cur.nextElementSibling : undefined;
       if (next === undefined) return;

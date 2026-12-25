@@ -117,6 +117,7 @@ export function FloatingFeedback(p: FloatingFeedbackProps) {
     dialog.current?.close();
     setBusy('pick');
     const el = await pickElement();
+    await new Promise((r) => setTimeout(r, 60)); // after the key that ended the pointing has finished: it must not close the form we open now
     if (!el) { setBusy(null); show(); setSaid('Pointing cancelled. Nothing was captured.'); return; }
     const r = el.getBoundingClientRect();
     const picked = { text: describeElement(el), rect: { x: r.left, y: r.top, w: r.width, h: r.height } };

@@ -134,7 +134,9 @@ export function ChangeCard({ change, onDone, onAdjust, compact = false, readback
             {whoText(change)} · {when(change.at)}
           </span>
         </div>
-        <ChangeLines lines={change.lines} />
+        <div data-redact>
+          <ChangeLines lines={change.lines} />
+        </div>
       </div>
       {!compact && change.status === 'proposed' && change.forecast && <ForecastView forecast={change.forecast} />}
       {change.note && <p className="op-small">{change.note}</p>}
