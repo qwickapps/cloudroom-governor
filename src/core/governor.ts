@@ -328,6 +328,40 @@ export class GovernorCore {
     if (count === 1) this.event('reroute_failed', { thread_id: input.threadId, priority, detail: `to ${laneName(target)}: ${msg(err)}` });
   }
 
+  // ---------------------------------------------------------------- moved, but the message keeps its model
+
+  /**
+   * The lane a thread was last moved to, while the queued message still asks for another one. The checkpoint cannot rewrite a message's model and
+   * Cloudroom cannot change a queued message's model, so moving again changes nothing: it ran every few seconds and never started (Dec 25).
+   */
+  private movedTo = new Map<string, { target: string; count: number; lastAt: number }>();
+  /** Threads whose hold is about their own message, not about room: they are never "earlier work" for anyone else. */
+  private offQueue = new Set<string>();
+
+  /** Whether this thread was already moved to this lane for the message it is still asking with. */
+  private wasMoved(threadId: string, target: Lane, now: number): boolean {
+    const r = this.movedTo.get(threadId);
+    return !!r && r.target === `${target.provider}:${target.model}` && now - r.lastAt < 10 * 60_000;
+  }
+
+  /** The hold for a thread already moved to this lane whose message still asks for another, or null when it has not been. */
+  private movedAlready(input: DispatchInput, priority: Priority, target: Lane, waiter: WaiterRow, now: number): Decision | null {
+    const r = this.movedTo.get(input.threadId);
+    if (!r || !this.wasMoved(input.threadId, target, now)) return null;
+    r.count += 1;
+    r.lastAt = now;
+    const delay = [5_000, 15_000, 60_000, 300_000][Math.min(r.count - 2, 3)]!;
+    const asked = laneName({ provider: input.providerId, model: input.model });
+    this.offQueue.add(input.threadId);
+    return this.hold(waiter, `remove it and send it again: the thread is set to ${laneName(target)}, this queued message asks for ${asked} and Cloudroom cannot change it`, now + delay, now);
+  }
+
+  /** The thread was just moved: its queued message is not ahead of anyone while it may still ask for its old model. */
+  private noteMoved(threadId: string, target: Lane, now: number): void {
+    this.movedTo.set(threadId, { target: `${target.provider}:${target.model}`, count: 1, lastAt: now });
+    this.offQueue.add(threadId);
+  }
+
   // ---------------------------------------------------------------- dispatch checkpoint
 
   /**
@@ -355,6 +389,7 @@ export class GovernorCore {
 
   private async decideNow(input: DispatchInput): Promise<Decision> {
     const now = this.clock.now();
+    this.offQueue.delete(input.threadId); // set again below only if this ask is still about the message itself
     const settings = this.settings();
     if (input.permissionMode) this.permissionModes.set(input.threadId, input.permissionMode);
     const src = sourceOf(input.providerId, input.model);
@@ -645,7 +680,8 @@ export class GovernorCore {
     if (!candidates.length) return undefined;
     const enabled = listPolicies(this.db, { enabledOnly: true });
     for (const w of candidates) {
-      if (!w.c_provider) continue;
+      // A thread held over its own message (just moved, or asking for a model its preset dropped) can't start as it is: it is ahead of nobody.
+      if (!w.c_provider || this.offQueue.has(w.thread_id)) continue;
       const theirs = this.policiesFor(w.c_provider, w.c_model, enabled);
       if (!theirs.some((p) => p.id === policy.id)) continue;
       if (theirs.every((p) => allows(admit(p, this.load(p, now, settings, w.c_host), now), w.priority))) return w;
@@ -695,6 +731,7 @@ export class GovernorCore {
         .run(threadId, primary.id, role, now);
       this.removeWaiter(threadId);
     })();
+    this.movedTo.delete(threadId); // the thread ran: a later move is a new one
     this.event('admitted', { policy_id: primary.id, thread_id: threadId, priority, detail: policies.length > 1 ? `counts against ${policies.map((p) => p.id).join(', ')}` : null });
   }
 
@@ -799,6 +836,8 @@ export class GovernorCore {
       return null;
     }
     target = pick;
+    // Already moved there for this message, which still asks for its own lane: it waits for room on that lane like any other, and is not moved again.
+    if (this.wasMoved(input.threadId, target, now)) return null;
     // a move Cloudroom refused is not asked again before its time (it ran at every check before)
     if (this.moveWaits(input.threadId, target, now)) return null;
     try {
@@ -808,6 +847,7 @@ export class GovernorCore {
       return null;
     }
     this.refusedMoves.delete(input.threadId);
+    this.noteMoved(input.threadId, target, now);
     // Its next start comes on the new lane: until then it must not hold up work on the old one.
     this.db.prepare(`UPDATE thread_class SET provider = ?, model = ? WHERE thread_id = ?`).run(target.provider, target.model, input.threadId);
     const back = sameLane(target, home);
@@ -951,6 +991,11 @@ export class GovernorCore {
       return null;
     }
     target = pick;
+    if (this.wasMoved(input.threadId, target, now)) {
+      // A lane the preset lists takes its normal checks where it is. An unlisted one can never start this message: it says so and holds nobody up.
+      if (here) return null;
+      return this.movedAlready(input, priority, target, waiter, now)!;
+    }
     if (this.moveWaits(input.threadId, target, now)) return null;
     try {
       await this.port.updateThread(input.threadId, target.provider, target.model, preset.effort);
@@ -959,6 +1004,7 @@ export class GovernorCore {
       return null;
     }
     this.refusedMoves.delete(input.threadId);
+    this.noteMoved(input.threadId, target, now);
     // Its next start comes on the new lane: until then it must not hold up work on the old one.
     this.db.prepare(`UPDATE thread_class SET provider = ?, model = ? WHERE thread_id = ?`).run(target.provider, target.model, input.threadId);
     if (sameLane(target, first)) {
@@ -1348,6 +1394,8 @@ export class GovernorCore {
     }
     if (opts.gone) {
       this.refusedMoves.delete(threadId);
+      this.movedTo.delete(threadId);
+      this.offQueue.delete(threadId);
       // A thread that is gone can't finish a provider's try; let another turn try it.
       this.db.prepare(`UPDATE provider_health SET trial_thread = NULL, trial_until = 0 WHERE trial_thread = ?`).run(threadId);
       this.db.transaction(() => {
