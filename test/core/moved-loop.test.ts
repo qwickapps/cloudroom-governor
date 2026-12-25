@@ -102,4 +102,26 @@ describe('a queued message whose model its preset no longer lists', () => {
     expect(w.cloud.tried).toBe(1);
     expect(d.action === 'wait' && d.reason).toMatch(/remove it and send it again/);
   });
+
+  it('stays put for an hour of asking: still one move, never moved again while it is being asked', async () => {
+    const w = await fleet();
+    w.core.setThreadPreset('lead', 'leader');
+    await askForAWhile(w, 'lead', 720);
+    expect(w.cloud.tried).toBe(1);
+  });
+
+  it('when Cloudroom refuses the switch (first message still waiting), a dropped model never starts, and it holds nobody up', async () => {
+    const w = await fleet();
+    upsertPolicy(w.db, { id: 'claude-code', max_concurrent: 2 }, w.clock.t);
+    w.core.setThreadPreset('lead', 'leader');
+    w.cloud.failUpdate = true;
+    w.cloud.failWith = 'HTTP 409: Wait until the agent finishes, then switch.';
+    const out = await askForAWhile(w, 'lead', 30);
+    expect(out.every((d) => d.action === 'wait')).toBe(true);
+    const last = out.at(-1)!;
+    if (last.action === 'wait') expect(last.reason).toMatch(/remove it and send it again.*is not on its .* preset/);
+    expect(w.cloud.tried).toBeLessThanOrEqual(3); // asked again after 1 and 5 minutes, not at every check
+    const later = await w.core.decide(msg('later', 'claude-sonnet-5-6'));
+    expect(later.action).toBe('proceed');
+  });
 });
