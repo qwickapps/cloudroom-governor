@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **The dispatch checkpoint always answers before Cloudroom's 10 s limit.** Under load, starts queued behind one slow Cloudroom call and failed with "did not decide within 10000ms" and no `sendAt`, stranding the work. Optimus now defers a decision still running (or failing for a temporary reason: timeout, connection, HTTP 409/5xx) with a short jittered `sendAt` that backs off from 5 s to 60 s, never lets it through unchecked, and joins a repeat ask for the same thread to the decision already running, so nothing runs twice. Work no route or paid budget governs is let through only after five deferrals in a row; governed work keeps waiting. Calls to Cloudroom on the decision path now give up after 4 s (reads) or 8 s (changes). Held messages are re-asked once when Optimus starts, so a restart recovers rows an earlier timeout left queued.
 - **A folded Family is its header and counts only.** A folded family used to keep showing its top thread and every waiting subagent with their Open buttons, a half-folded block you could still Tab into. Now a folded family shows nothing under its header (the counts, and how many wait, stay on it), the choice survives a page refresh, and Back to the list from a thread inside a folded family lands on that family's header. (Ships with the fix for #55.)
 
 ## 1.1.3
