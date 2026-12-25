@@ -1405,7 +1405,8 @@ export class GovernorCore {
       // The budget level steps down only after a few readings in a row (hysteresis against a flickering reading). A confirmed reset is not
       // flicker: drop the latch so the next step takes the level the new reading gives, instead of holding the old one for another few polls.
       // Only for a window that is this policy's: an account-wide one, or a model's own window the policy's models match.
-      const mine = nearLimit.some((w) => w.model === null || globMatch(p.model_pattern, w.model));
+      // The same rule quotaView reads windows by: an account-wide window is every policy's, a model's own window only a policy that names those models (not '*').
+      const mine = nearLimit.some((w) => w.model === null || (p.model_pattern !== '*' && globMatch(p.model_pattern, w.model)));
       if (mine && this.db.prepare(`DELETE FROM budget_levels WHERE policy_id = ? AND level > 0`).run(p.id).changes > 0) lifted++;
       const st = this.db.prepare(`SELECT provider_hold_until, provider_hold_reason FROM model_state WHERE policy_id = ?`).get(p.id) as { provider_hold_until: number; provider_hold_reason: string | null } | undefined;
       if (!st || st.provider_hold_until <= now || st.provider_hold_reason !== 'rate limited') continue;
@@ -2159,7 +2160,10 @@ export class GovernorCore {
       const known = this.db.prepare(`SELECT status FROM quota_state WHERE provider = ?`).get(account) as { status: string } | undefined;
       if (reading.status !== 'ok' && !bound.has(provider) && !known) continue;
       const before = this.windowSnapshot(account);
-      const { burn, dropped, fell } = recordQuota(this.db, account, reading, now, s, this.resetDeclaredUsed(account, now));
+      const declared = this.resetDeclaredUsed(account, now);
+      const { burn, dropped, fell } = recordQuota(this.db, account, reading, now, s, declared);
+      // The person's word covers the first fall it explains. Later readings (a stale snapshot, a flap) are judged by the usual three reads.
+      if (declared && fell.length) this.resetDeclaredAt.delete(account);
       // Its usage fell within the same window: the account's available reset was used.
       const reset = dropped.length ? openReset(s, account, now) : null;
       if (reset) {

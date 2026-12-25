@@ -224,10 +224,12 @@ describe('guards found in review of fa90b30', () => {
     expect(wk.accepted_pct).toBe(46); // still waiting for three reads
   });
 
-  it("a reset of one model's window releases the budget level of the policy whose models match it, not another model's policy", async () => {
+  it("a reset of one model's window releases the budget level of the policy that names those models, not another model's policy and not the '*' policy", async () => {
     const t = await morning();
     upsertPolicy(t.db, { id: 'claude-y', provider: 'claude-code', model_pattern: 'claude-y*', quota_provider: 'claude-code', max_concurrent: 4 } as never, t.clock.t);
     t.db.prepare(`INSERT OR REPLACE INTO budget_levels (policy_id, level, below) VALUES ('claude-y', 2, 0)`).run();
+    upsertPolicy(t.db, { id: 'claude-xs', provider: 'claude-code', model_pattern: 'claude-x*', quota_provider: 'claude-code', max_concurrent: 4 } as never, t.clock.t);
+    t.db.prepare(`INSERT OR REPLACE INTO budget_levels (policy_id, level, below) VALUES ('claude-xs', 2, 0)`).run();
     t.db.prepare(`INSERT OR REPLACE INTO budget_levels (policy_id, level, below) VALUES ('claude-code', 2, 0)`).run();
     t.clock.advance(MIN);
     declare(t.db, t.clock.t, t.core);
@@ -242,6 +244,31 @@ describe('guards found in review of fa90b30', () => {
     await t.core.pollQuotas(t.clock.t, undefined, true);
     const level = (id: string) => (t.db.prepare(`SELECT COUNT(*) AS n FROM budget_levels WHERE policy_id = ? AND level > 0`).get(id) as { n: number }).n;
     expect(level('claude-y')).toBe(1); // another model's policy keeps its latch
-    expect(level('claude-code')).toBe(0); // the policy for every claude model follows the window it reads
+    expect(level('claude-xs')).toBe(0); // the policy that names claude-x follows its window
+    expect(level('claude-code')).toBe(1); // the '*' policy reads account-wide windows only, as quotaView does
+  });
+});
+
+describe('guards found in review of b248e75', () => {
+  it("the person's word covers the first fall only: a stale snapshot and a flap afterwards need the usual three reads, so a new throttle is not lifted", async () => {
+    const t = await morning();
+    t.clock.advance(MIN);
+    declare(t.db, t.clock.t, t.core);
+    t.cloud.quota.set('claude-code', read(0, t.sessionEnd, 1, t.weekEnd)); // the reset reading, same window end as the old hold
+    await t.core.pollQuotas(t.clock.t, undefined, true);
+    expect(events(t.db, 'provider_hold_lifted')).toHaveLength(1);
+    t.clock.advance(MIN);
+    t.core.rateLimited('t', [{ status: 'blocked', resetsAtMs: t.sessionEnd }]); // a real new throttle
+    expect(holdUntil(t.db)).toBe(t.sessionEnd);
+    t.clock.advance(MIN);
+    t.cloud.quota.set('claude-code', read(95, t.sessionEnd, 1, t.weekEnd)); // a stale pre-reset snapshot: a rise
+    await t.core.pollQuotas(t.clock.t, undefined, true);
+    t.clock.advance(MIN);
+    t.cloud.quota.set('claude-code', read(0, t.sessionEnd, 1, t.weekEnd)); // the real reading again: one read, not three
+    await t.core.pollQuotas(t.clock.t, undefined, true);
+    expect(events(t.db, 'provider_hold_lifted')).toHaveLength(1); // still only the first
+    expect(holdUntil(t.db)).toBe(t.sessionEnd);
+    const acc = (t.db.prepare(`SELECT accepted_pct FROM quota_window_state WHERE provider = 'claude-code' AND label = '5h'`).get() as { accepted_pct: number }).accepted_pct;
+    expect(acc).toBe(95); // the lone low reading is waiting for confirmation
   });
 });
