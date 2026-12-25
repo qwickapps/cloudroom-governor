@@ -161,6 +161,8 @@ export interface FellWindow {
   /** The reset time of the window before, and of the reading now. */
   prevResetsAt: number | null;
   resetsAt: number | null;
+  /** The model the window is for (a model-only window), or null for an account-wide one. */
+  model: string | null;
 }
 
 /**
@@ -228,7 +230,7 @@ export function recordQuota(db: DB, provider: string, reading: QuotaReading, now
       }
       if (accept) {
         if (st.accepted_pct !== null && w.usedPercent < st.accepted_pct - s.drop_confirm_points) {
-          fell.push({ label: w.label, from: st.accepted_pct, to: w.usedPercent, prevResetsAt: st.accepted_resets_at, resetsAt: w.resetsAt });
+          fell.push({ label: w.label, from: st.accepted_pct, to: w.usedPercent, prevResetsAt: st.accepted_resets_at, resetsAt: w.resetsAt, model: w.model ?? null });
         }
         // A new window (later reset) starts with no pace hold.
         if (st.accepted_resets_at !== null && w.resetsAt !== null && w.resetsAt > st.accepted_resets_at) {

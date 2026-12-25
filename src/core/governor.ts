@@ -1371,10 +1371,18 @@ export class GovernorCore {
 
   // ---------------------------------------------------------------- recovery
 
-  /** The person said this account's usage reset was used within the last 15 minutes: a fall in its windows is expected, not noise. */
+  /** When the person last marked this account's usage reset used on the page (this process). A reset noticed in the readings is not that. */
+  private resetDeclaredAt = new Map<string, number>();
+
+  /** The person marked the account's usage reset used: a fall in its windows over the next 15 minutes is expected, not noise. */
+  noteResetDeclared(account: string, now = this.clock.now()): void {
+    this.resetDeclaredAt.set(account, now);
+  }
+
   private resetDeclaredUsed(account: string, now: number): boolean {
     if (account.includes('@')) return false; // an account read per machine is judged by its own readings
-    return this.settings().usage_resets.some((r) => r.account === account && r.usedAt !== null && now - r.usedAt <= 15 * 60_000 && r.usedAt <= now);
+    const at = this.resetDeclaredAt.get(account);
+    return at !== undefined && at <= now && now - at <= 15 * 60_000;
   }
 
   /**
@@ -1396,7 +1404,9 @@ export class GovernorCore {
       if (this.quotaProviderFor(p) !== account) continue;
       // The budget level steps down only after a few readings in a row (hysteresis against a flickering reading). A confirmed reset is not
       // flicker: drop the latch so the next step takes the level the new reading gives, instead of holding the old one for another few polls.
-      if (this.db.prepare(`DELETE FROM budget_levels WHERE policy_id = ? AND level > 0`).run(p.id).changes > 0) lifted++;
+      // Only for a window that is this policy's: an account-wide one, or a model's own window the policy's models match.
+      const mine = nearLimit.some((w) => w.model === null || globMatch(p.model_pattern, w.model));
+      if (mine && this.db.prepare(`DELETE FROM budget_levels WHERE policy_id = ? AND level > 0`).run(p.id).changes > 0) lifted++;
       const st = this.db.prepare(`SELECT provider_hold_until, provider_hold_reason FROM model_state WHERE policy_id = ?`).get(p.id) as { provider_hold_until: number; provider_hold_reason: string | null } | undefined;
       if (!st || st.provider_hold_until <= now || st.provider_hold_reason !== 'rate limited') continue;
       // The hold ends when the window that blocked ended, so that window's old reset time is the hold's end (a minute of slack).

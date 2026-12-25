@@ -85,7 +85,7 @@ interface Row {
 function fmtItem(v: unknown): string {
   if (v !== null && typeof v === 'object') {
     const r = v as { account?: unknown; expiresAt?: unknown; usedAt?: unknown };
-    if (typeof r.account === 'string' && typeof r.expiresAt === 'number') return `${r.account}, expires ${new Date(r.expiresAt).toISOString().slice(0, 10)}${r.usedAt ? ', used' : ''}`;
+    if (typeof r.account === 'string' && typeof r.expiresAt === 'number') return `${r.account}, expires ${Number.isFinite(r.expiresAt) && Math.abs(r.expiresAt) < 8.64e15 ? new Date(r.expiresAt).toISOString().slice(0, 10) : 'never'}${r.usedAt ? ', used' : ''}`;
     return JSON.stringify(v);
   }
   return String(v);
