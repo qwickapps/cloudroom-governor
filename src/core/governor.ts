@@ -1739,11 +1739,13 @@ export class GovernorCore {
     endKeyTurn(this.db, threadId, this.clock.now());
     if (lease) {
       await this.readTokens(threadId);
+      // Its status as it is now: the governor may have started stopping it while tokens were being read, and that pause is still owed.
+      const was = this.lease(threadId)?.status ?? lease.status;
       this.release(lease, why);
       // A turn the governor did not stop (it ended on its own, or a person stopped it) is not a pause to undo: drop any older pending resume.
-      if (lease.status === 'running') this.db.prepare(`DELETE FROM resume_pending WHERE thread_id = ?`).run(threadId);
+      if (was === 'running') this.db.prepare(`DELETE FROM resume_pending WHERE thread_id = ?`).run(threadId);
       // A turn that ran and ended normally: its provider works.
-      if (why === 'thread idle' && lease.status === 'running') {
+      if (why === 'thread idle' && was === 'running') {
         this.providerWorks(threadId);
         await this.noteOutcomeCompleted(threadId);
       }
@@ -1781,15 +1783,18 @@ export class GovernorCore {
       return;
     }
     this.resumeHoldNoted.delete(threadId);
+    // Claim the row before sending: the idle event and the control loop can reach this together, and only the one that took the row sends.
+    if (this.db.prepare(`DELETE FROM resume_pending WHERE thread_id = ?`).run(threadId).changes === 0) return;
     try {
       // Each pause gets its own text: Cloudroom holds a message identical to one that already ran five times, which would strand the sixth resume.
       await this.port.sendMessage(threadId, `${this.settings().resume_message}\n\n(Paused at ${new Date(pending.requested_at).toISOString()}.)`);
     } catch (err) {
+      // The row goes back so the control loop tries again, and the thread is never left stopped.
+      this.db.prepare(`INSERT OR IGNORE INTO resume_pending (thread_id, requested_at) VALUES (?, ?)`).run(threadId, pending.requested_at);
       this.log('warn', `resuming ${threadId} failed: ${msg(err)}`);
       this.event('resume_failed', { thread_id: threadId, detail: `${msg(err)}; will try again` });
       return;
     }
-    this.db.prepare(`DELETE FROM resume_pending WHERE thread_id = ?`).run(threadId);
     this.event('resumed', { thread_id: threadId, detail: 'asked to carry on; waits for a slot' });
   }
 

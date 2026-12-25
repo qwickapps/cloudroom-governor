@@ -144,6 +144,58 @@ describe('simultaneous manual and automatic stops, and a resume text of its own'
   });
 });
 
+describe('races between the idle event and the control loop', () => {
+  it('two passes at one pending resume send it once, even while the send is in flight', async () => {
+    const { core, cloud, clock } = await atHardStop();
+    cloud.quota.set('claude-code', week(5, clock.t + 5 * HOUR));
+    await core.pollQuotas(clock.t, undefined, true);
+    const send = cloud.sendMessage.bind(cloud);
+    cloud.sendMessage = async (id: string, text: string) => {
+      await new Promise((r) => setTimeout(r, 20));
+      return send(id, text);
+    };
+    await Promise.all([core.threadEnded('w1', 'stopped (idle)'), core.tick()]);
+    expect(resumes(cloud, 'w1')).toHaveLength(1);
+  });
+
+  it('a failed send puts the pending resume back for the next pass', async () => {
+    const { core, cloud, clock, db } = await atHardStop();
+    cloud.quota.set('claude-code', week(5, clock.t + 5 * HOUR));
+    await core.pollQuotas(clock.t, undefined, true);
+    const send = cloud.sendMessage.bind(cloud);
+    cloud.sendMessage = async () => {
+      throw new Error('boom');
+    };
+    await core.threadEnded('w1', 'stopped (idle)');
+    expect((db.prepare(`SELECT COUNT(*) AS n FROM resume_pending WHERE thread_id = 'w1'`).get() as { n: number }).n).toBe(1);
+    cloud.sendMessage = send;
+    await core.tick();
+    expect(resumes(cloud, 'w1')).toHaveLength(1);
+  });
+
+  it('a governor stop that begins while the end of the turn is still reading tokens keeps its pending resume', async () => {
+    const { core, cloud, clock, db } = setup();
+    cloud.quota.set('claude-code', week(10, clock.t + 2 * HOUR));
+    await core.pollQuotas(clock.t, undefined, true);
+    expect((await core.decide(cl('w', P2))).action).toBe('proceed');
+    const victim = db.prepare(`SELECT * FROM leases WHERE thread_id = 'w'`).get();
+    const internals = core as unknown as { readTokens(id: string): Promise<void>; stopForPreemption(v: unknown, f: string, s: unknown, n: number, p: string): Promise<void> };
+    const read = internals.readTokens.bind(core);
+    let first = true;
+    internals.readTokens = async (id: string) => {
+      if (first) {
+        first = false;
+        await internals.stopForPreemption(victim, 'the hard stop', core.settings(), clock.t, 'claude-code'); // lands during the awaited read
+      }
+      return read(id);
+    };
+    cloud.quota.set('claude-code', week(5, clock.t + 5 * HOUR));
+    await core.pollQuotas(clock.t, undefined, true);
+    await core.threadEnded('w', 'stopped (idle)');
+    expect(resumes(cloud, 'w')).toHaveLength(1); // the pause the governor owed was not lost
+  });
+});
+
 describe('a stop by hand cancels a stale resume', () => {
   it('a turn that ends on its own or by hand drops the pending resume, so it is never sent', async () => {
     const { core, cloud, clock, db } = await atHardStop();
