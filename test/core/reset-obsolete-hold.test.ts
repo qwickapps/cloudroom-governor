@@ -165,3 +165,44 @@ describe('real throttles and unrelated limits stay', () => {
     expect(getSettings(t.db).usage_resets[0]!.usedAt).not.toBeNull();
   });
 });
+
+describe('guards found in review of 78b52af', () => {
+  it('a declared reset and a one-reading dip (95 to 88) is noise: the hold and the budget level stay', async () => {
+    const t = await morning();
+    t.clock.advance(MIN);
+    declare(t.db, t.clock.t);
+    const level = () => (t.db.prepare(`SELECT COUNT(*) AS n FROM budget_levels WHERE policy_id = 'claude-code' AND level > 0`).get() as { n: number }).n;
+    const before = level();
+    t.cloud.quota.set('claude-code', read(88, t.sessionEnd, 46, t.weekEnd));
+    await t.core.pollQuotas(t.clock.t, undefined, true);
+    expect(events(t.db, 'provider_hold_lifted')).toHaveLength(0);
+    expect(holdUntil(t.db)).toBe(t.sessionEnd);
+    expect(level()).toBe(before);
+  });
+
+  it('a declared reset is accepted at once only for the shared account, not an account read per machine', async () => {
+    const t = await morning();
+    declare(t.db, t.clock.t);
+    const c = t.core as unknown as { resetDeclaredUsed(a: string, n: number): boolean };
+    expect(c.resetDeclaredUsed('claude-code', t.clock.t)).toBe(true);
+    expect(c.resetDeclaredUsed('claude-code@host_x', t.clock.t)).toBe(false);
+    expect(c.resetDeclaredUsed('claude-code', t.clock.t + 16 * MIN)).toBe(false); // older than 15 minutes
+  });
+
+  it('two polls at once run one after the other, so one reading is never half-processed twice', async () => {
+    const t = await morning();
+    const log: string[] = [];
+    const original = t.cloud.usageLimits.bind(t.cloud);
+    t.cloud.usageLimits = async (...a: Parameters<typeof original>) => {
+      log.push('start');
+      await new Promise((r) => setTimeout(r, 15));
+      const out = await original(...a);
+      log.push('end');
+      return out;
+    };
+    t.clock.advance(MIN);
+    await Promise.all([t.core.pollQuotas(t.clock.t, undefined, true), t.core.pollQuotas(t.clock.t, undefined, true)]);
+    expect(log.filter((x) => x === 'start').length).toBe(log.filter((x) => x === 'end').length);
+    for (let i = 0; i + 1 < log.length; i += 2) expect([log[i], log[i + 1]]).toEqual(['start', 'end']); // never start, start
+  });
+});

@@ -1373,8 +1373,8 @@ export class GovernorCore {
 
   /** The person said this account's usage reset was used within the last 15 minutes: a fall in its windows is expected, not noise. */
   private resetDeclaredUsed(account: string, now: number): boolean {
-    const base = account.split('@')[0];
-    return this.settings().usage_resets.some((r) => (r.account === account || r.account === base) && r.usedAt !== null && now - r.usedAt <= 15 * 60_000 && r.usedAt <= now);
+    if (account.includes('@')) return false; // an account read per machine is judged by its own readings
+    return this.settings().usage_resets.some((r) => r.account === account && r.usedAt !== null && now - r.usedAt <= 15 * 60_000 && r.usedAt <= now);
   }
 
   /**
@@ -1386,7 +1386,8 @@ export class GovernorCore {
    */
   private async liftObsoleteHolds(account: string, fell: FellWindow[], now: number): Promise<void> {
     if (account.includes('@')) return;
-    const nearLimit = fell.filter((w) => w.from >= 90 && w.to < 99.5);
+    // A reset-sized fall: from near the limit, by at least 30 points, to no more than 70%. A one-reading dip of a few points is noise, not a reset.
+    const nearLimit = fell.filter((w) => w.from >= 90 && w.from - w.to >= 30 && w.to <= 70);
     if (!nearLimit.length) return;
     // No window of the account is still at its limit.
     if ([...this.windowSnapshot(account).values()].some((w) => w.pct >= 99.5)) return;
@@ -2050,6 +2051,15 @@ export class GovernorCore {
    * and step each policy's budget level.
    */
   async pollQuotas(now = this.clock.now(), s = this.settings(), force = false): Promise<void> {
+    // One poll at a time: the control loop and a person marking a reset used (which reads at once) must not both be mid-way through the same reading.
+    const run = this.pollChain.then(() => this.pollQuotasNow(Math.max(now, this.lastQuotaPoll), s, force));
+    this.pollChain = run.catch(() => undefined);
+    return run;
+  }
+
+  private pollChain: Promise<void> = Promise.resolve();
+
+  private async pollQuotasNow(now: number, s: GovernorSettings, force: boolean): Promise<void> {
     if (!force && !this.pollSoon && now - this.lastQuotaPoll < s.quota_poll_ms) return;
     this.pollSoon = false;
     const since = this.lastQuotaPoll;
