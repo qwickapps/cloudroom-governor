@@ -56,7 +56,7 @@ async function load(o: { complete?: 'propose' | 'reply' | null } = {}) {
       system: { providerStates: () => ({ providers: ['opencode', 'codex'].map((providerId) => ({ providerId, status: 'ready' })) }), usageLimits: () => ({}) } as never,
     },
   });
-  await createPlugin({ clock: new FakeClock(), complete, seedPolicies: TEST_POLICIES })(host.bb);
+  await createPlugin({ clock: new FakeClock(), complete, seedPolicies: TEST_POLICIES, hostRoom: null })(host.bb);
   // Wall E Lead ran once, in full permission, on a model picked by hand; it is idle now.
   const hook = host.harness.registrations.hooks['message.dispatch']!;
   await hook(

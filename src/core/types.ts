@@ -138,6 +138,8 @@ export type EventKind =
   | 'stall_escalated'
   | 'stall_left'
   | 'director_stalled'
+  | 'host_busy'
+  | 'host_ok'
   | 'provider_down'
   | 'provider_up';
 

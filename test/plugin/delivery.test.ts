@@ -76,7 +76,7 @@ async function harness() {
   host.bb.experimental_hooks.recheck = (async () => {
     rechecks++;
   }) as never;
-  await createPlugin({ clock, seedPolicies: TEST_POLICIES })(host.bb);
+  await createPlugin({ clock, seedPolicies: TEST_POLICIES, hostRoom: null })(host.bb);
   const hook = host.harness.registrations.hooks['message.dispatch']!;
 
   /** Dispatch one queued message the way Cloudroom drains it. */

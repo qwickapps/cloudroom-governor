@@ -71,7 +71,7 @@ async function load(o: { preset?: string; spread?: string; usage?: boolean | 'er
       } as never,
     },
   });
-  await createPlugin({ clock, complete: null, seedPolicies: TEST_POLICIES })(host.bb);
+  await createPlugin({ clock, complete: null, seedPolicies: TEST_POLICIES, hostRoom: null })(host.bb);
   const rpc = (m: string, input: unknown) => host.harness.callRpc(m, input) as Promise<Record<string, unknown>>;
   // The owner's setting: Copilot's models are free (change #24), left as it is.
   if (o.source !== null) expect(await rpc('changes.apply', { title: 'copilot free', ops: [{ kind: 'source', id: CP, sourceKind: 'free' }] })).toMatchObject({ ok: true });

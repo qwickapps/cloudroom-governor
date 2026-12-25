@@ -43,6 +43,8 @@ type BackendOptions = {
   beforeListPage?: (offset: number, listed: Record<string, unknown>[]) => void;
   /** The email Codex's usage reading names (the same account on every machine). Default: none. */
   accountEmail?: string;
+  /** The server's own machine's room (none read by default). */
+  room?: { memAvailFrac: number | null; swapUsedFrac: number | null; loadPerCpu: number | null };
 };
 
 /** A real plugin backend in the SDK's fake host; the pages talk to it through rpc. */
@@ -149,7 +151,7 @@ async function backend(opts: BackendOptions = {}) {
       } as never,
     },
   });
-  await createPlugin({ clock, complete: opts.complete ?? null, seedPolicies: TEST_POLICIES })(host.bb);
+  await createPlugin({ clock, complete: opts.complete ?? null, seedPolicies: TEST_POLICIES, hostRoom: opts.room ? async () => opts.room! : null })(host.bb);
   const hook = host.harness.registrations.hooks['message.dispatch']!;
   const dispatch = (id: string, over: { parent?: string; origin?: string; title?: string; permissionMode?: 'accept-edits' | 'auto' | 'full'; host?: string } = {}) => {
     if (!listed.some((t) => t.id === id))

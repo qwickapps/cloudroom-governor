@@ -30,7 +30,7 @@ async function load() {
       system: { providerStates: () => ({ providers: Object.keys(MODES).map((providerId) => ({ providerId, status: 'ready' })) }), usageLimits: () => ({}) } as never,
     },
   });
-  await createPlugin({ clock, complete: null, seedPolicies: TEST_POLICIES })(host.bb);
+  await createPlugin({ clock, complete: null, seedPolicies: TEST_POLICIES, hostRoom: null })(host.bb);
   const rpc = (m: string, input: unknown) => host.harness.callRpc(m, input) as Promise<never>;
   const tick = async () => {
     const svc = host.harness.runService('control-loop');

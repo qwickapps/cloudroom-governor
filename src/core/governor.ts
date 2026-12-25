@@ -35,6 +35,7 @@ import { accountWords, machineName, type MachineRef } from './machines.js';
 import { providerLabel } from './labels.js';
 import { repointRemovedHarnesses } from './repoint.js';
 import { getSource, noteSource, noteSourcesFor, sourceOf } from './upstreams.js';
+import { judgeRoom, type HostPressure } from './hostload.js';
 import type { EventKind, GovernorEvent, LeaseRow, ModelPolicy, Priority, Role, ThreadClassRow, WaiterRow } from './types.js';
 
 export interface Clock {
@@ -124,6 +125,11 @@ export interface CloudroomPort {
    * completing (a tool call or command still running).
    */
   turnActivity(threadId: string): Promise<TurnActivity>;
+  /**
+   * How much room a machine has (memory, swap, load), or null when it can't be read. Null host:
+   * the server's own machine. Optional: without it, no machine is ever held for room.
+   */
+  hostPressure?(hostId: string | null): Promise<HostPressure | null>;
   /**
    * The request id (`client/turn/requested`) of the thread's newest turn, what `threads.retry`
    * takes as `turnRequestId`, or null when it can't be told.
@@ -266,8 +272,14 @@ export function isAcp(provider: string): boolean {
 /** A running turn's reservation never drops below this share of a turn: turns often run long. */
 export const RESERVATION_FLOOR = 0.25;
 
+/** How often a machine's room is read, and when a held thread asks again. */
+export const ROOM_CHECK_MS = 30_000;
+
 export class GovernorCore {
   private lastPrune = 0;
+  /** Machines short of room, by host id ('' for the server's own), and since when. */
+  readonly busyHosts = new Map<string, { why: string; since: number }>();
+  private lastRoomCheck = 0;
 
   constructor(
     readonly db: DB,
@@ -333,6 +345,13 @@ export class GovernorCore {
 
     const host = input.hostId ?? null;
     if (host && !this.knownHosts.has(host)) this.pollSoon = true; // read this machine's accounts on the next tick
+    // A machine short of memory or CPU takes no new agent work, whatever the account or a usage
+    // reset allows. A person's own message and urgent work still start; nothing running stops.
+    const busy = settings.room_guard ? this.busyHosts.get(host ?? '') : undefined;
+    if (busy && priority > 0 && !input.fromComposer && input.initiator !== 'user') {
+      const waiter = this.touchWaiter(input.threadId, primary.id, priority, cls.role, now);
+      return this.hold(waiter, `${this.roomName(host ?? '')} is short of room (${busy.why}); new work there starts once it has room`, now + ROOM_CHECK_MS, now);
+    }
     const checks = policies.map((policy) => {
       const load = this.load(policy, now, settings, host);
       return { policy, load, adm: admit(policy, load, now) };
@@ -1816,6 +1835,10 @@ export class GovernorCore {
       await this.syncProviders(now, s);
     }
     await this.pollQuotas(now, s);
+    if (now - this.lastRoomCheck >= ROOM_CHECK_MS) {
+      this.lastRoomCheck = now;
+      await this.checkRoom(now, s);
+    }
     await this.laneTicks(now, s);
     let released = 0;
     let tokens = 0;
@@ -1898,6 +1921,56 @@ export class GovernorCore {
       this.lastPrune = now;
     }
     return { released, tokens, waiting };
+  }
+
+  /**
+   * Read each machine's room and hold new agent work on one that is short of it. The machines are
+   * the server's own and every machine a running or waiting thread is on. One that can't be read
+   * keeps today's behaviour. Each change is recorded in History and the log.
+   */
+  private async checkRoom(now: number, s: GovernorSettings): Promise<void> {
+    if (!this.port.hostPressure) return;
+    const hosts = new Set<string>(['']);
+    for (const r of this.db
+      .prepare(`SELECT DISTINCT c.host_id FROM thread_class c WHERE c.host_id IS NOT NULL AND (c.thread_id IN (SELECT thread_id FROM leases) OR c.thread_id IN (SELECT thread_id FROM waiters))`)
+      .all() as { host_id: string }[])
+      hosts.add(r.host_id);
+    for (const key of this.busyHosts.keys()) hosts.add(key);
+    for (const key of hosts) {
+      let p: HostPressure | null = null;
+      try {
+        p = s.room_guard ? await this.port.hostPressure(key || null) : null;
+      } catch (err) {
+        this.log('warn', `reading the room on ${key || 'the server'} failed: ${msg(err)}`);
+      }
+      const was = this.busyHosts.get(key);
+      const room = p ? judgeRoom(p, !!was) : { tight: false, why: null };
+      const name = this.roomName(key);
+      if (room.tight && !was) {
+        this.busyHosts.set(key, { why: room.why!, since: now });
+        this.event('host_busy', { detail: `${name}: ${room.why}; new agent work there waits` });
+        this.noteDecision(`Held new agent work on ${name}: it is short of room`, `${name}: ${room.why}. Running threads carry on; new agent work there waits until it has room, then starts on its own.`, now);
+      } else if (room.tight && was) {
+        this.busyHosts.set(key, { why: room.why!, since: was.since });
+      } else if (!room.tight && was) {
+        this.busyHosts.delete(key);
+        const mins = Math.max(1, Math.round((now - was.since) / 60_000));
+        this.event('host_ok', { detail: `${name} has room again after ${mins} min; held work starts` });
+        this.noteDecision(`Let new work start on ${name} again`, p ? `${name} has room again after ${mins} min, so the work that waited starts.` : `Optimus can no longer read ${name}'s room, so it holds nothing there.`, now);
+      }
+    }
+  }
+
+  /** A machine by name, for the room hold ('' is the server's own). */
+  roomName(key: string): string {
+    return (key ? this.machineName(key) : '') || (key ? 'This machine' : 'The Cloudroom server');
+  }
+
+  /** A decision Optimus made on its own, recorded in History (nothing to undo: it eases by itself). */
+  private noteDecision(title: string, note: string, now: number): void {
+    this.db
+      .prepare(`INSERT INTO changes (at, title, detail, note, who, source, thread_id, status, ops, undo_ops, decided_at) VALUES (?, ?, '[]', ?, 'optimus', 'Optimus', NULL, 'applied', '[]', NULL, ?)`)
+      .run(now, title.slice(0, 200), note.slice(0, 500), now);
   }
 
   /**
