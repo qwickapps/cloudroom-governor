@@ -464,6 +464,7 @@ const EVENT_WORDS: Record<string, string> = {
   priority_set: 'Priority set',
   stop_failed: "Couldn't stop",
   resume_failed: "Couldn't resume",
+  resume_deferred: 'Resume waits for budget',
   hard_stop: 'Hard stop',
   quota_unavailable: "Couldn't read usage",
   rerouted: 'Moved to another model',

@@ -182,8 +182,13 @@ describe('9 at the hard stop', () => {
     expect(await core.decide(input('boss', P0))).toEqual({ action: 'proceed' });
     cloud.status.set('w', 'idle');
     await core.tick();
-    expect(cloud.sent.map((m) => m.threadId)).toEqual(['w']);
+    // Still at the hard stop: the resume waits (sending it now only started the worker for the stop to stop again).
+    expect(cloud.sent).toEqual([]);
     expect((await core.decide(input('w', P2))).action).toBe('wait');
+    // Once the usage has aged out of the window, it is asked to carry on, once.
+    clock.advance(8 * 86_400_000);
+    await core.tick();
+    expect(cloud.sent.map((m) => m.threadId)).toEqual(['w']);
   });
 });
 

@@ -946,6 +946,7 @@ export class GovernorCore {
              turn_provider = excluded.turn_provider, turn_model = excluded.turn_model`,
         )
         .run(threadId, primary.id, priority, role, now, turn?.provider ?? null, turn?.model ?? null);
+      this.db.prepare(`DELETE FROM resume_pending WHERE thread_id = ?`).run(threadId); // a started turn: it is not paused any more
       this.db.prepare(`DELETE FROM lease_policies WHERE thread_id = ?`).run(threadId);
       const lp = this.db.prepare(`INSERT INTO lease_policies (thread_id, policy_id) VALUES (?, ?)`);
       const launch = this.db.prepare(
@@ -1011,9 +1012,12 @@ export class GovernorCore {
    * until it has actually stopped. It is asked to carry on afterwards.
    */
   private async stopForPreemption(victim: LeaseRow, forWhat: string, settings: GovernorSettings, now: number, policyId: string): Promise<void> {
-    this.db
+    const marked = this.db
       .prepare(`UPDATE leases SET status = 'preempting', preempt_requested_at = ?, preempted_for = ? WHERE thread_id = ?`)
       .run(now, forWhat, victim.thread_id);
+    // The lease is gone: the thread ended (or a person stopped it) after this victim was picked. There is nothing to stop and no pause to undo.
+    if (marked.changes === 0) return;
+    this.pauseSeq.set(victim.thread_id, (this.pauseSeq.get(victim.thread_id) ?? 0) + 1);
     if (settings.resume_after_preemption) {
       this.db.prepare(`INSERT OR REPLACE INTO resume_pending (thread_id, requested_at) VALUES (?, ?)`).run(victim.thread_id, now);
     }
@@ -1739,7 +1743,8 @@ export class GovernorCore {
     if (lease) {
       await this.readTokens(threadId);
       this.release(lease, why);
-      // A turn that ran and ended normally: its provider works.
+      // A turn that ran and ended normally: its provider works. A pending resume is never touched here: a started turn already removed any older
+      // one, and one made while this turn ended (the hard stop landed during the token read) is still owed.
       if (why === 'thread idle' && lease.status === 'running') {
         this.providerWorks(threadId);
         await this.noteOutcomeCompleted(threadId);
@@ -1767,17 +1772,68 @@ export class GovernorCore {
    * control loop and the thread is never left stopped.
    */
   private async maybeResume(threadId: string): Promise<void> {
-    const pending = this.db.prepare(`SELECT thread_id FROM resume_pending WHERE thread_id = ?`).get(threadId);
+    const pending = this.db.prepare(`SELECT thread_id, requested_at FROM resume_pending WHERE thread_id = ?`).get(threadId) as { thread_id: string; requested_at: number } | undefined;
     if (!pending) return;
+    // Only when its lane can start it: a resume sent into a hard stop is held, starts again at the next gap and is stopped again (Dec 24, 23:15).
+    // The pending row stays, and the control loop sends the one resume once the lane's quota admits the thread's tier.
+    const held = this.resumeHold(threadId);
+    if (held) {
+      if (!this.resumeHoldNoted.has(threadId)) this.event('resume_deferred', { thread_id: threadId, detail: held });
+      this.resumeHoldNoted.add(threadId);
+      return;
+    }
+    this.resumeHoldNoted.delete(threadId);
+    // One send at a time per thread. The row stays until the message is sent, so a failed send or a crash leaves it for the next pass and the thread
+    // is never left stopped; it is then removed only if it is still this pause's row (a new start already removed it, a newer pause replaced it).
+    if (this.resumeInFlight.has(threadId)) return;
+    this.resumeInFlight.add(threadId);
+    const seq = this.pauseSeq.get(threadId) ?? 0;
     try {
-      await this.port.sendMessage(threadId, this.settings().resume_message);
+      // Each pause gets its own text: Cloudroom holds a message identical to one that already ran five times, which would strand the sixth resume.
+      await this.port.sendMessage(threadId, `${this.settings().resume_message}\n\n(Paused at ${new Date(pending.requested_at).toISOString()}.)`);
     } catch (err) {
       this.log('warn', `resuming ${threadId} failed: ${msg(err)}`);
       this.event('resume_failed', { thread_id: threadId, detail: `${msg(err)}; will try again` });
       return;
+    } finally {
+      this.resumeInFlight.delete(threadId);
     }
-    this.db.prepare(`DELETE FROM resume_pending WHERE thread_id = ?`).run(threadId);
+    // Only this pause's row: a newer pause (a different time, or the same time but a later pause) keeps its own.
+    if ((this.pauseSeq.get(threadId) ?? 0) === seq) this.db.prepare(`DELETE FROM resume_pending WHERE thread_id = ? AND requested_at = ?`).run(threadId, pending.requested_at);
     this.event('resumed', { thread_id: threadId, detail: 'asked to carry on; waits for a slot' });
+  }
+
+  /** Threads whose deferred resume was already logged, so a long hold logs once. */
+  private resumeHoldNoted = new Set<string>();
+
+  /** Threads whose resume is being sent now: the idle event and the control loop can reach one pending row together, and only one sends. */
+  private resumeInFlight = new Set<string>();
+
+  /** Counts a thread's pauses in this process. A send that finishes after a newer pause (even one stamped with the same time) leaves that pause's row alone. */
+  private pauseSeq = new Map<string, number>();
+
+  /**
+   * Why a stopped thread's resume must wait, or null when it can be sent. A quota hold on the thread's own lane (the hard stop, a used-up
+   * window, a rate limit, the budget, the pace line, the daily cap) defers it; a slot or launch-interval hold clears in seconds and the
+   * resumed message simply waits for it. A thread whose lane or tier is unknown is resumed as before.
+   */
+  private resumeHold(threadId: string): string | null {
+    const lane = this.threadLane(threadId);
+    const row = this.db.prepare(`SELECT priority, host_id FROM thread_class WHERE thread_id = ?`).get(threadId) as { priority: number; host_id: string | null } | undefined;
+    if (!lane || !row) return null;
+    const now = this.clock.now();
+    const s = this.settings();
+    const priority = row.priority as Priority;
+    for (const p of this.policiesFor(lane.provider, lane.model)) {
+      const load = this.load(p, now, s, row.host_id ?? null);
+      // A budget that fell back to tokens because account usage can't be read never stops running work (enforceHardStops skips it), so it
+      // must not keep a resume waiting either: the resume would be held at the door, not stopped in a loop.
+      if (load.degraded) continue;
+      const adm = admit(p, load, now);
+      const kind = holdKindFor(adm, priority);
+      if (kind && kind !== 'slots' && kind !== 'interval' && kind !== 'operator') return adm.holdReason ?? `${p.display_name} has no budget for this tier now`;
+    }
+    return null;
   }
 
   /** A message the governor held was cancelled by the user before it ran. */
