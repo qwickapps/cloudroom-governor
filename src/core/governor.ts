@@ -363,6 +363,16 @@ export class GovernorCore {
     return this.hold(waiter, `remove it and send it again: the thread is set to ${set}, this queued message asks for ${laneName({ provider: input.providerId, model: input.model })} and Cloudroom cannot change it`, now + delay, now);
   }
 
+  /**
+   * A message for a model its preset does not list, whose thread Cloudroom will not switch now (a turn pending or running, or the first message still
+   * waiting): it does not start on the old model, it says what to do, and it holds nobody up.
+   */
+  private offPresetRefused(input: DispatchInput, preset: { name: string }, waiter: WaiterRow, now: number): Decision {
+    this.offQueue.add(input.threadId);
+    const next = this.refusedMoves.get(input.threadId)?.nextAt ?? now + 60_000;
+    return this.hold(waiter, `remove it and send it again: ${laneName({ provider: input.providerId, model: input.model })} is not on its ${preset.name} preset and Cloudroom will not switch the thread now`, next, now);
+  }
+
   /** The thread was just moved: its queued message is not ahead of anyone while it may still ask for its old model. */
   private noteMoved(threadId: string, target: Lane, now: number): void {
     this.movedTo.set(threadId, { target: `${target.provider}:${target.model}`, count: 1, lastAt: now });
@@ -845,7 +855,10 @@ export class GovernorCore {
     }
     target = pick;
     // Already moved there for this message, which still asks for its own lane: it waits for room on that lane like any other, and is not moved again.
-    if (this.wasMoved(input.threadId, target, now)) return null;
+    if (this.wasMoved(input.threadId, target, now)) {
+      this.offQueue.add(input.threadId); // its thread now sits on the new lane, where this message cannot start: it is ahead of nobody there
+      return null;
+    }
     // a move Cloudroom refused is not asked again before its time (it ran at every check before)
     if (this.moveWaits(input.threadId, target, now)) return null;
     try {
@@ -1025,13 +1038,17 @@ export class GovernorCore {
     }
     target = pick;
     // A lane the preset lists, already moved on for lack of room, takes its normal checks where it is and is not moved there again.
-    if (this.wasMoved(input.threadId, target, now) && here) return null;
-    if (this.moveWaits(input.threadId, target, now)) return null;
+    if (this.wasMoved(input.threadId, target, now) && here) {
+      this.offQueue.add(input.threadId);
+      return null;
+    }
+    // On a lane the preset lists, a refused or waiting move leaves the message to run where it is. Off the preset it must not run at all.
+    if (this.moveWaits(input.threadId, target, now)) return here ? null : this.offPresetRefused(input, preset, waiter, now);
     try {
       await this.port.updateThread(input.threadId, target.provider, target.model, preset.effort);
     } catch (err) {
       this.moveRefused(input, priority, target, err, now);
-      return null;
+      return here ? null : this.offPresetRefused(input, preset, waiter, now);
     }
     this.refusedMoves.delete(input.threadId);
     this.noteMoved(input.threadId, target, now);
