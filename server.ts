@@ -15,7 +15,7 @@ import { clipReason, GovernorCore, msg, PENDING_SWITCH, REASON_PREFIX, systemClo
 import { ask, type AskTurn, type Complete } from './src/core/ask.js';
 import type { SeenThread } from './src/core/find.js';
 import { liveFrom, type ItemEvent } from './src/core/activity.js';
-import { applyNew, applyProposed, ChangeError, describe, discard, forecast, listChanges, propose, undo, validateOps, type ChangeOp, type ChangeStatus, type NewChange } from './src/core/changes.js';
+import { applyNew, applyProposed, ChangeError, decide, describe, discard, forecast, listChanges, settlePending, undo, validateOps, type ChangeOp, type ChangeStatus, type NewChange } from './src/core/changes.js';
 import { explainThread, laneOpen, modelChoices, pools, simulate, type Change } from './src/core/insight.js';
 import { PRIORITY_NAMES, shortTitle } from './src/core/labels.js';
 import { listSources, SOURCE_KINDS, sourceLabel, sourceOf } from './src/core/upstreams.js';
@@ -77,7 +77,7 @@ const policyPatchSchema = policySchema.partial().omit({ updated_at: true }).exte
 // Built from the defaults, so every setting is carried and editable.
 const settingsSchema = z.object(
   Object.fromEntries(
-    Object.entries(DEFAULT_SETTINGS).map(([k, v]) => [k, typeof v === 'boolean' ? z.boolean() : typeof v === 'number' ? z.number() : Array.isArray(v) ? z.array(z.string()) : z.string()]),
+    Object.entries(DEFAULT_SETTINGS).map(([k, v]) => [k, typeof v === 'boolean' ? z.boolean() : typeof v === 'number' ? z.number() : k === 'usage_resets' ? z.array(z.any()) : Array.isArray(v) ? z.array(z.string()) : z.string()]),
   ) as unknown as Record<keyof typeof DEFAULT_SETTINGS, z.ZodTypeAny>,
 );
 
@@ -90,6 +90,10 @@ export const rpcContract = defineRpcContract({
   'policies.delete': { input: z.object({ id: z.string() }).strict(), output: resultSchema },
   'settings.get': { input: z.null(), output: z.object({ settings: settingsSchema, defaults: settingsSchema }) },
   'settings.update': { input: settingsSchema.partial().strict(), output: resultSchema.extend({ settings: settingsSchema }) },
+  /** A usage reset an account's provider granted: its account and when it expires (ms). */
+  'resets.add': { input: z.object({ account: z.string().min(1).max(80), expiresAt: z.number(), note: z.string().max(200).nullable().optional() }).strict(), output: resultSchema },
+  'resets.used': { input: z.object({ id: z.string().min(1).max(40) }).strict(), output: resultSchema },
+  'resets.remove': { input: z.object({ id: z.string().min(1).max(40) }).strict(), output: resultSchema },
   'threads.setPriority': {
     input: z.object({ threadId: z.string().min(1), priority: z.number().int().min(0).max(3), role: z.enum(ROLES).optional(), reason: z.string().max(300).optional() }).strict(),
     output: resultSchema,
@@ -718,6 +722,9 @@ export const WRITE_RPCS: Record<string, string> = {
   'policies.upsert': 'Changing a lane',
   'policies.delete': 'Deleting a lane',
   'settings.update': 'Changing settings',
+  'resets.add': 'Adding a usage reset',
+  'resets.used': 'Marking a usage reset used',
+  'resets.remove': 'Removing a usage reset',
   'threads.archive': 'Archiving a thread',
   'threads.delete': 'Deleting a thread',
   'threads.setPriority': "Changing a thread's priority",
@@ -1047,6 +1054,12 @@ export function createPlugin(options: PluginOptions = {}) {
 
     bb.background.service('control-loop', {
       async start(signal) {
+        // Proposals from before Optimus decided changes itself are settled once, at the start.
+        try {
+          if (await settlePending(core)) changed();
+        } catch (err) {
+          bb.log.warn(`settling waiting changes failed: ${msg(err)}`);
+        }
         while (!signal.aborted) {
           try {
             await knowMachines(bb, core, 5 * 60_000);
@@ -1099,6 +1112,35 @@ export function createPlugin(options: PluginOptions = {}) {
           if (err instanceof SettingsError || err instanceof ChangeError) return { ok: false, error: err.message, settings: getSettings(db) };
           throw err;
         }
+      },
+      'resets.add': async ({ account, expiresAt, note }) => {
+        const now = core.clock.now();
+        if (!(expiresAt > now)) return { ok: false, error: 'That time has passed: give when the reset expires.' };
+        const list = getSettings(db).usage_resets;
+        const id = `r${now.toString(36)}`;
+        try {
+          await fromPage(`Usage reset for ${account} until ${new Date(expiresAt).toISOString().slice(0, 16).replace('T', ' ')} UTC`, [
+            { kind: 'settings', patch: { usage_resets: [...list, { id, account, expiresAt, note: note?.trim() || null, usedAt: null }] } },
+          ]);
+          return { ok: true, error: null };
+        } catch (err) {
+          if (err instanceof SettingsError || err instanceof ChangeError) return { ok: false, error: err.message };
+          throw err;
+        }
+      },
+      'resets.used': async ({ id }) => {
+        const list = getSettings(db).usage_resets;
+        const r = list.find((x) => x.id === id);
+        if (!r) return { ok: false, error: 'no such reset' };
+        await fromPage(`Usage reset for ${r.account} used`, [{ kind: 'settings', patch: { usage_resets: list.map((x) => (x.id === id ? { ...x, usedAt: core.clock.now() } : x)) } }]);
+        return { ok: true, error: null };
+      },
+      'resets.remove': async ({ id }) => {
+        const list = getSettings(db).usage_resets;
+        const r = list.find((x) => x.id === id);
+        if (!r) return { ok: false, error: 'no such reset' };
+        await fromPage(`Usage reset for ${r.account} removed`, [{ kind: 'settings', patch: { usage_resets: list.filter((x) => x.id !== id) } }]);
+        return { ok: true, error: null };
       },
       'threads.setPriority': async ({ threadId, priority, role, reason }) => {
         if (role !== undefined || !core.threadLane(threadId)) {
@@ -1304,18 +1346,21 @@ export function createPlugin(options: PluginOptions = {}) {
         };
         const seen = new Set(listed.map((t) => t.id));
         // A thread Optimus holds that the list leaves out (hidden, or past its first page) still shows.
-        const extra = [];
-        for (const id of held.keys()) {
-          if (seen.has(id)) continue;
-          // Lifecycle events may arrive after this read. A missing list entry alone also
-          // describes a paginated or hidden live thread, so consult Cloudroom before showing it.
-          try {
-            const thread = await bb.sdk.threads.get({ threadId: id });
-            if (!thread.archivedAt && !thread.deletedAt) extra.push(row(id, thread));
-          } catch (err) {
-            if (!/\b404\b|not.?found/i.test(msg(err))) throw err;
-          }
-        }
+        // Lifecycle events may arrive after this read. A missing list entry alone also describes a
+        // paginated or hidden live thread, so consult Cloudroom before showing it: all at once.
+        const missing = [...held.keys()].filter((id) => !seen.has(id));
+        const got = await Promise.all(
+          missing.map(async (id) => {
+            try {
+              const thread = await bb.sdk.threads.get({ threadId: id });
+              return !thread.archivedAt && !thread.deletedAt ? row(id, thread) : null;
+            } catch (err) {
+              if (!/\b404\b|not.?found/i.test(msg(err))) throw err;
+              return null;
+            }
+          }),
+        );
+        const extra = got.filter((x): x is NonNullable<typeof x> => x !== null);
         return { threads: [...listed.map((t) => row(t.id, t)), ...extra], more };
       },
       'machines.catalog': ({ refresh }) => readMachines(refresh === true),
@@ -1420,7 +1465,12 @@ export function createPlugin(options: PluginOptions = {}) {
           selected: selectedId ?? null,
           picked: pickedId ?? null,
         });
-        if (answer.change) changed();
+        if (answer.change) {
+          if (answer.change.status === 'applied') await core.recheck();
+          changed();
+          // Applied at once: read back what was saved, as Apply did.
+          if (answer.change.status === 'applied') return { ...answer, readback: readback(answer.change as { ops: unknown[] }) };
+        }
         return answer;
       },
       simulate: (change) => simulate(core, change as Change),
@@ -1704,14 +1754,14 @@ export function buildCli(bb: RoomPluginApi, core: GovernorCore, clock: Clock, ho
         },
       }),
       propose: cliCommand({
-        summary: 'Propose a change; it waits on the Optimus page until someone applies it',
+        summary: 'Make a change: Optimus applies it at once (undo it with `changes undo`); one that deletes a lane or preset waits on the page',
         options: {
           title: { type: 'string', description: 'The change in a few plain words', required: true },
           ops: { type: 'string', description: 'JSON array of operations, e.g. [{"kind":"threadPriority","threadId":"...","priority":2,"reason":"..."}]', required: true },
           why: { type: 'string', description: 'One sentence: why, and what it costs' },
           json: { type: 'boolean', description: 'Print JSON' },
         },
-        run({ options }, ctx) {
+        async run({ options }, ctx) {
           let ops: unknown;
           try {
             ops = JSON.parse(options.ops);
@@ -1719,10 +1769,12 @@ export function buildCli(bb: RoomPluginApi, core: GovernorCore, clock: Clock, ho
             throw new PluginCliError('--ops must be a JSON array', { code: 'invalid_change' });
           }
           try {
-            const c = propose(core, { title: options.title, ops: ops as ChangeOp[], who: ctx.threadId ? 'agent' : 'you', source: ctx.threadId ? 'an agent' : 'the CLI', threadId: ctx.threadId ?? null, note: options.why ?? null });
+            const c = await decide(core, { title: options.title, ops: ops as ChangeOp[], who: ctx.threadId ? 'agent' : 'you', source: ctx.threadId ? 'an agent' : 'the CLI', threadId: ctx.threadId ?? null, note: options.why ?? null });
+            if (c.status === 'applied') await core.recheck();
             bb.realtime.publish(CHANGED_CHANNEL, null);
             if (options.json) return json(c);
-            return { exitCode: 0, stdout: `Proposed #${c.id}: ${c.title}. It waits on the Optimus page for someone to apply it.\n${c.lines.map((l) => `  ${l.label}: ${l.before} → ${l.after}`).join('\n')}\n` };
+            const head = c.status === 'applied' ? `Applied #${c.id}: ${c.title}. Undo it with \`changes undo ${c.id}\`.` : `#${c.id}: ${c.title} waits on the Optimus page: ${c.note ?? 'it needs the owner'}`;
+            return { exitCode: 0, stdout: `${head}\n${c.lines.map((l) => `  ${l.label}: ${l.before} → ${l.after}`).join('\n')}\n` };
           } catch (err) {
             if (err instanceof ChangeError) throw new PluginCliError(err.message, { code: 'invalid_change' });
             throw err;

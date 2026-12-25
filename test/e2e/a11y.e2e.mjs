@@ -7,7 +7,7 @@
 //   A11Y_SNAPSHOT_DIR=.a11y npx vitest run test/app/pages.test.tsx -t accessibility
 //   npx playwright install chromium    # once
 //   node test/e2e/a11y.e2e.mjs .a11y
-import { readdirSync } from 'node:fs';
+import { mkdirSync, readdirSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -38,6 +38,11 @@ for (const viewport of [
       });
       return r.violations.map((v) => ({ id: v.id, help: v.help, nodes: v.nodes.slice(0, 5).map((n) => `${n.target.join(' ')}: ${n.failureSummary?.split('\n').slice(1).join(' ')}`) }));
     });
+    // Screenshots for a look at the pages (CI keeps them as the page-screens artifact).
+    if (process.env.A11Y_SHOTS_DIR) {
+      mkdirSync(process.env.A11Y_SHOTS_DIR, { recursive: true });
+      await page.screenshot({ path: `${process.env.A11Y_SHOTS_DIR}/${file.replace(/\.html$/, '')}-${viewport.width}.png`, fullPage: true });
+    }
     const where = `${file} at ${viewport.width}px`;
     if (violations.length) {
       failed++;

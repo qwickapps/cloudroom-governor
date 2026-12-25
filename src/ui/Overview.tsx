@@ -1,3 +1,4 @@
+import { UsageResets } from './Resets.js';
 import type { ChangeRecord } from '../core/changes.js';
 import { modelLabel, providerLabel, PRIORITY_NAMES, shortTitle } from '../core/labels.js';
 import type { PolicyStats, StatusSnapshot, ThreadRow } from '../core/stats.js';
@@ -283,15 +284,22 @@ export function headline(snap: StatusSnapshot, rows: AccountRow[], pending: numb
       `${acct} is the busiest account this week at ${usedPct(busiest.used)}${busiest.forecast !== null ? `, and at this pace it ends the week near ${usedPct(Math.min(busiest.forecast, 1.5))}` : ''}.`,
     );
   }
+  // A usage reset changes the story: its account isn't paced, and using it may be what's needed.
+  const now = (snap.resets ?? []).filter((r) => r.state === 'use_now');
+  const pushing = (snap.resets ?? []).filter((r) => r.state === 'push');
+  if (pushing.length) parts.push(`Pacing is off for ${[...new Set(pushing.map((r) => providerLabel(r.account)))].join(' and ')} while its usage reset is available.`);
+  if (now.length) {
+    parts.push(`Use the ${[...new Set(now.map((r) => providerLabel(r.account)))].join(' and ')} usage reset now.`);
+    return { status: 'Use your usage reset', tone: 'warn', title, lead: parts.join(' ') };
+  }
   parts.push(pending ? `${count(pending, 'change')} ${pending === 1 ? 'waits' : 'wait'} for your OK.` : bad ? 'Nothing needs you yet, but it may run out early.' : 'Nothing needs you.');
   return { status, tone, title, lead: parts.join(' ') };
 }
 
 export function Overview({ go }: { go: Go }) {
   const rpc = useGov();
-  const status = useLive(async () => (await rpc.call('status', null)) as StatusSnapshot, [rpc], 10_000);
-  const pending = useLive(async () => (await rpc.call('changes.list', { status: ['proposed'], limit: 5 })) as { changes: ChangeRecord[] }, [rpc]);
-  const sources = useLive(async () => ((await rpc.call('sources.list', null)) as { sources: { source: { kind: string }; routes: unknown[]; label: string }[] }).sources, [rpc], 60_000);
+  const status = useLive(async () => (await rpc.call('status', null)) as StatusSnapshot, [rpc], 10_000, 'status');
+  const pending = useLive(async () => (await rpc.call('changes.list', { status: ['proposed'], limit: 5 })) as { changes: ChangeRecord[] }, [rpc], 15_000, 'overview.proposed');
   const ask = useAsk();
   const machines = useMachineRefs();
   const snap = status.data;
@@ -301,7 +309,7 @@ export function Overview({ go }: { go: Go }) {
   const h = headline(snap, rows, proposals.length);
   return (
     <main className="op-main" data-testid="optimus-overview">
-      <ErrorNote error={status.error ? `Last refresh failed: ${status.error}` : null} />
+      <ErrorNote error={status.error && status.cachedAt === null ? `Last refresh failed: ${status.error}` : null} />
       <WhatsNewPanel />
       <section className="op-hero">
         <div className="op-hero-text">
@@ -313,6 +321,8 @@ export function Overview({ go }: { go: Go }) {
           <p className="op-lead">{h.lead}</p>
         </div>
       </section>
+
+      <UsageResets resets={snap.resets ?? []} accounts={snap.resetAccounts ?? []} onChange={status.reload} />
 
       <Card label="op-acc-h">
         <div className="op-between" style={{ marginBottom: 18 }}>
@@ -345,19 +355,6 @@ export function Overview({ go }: { go: Go }) {
         )}
       </Card>
 
-      {(() => {
-        const unset = (sources.data ?? []).filter((x) => x.source.kind === 'unknown' && x.routes.length);
-        return unset.length ? (
-          <div className="op-note op-between" style={{ alignItems: 'center' }} data-testid="sources-unset">
-            <span>
-              Where {unset.length === 1 ? `${unset[0]!.label}'s models are` : `${unset.length} model sources are`} spent isn't set yet, so those models run only when someone picks them.
-            </span>
-            <button type="button" className="op-btn op-btn-sm" onClick={() => go('settings')}>
-              Set them
-            </button>
-          </div>
-        ) : null;
-      })()}
 
       {snap.ungoverned.length > 0 && (
         <div className="op-note" data-testid="ungoverned">
@@ -377,7 +374,7 @@ export function Overview({ go }: { go: Go }) {
           </div>
           {proposals.length === 0 ? (
             <p className="op-small">
-              Nothing waits for you. When you or an agent asks for a change in your own words, it waits here with its forecast, and nothing changes until you apply it. Every change can be undone from History.
+              Nothing waits for you. Optimus applies the changes you or an agent ask for itself and records each one in History, where you can undo it. Only deleting a lane or a preset waits here.
             </p>
           ) : (
             proposals.map((c) => (

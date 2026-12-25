@@ -1,3 +1,4 @@
+import { validResets, type UsageReset } from './resets.js';
 import type { DB } from './schema.js';
 
 /** Global knobs, editable from the settings page and `room-cli usage-governor settings set`. */
@@ -81,6 +82,14 @@ export interface GovernorSettings {
   pace_line_enabled: boolean;
   /** Points of each window kept back from the pace line until the window's end (route_lead RESERVE). */
   pace_reserve_pct: number;
+  /** While an account has a usage reset available (usage_resets), don't pace it: let work use it up. */
+  use_resets: boolean;
+  /** Usage resets you have, by account and expiry (see resets.ts). */
+  usage_resets: UsageReset[];
+  /** Ask for the reset when an account's fullest window reaches this share (0..1). */
+  reset_use_at_pct: number;
+  /** ...or when the reset expires within this long. */
+  reset_use_within_ms: number;
   /** P2/P3 work needs at least this many points of slack below the pace line (route_lead MIN_SLACK). */
   min_slack_pct: number;
   /** Most of an account's longest window P2/P3 work may use per day, in points (route_lead HARNESS_DAY_CAP). */
@@ -183,6 +192,10 @@ export const DEFAULT_SETTINGS: GovernorSettings = {
   turn_estimate_ms: 600_000,
   pace_line_enabled: true,
   pace_reserve_pct: 10,
+  use_resets: true,
+  usage_resets: [],
+  reset_use_at_pct: 0.9,
+  reset_use_within_ms: 30 * 60_000,
   min_slack_pct: 3,
   account_day_cap_pct: 14,
   thread_day_cap_pct: 6,
@@ -258,6 +271,10 @@ const VALIDATORS: Record<keyof GovernorSettings, Validator> = {
   turn_estimate_ms: isInt(10_000),
   pace_line_enabled: isBool,
   pace_reserve_pct: isInt(0, 50),
+  use_resets: isBool,
+  usage_resets: validResets,
+  reset_use_at_pct: isFrac,
+  reset_use_within_ms: isInt(0, 24 * 3_600_000),
   min_slack_pct: isInt(0, 50),
   account_day_cap_pct: isInt(1, 100),
   thread_day_cap_pct: isInt(1, 100),

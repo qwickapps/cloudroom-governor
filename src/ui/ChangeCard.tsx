@@ -85,12 +85,14 @@ export function ForecastView({ forecast }: { forecast: Forecast }) {
  * A proposal offers Apply and Discard (and Adjust, where the page can take it back to Ask);
  * an applied change offers Undo.
  */
-export function ChangeCard({ change, onDone, onAdjust, compact = false }: { change: ChangeRecord; onDone?: (c: ChangeRecord | null) => void; onAdjust?: () => void; compact?: boolean }) {
+export type Readback = { threadId: string; title: string; priority: string | null; preset: string | null };
+
+export function ChangeCard({ change, onDone, onAdjust, compact = false, readback }: { change: ChangeRecord; onDone?: (c: ChangeRecord | null) => void; onAdjust?: () => void; compact?: boolean; readback?: Readback[] }) {
   const rpc = useGov();
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   // What Apply saved for each thread, read back from the record.
-  const [saved, setSaved] = useState<{ threadId: string; title: string; priority: string | null; preset: string | null }[]>([]);
+  const [saved, setSaved] = useState<Readback[]>(readback ?? []);
   const act = async (what: 'apply' | 'discard' | 'undo') => {
     setBusy(what);
     setError(null);

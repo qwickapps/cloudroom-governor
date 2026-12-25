@@ -3,7 +3,7 @@ import type { AskAnswer, ThreadTarget } from '../core/ask.js';
 import type { ChangeRecord } from '../core/changes.js';
 import type { StatusSnapshot } from '../core/stats.js';
 import { AskDock, type AskLayout, type AskTurn } from './ask/AskDock.js';
-import { ChangeCard } from './ChangeCard.js';
+import { ChangeCard, type Readback } from './ChangeCard.js';
 import { useGov, type Go } from './shared.js';
 import { shortTitle } from '../core/labels.js';
 
@@ -26,6 +26,8 @@ interface Extra {
   /** The thread picked from the choices, once picked. */
   picked?: string | null;
   targets?: ThreadTarget[];
+  /** What was saved, when the change applied at once. */
+  readback?: Readback[];
 }
 
 /** Optimus's Ask: the reusable dock, wired to the governor, with proposed changes drawn under answers. */
@@ -81,7 +83,7 @@ export function OptimusAsk({
         ...(pickedId ? { pickedId } : {}),
       })) as AskAnswer;
       const extra: Extra | undefined =
-        a.change || a.threadId || a.choices?.length ? { change: a.change, threadId: a.threadId, question: text, choices: a.choices, targets: a.targets } : undefined;
+        a.change || a.threadId || a.choices?.length ? { change: a.change, threadId: a.threadId, question: text, choices: a.choices, targets: a.targets, readback: (a as { readback?: Readback[] }).readback } : undefined;
       return { text: a.reply, extra, note: a.fallback };
     },
     [rpc, looking, machineId, selectedId],
@@ -143,7 +145,7 @@ export function OptimusAsk({
               Open this thread's explanation
             </button>
           )}
-          {x.change && <ChangeCard change={x.change} compact={false} onDone={(c) => update({ ...x, change: c })} />}
+          {x.change && <ChangeCard change={x.change} compact={false} readback={x.readback} onDone={(c) => update({ ...x, change: c })} />}
         </>
       )}
     />

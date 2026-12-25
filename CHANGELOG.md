@@ -4,6 +4,19 @@
 
 - **A folded Family is its header and counts only.** A folded family used to keep showing its top thread and every waiting subagent with their Open buttons, a half-folded block you could still Tab into. Now a folded family shows nothing under its header (the counts, and how many wait, stay on it), the choice survives a page refresh, and Back to the list from a thread inside a folded family lands on that family's header. (Ships with the fix for #55.)
 
+## 1.1.3
+
+- **No prompt about model sources.** Overview's "Where … is spent isn't set yet" note is gone. A source Optimus can't place stays as it was, which is the safe choice: its models run when a thread picks them, and Optimus routes no other work there, so no paid spending starts and no limit changes. Settings and Ask still set a source when you want Optimus to route work to it.
+
+## 1.1.2
+
+- **Optimus decides changes itself.** A change asked for in Ask, or by an agent with `propose`, is applied at once and recorded in History with Undo, instead of waiting for Apply. Only a change that deletes a lane or a preset waits, with the reason and a recommendation. Proposals left from before are settled when the control loop starts: applied when they still validate (recorded as Optimus's), discarded with the reason when they no longer can. Ask reads back what it saved for each thread.
+- **Pages open at once.** Every page keeps its last good view in memory and in the browser (`localStorage`, per page, up to 400 KB each) and draws it immediately on open and reopen, refreshing in the background with an indeterminate progress bar under the header. A failed refresh shows how old the view is. The Threads list draws its first 40 families first, and Cloudroom lookups for held threads missing from the list run in parallel. Measured in the test harness with a 250 ms round trip per call: reopening a page went from 270–1,230 ms to 15–90 ms.
+
+## 1.1.1
+
+- **Usage resets.** Overview has a Usage resets card: add a reset your provider gave you (Claude's free reset clears the five-hour and weekly usage once), with its account and expiry. While it is available, Optimus doesn't pace that account (no pace line, pace holds or daily caps; the hard stop stays), so quota that would go unused is used. It asks you to use the reset when the account's fullest window reaches 90%, or 30 minutes before the reset expires, and it notices on its own when the reset was used (usage falls within the same window), then paces again. No provider offers a supported way for a program to see or press a reset, so you add it and press it yourself; a provider hook (`src/core/resets.ts`) takes a supported way once one exists. Turn it off with *Use quota fully while a usage reset is available* in Settings. It never spends paid credits.
+
 ## 1.1.0
 
 - **What's New on Overview.** After an upgrade, Overview shows what changed in the version you are running. You can hide it on this browser (Optimus has no user identity, so the choice is kept per browser and per version, and the next version shows its own notes), and the history of earlier versions is one click away.

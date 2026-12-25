@@ -106,8 +106,8 @@ function MachineChoice({ machines, value, onChange }: { machines: MachineCatalog
 
 export function Presets() {
   const rpc = useGov();
-  const presets = useLive(async () => ((await rpc.call('presets.list', null)) as { presets: PresetRow[] }).presets, [rpc]);
-  const catalog = useLive(async () => ((await rpc.call('models.list', null)) as { models: CatalogRow[] }).models, [rpc], 60_000);
+  const presets = useLive(async () => ((await rpc.call('presets.list', null)) as { presets: PresetRow[] }).presets, [rpc], 15_000, 'presets.rows');
+  const catalog = useLive(async () => ((await rpc.call('models.list', null)) as { models: CatalogRow[] }).models, [rpc], 60_000, 'models.rows');
   const names = new Map((catalog.data ?? []).map((m) => [`${m.provider}:${m.model}`, m]));
   const tag = async (d: LaneDetail, need: string) => {
     if (!d.lane.model) return;
@@ -125,8 +125,8 @@ export function Presets() {
     presets.reload();
     catalog.reload();
   };
-  const status = useLive(async () => (await rpc.call('status', null)) as StatusSnapshot, [rpc], 30_000);
-  const settings = useLive(async () => ((await rpc.call('settings.get', null)) as { settings: GovernorSettings }).settings, [rpc], 0);
+  const status = useLive(async () => (await rpc.call('status', null)) as StatusSnapshot, [rpc], 30_000, 'status');
+  const settings = useLive(async () => ((await rpc.call('settings.get', null)) as { settings: GovernorSettings }).settings, [rpc], 0, 'settings');
   const [editing, setEditing] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const machines = useMachines();
@@ -255,7 +255,7 @@ export function Presets() {
 
 function PresetEditor({ preset, all, machine, onClose, onSaved }: { preset: PresetRow | null; all: PresetRow[]; machine: MachineCatalog | null; onClose: () => void; onSaved: () => void }) {
   const rpc = useGov();
-  const lists = useLive(async () => (await rpc.call('models.list', null)) as { models: CatalogRow[]; ready: string[]; providers?: ProviderRow[] }, [rpc], 0);
+  const lists = useLive(async () => (await rpc.call('models.list', null)) as { models: CatalogRow[]; ready: string[]; providers?: ProviderRow[] }, [rpc], 0, 'models.lists');
   // With a machine chosen, the picker lists that machine's own models (a gateway registered only there included).
   const onMachine = machine ? machineModels(machine) : null;
   const catalog = { data: onMachine ? [...onMachine.models, ...(lists.data?.models ?? []).filter((x) => !onMachine.models.some((y) => y.provider === x.provider && y.model === x.model))] : lists.data?.models };

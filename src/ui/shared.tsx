@@ -10,21 +10,137 @@ export function useGov(): Rpc {
 }
 
 /**
- * Load something from the plugin and keep it current: again on every change the governor
- * announces, and every `everyMs` as a backstop. A load already in flight is not repeated.
+ * The last good view of each page's data, kept in memory (a reopen in the same session) and in the
+ * browser (a first open later), so a page draws at once and refreshes in the background.
  */
-export function useLive<T>(load: () => Promise<T>, deps: unknown[], everyMs = 15_000): { data: T | null; error: string | null; reload: () => void; loading: boolean } {
-  const [data, setData] = useState<T | null>(null);
+const CACHE_PREFIX = 'optimus:view:v1:';
+const CACHE_MAX_CHARS = 400_000;
+const memCache = new Map<string, { at: number; data: unknown }>();
+
+function readCache(key: string): { at: number; data: unknown } | null {
+  const hit = memCache.get(key);
+  if (hit) return hit;
+  try {
+    const raw = globalThis.localStorage?.getItem(CACHE_PREFIX + key);
+    if (!raw) return null;
+    const v = JSON.parse(raw) as { at: number; data: unknown };
+    if (typeof v?.at !== 'number') return null;
+    memCache.set(key, v);
+    return v;
+  } catch {
+    return null;
+  }
+}
+
+function writeCache(key: string, data: unknown, at: number): void {
+  memCache.set(key, { at, data });
+  try {
+    const raw = JSON.stringify({ at, data });
+    if (raw.length <= CACHE_MAX_CHARS) globalThis.localStorage?.setItem(CACHE_PREFIX + key, raw);
+  } catch {
+    // A full or refused store only means the next first open loads from the plugin.
+  }
+}
+
+/** A page's own loader: its last good view, if any, and a way to save the newest. */
+export function cachedView<T>(key: string): T | null {
+  return (readCache(key)?.data as T | undefined) ?? null;
+}
+export function saveView(key: string, data: unknown): void {
+  writeCache(key, data, Date.now());
+}
+
+/** Forget the in-memory copies only, as a page reload does (the browser's copies stay). */
+export function forgetViewMemory(): void {
+  memCache.clear();
+}
+
+/** Forget the cached views (tests, and a different install in the same browser). */
+export function clearViewCache(): void {
+  memCache.clear();
+  try {
+    const ls = globalThis.localStorage;
+    if (!ls) return;
+    for (let i = ls.length - 1; i >= 0; i--) {
+      const k = ls.key(i);
+      if (k?.startsWith(CACHE_PREFIX)) ls.removeItem(k);
+    }
+  } catch {
+    // nothing to clear
+  }
+}
+
+/**
+ * Which pages are refreshing a view they drew from the cache, and which refreshes failed: the shell
+ * draws one progress bar for the first, and says how old the view is for the second.
+ */
+type RefreshState = { refreshing: number; failedSince: number | null; error: string | null };
+let refreshState: RefreshState = { refreshing: 0, failedSince: null, error: null };
+const refreshListeners = new Set<() => void>();
+const failures = new Map<string, { at: number; error: string }>();
+function setRefresh(next: Partial<RefreshState>) {
+  refreshState = { ...refreshState, ...next };
+  for (const l of refreshListeners) l();
+}
+function noteFailures() {
+  const oldest = [...failures.values()].sort((a, b) => a.at - b.at)[0];
+  setRefresh({ failedSince: oldest?.at ?? null, error: oldest?.error ?? null });
+}
+
+export function useRefreshState(): RefreshState {
+  const [, bump] = useState(0);
+  useEffect(() => {
+    const l = () => bump((n) => n + 1);
+    refreshListeners.add(l);
+    return () => void refreshListeners.delete(l);
+  }, []);
+  return refreshState;
+}
+
+/**
+ * Load something from the plugin and keep it current: again on every change the governor
+ * announces, and every `everyMs` as a backstop. A load already in flight is not repeated. With a
+ * `cacheKey`, the last good result draws at once while the first load runs (`cachedAt` says how
+ * old it is), and the shell shows a thin progress bar until it is fresh.
+ */
+export function useLive<T>(
+  load: () => Promise<T>,
+  deps: unknown[],
+  everyMs = 15_000,
+  cacheKey?: string,
+): { data: T | null; error: string | null; reload: () => void; loading: boolean; cachedAt: number | null } {
+  const cached = cacheKey ? readCache(cacheKey) : null;
+  const [data, setData] = useState<T | null>((cached?.data as T | undefined) ?? null);
+  const [cachedAt, setCachedAt] = useState<number | null>(cached?.at ?? null);
+  const cachedAtRef = useRef<number | null>(cached?.at ?? null);
+  // Another key (another thread, another filter): draw its last good view at once, if there is one.
+  const keyRef = useRef(cacheKey);
+  if (keyRef.current !== cacheKey) {
+    keyRef.current = cacheKey;
+    if (cached) {
+      setData(cached.data as T);
+      setCachedAt(cached.at);
+    }
+    cachedAtRef.current = cached?.at ?? null;
+  }
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const busy = useRef(false);
   const again = useRef(false);
   const alive = useRef(true);
+  // While a view drawn from the cache waits for its refresh, the shell shows the bar.
+  const counted = useRef(false);
   const run = useCallback(load, deps);
   // The newest loader: a read queued while another runs must use what is asked now, not what was
   // asked when the running one started (a page that changed its machine or mode meanwhile).
   const latest = useRef(run);
   latest.current = run;
+  const settle = () => {
+    if (counted.current) {
+      counted.current = false;
+      setRefresh({ refreshing: Math.max(0, refreshState.refreshing - 1) });
+    }
+  };
   const reload = useCallback(() => {
     if (busy.current) {
       again.current = true;
@@ -36,11 +152,29 @@ export function useLive<T>(load: () => Promise<T>, deps: unknown[], everyMs = 15
         if (!alive.current) return;
         setData(d);
         setError(null);
+        setCachedAt(null);
+        cachedAtRef.current = null;
+        if (cacheKey) {
+          writeCache(cacheKey, d, Date.now());
+          if (failures.delete(cacheKey)) noteFailures();
+        }
       })
-      .catch((err: unknown) => alive.current && setError(err instanceof Error ? err.message : String(err)))
+      .catch((err: unknown) => {
+        if (!alive.current) return;
+        const m = err instanceof Error ? err.message : String(err);
+        setError(m);
+        // The page still shows an older view: the shell says how old it is.
+        if (cacheKey && cachedAtRef.current !== null) {
+          failures.set(cacheKey, { at: cachedAtRef.current, error: m });
+          noteFailures();
+        }
+      })
       .finally(() => {
         busy.current = false;
-        if (alive.current) setLoading(false);
+        if (alive.current) {
+          setLoading(false);
+          settle();
+        }
         if (again.current) {
           again.current = false;
           reload();
@@ -49,15 +183,21 @@ export function useLive<T>(load: () => Promise<T>, deps: unknown[], everyMs = 15
   }, [run]);
   useEffect(() => {
     alive.current = true;
+    if (cachedAtRef.current !== null && !counted.current) {
+      counted.current = true;
+      setRefresh({ refreshing: refreshState.refreshing + 1 });
+    }
     reload();
     const t = everyMs > 0 ? setInterval(reload, everyMs) : null;
     return () => {
       alive.current = false;
+      settle();
+      if (cacheKey && failures.delete(cacheKey)) noteFailures();
       if (t) clearInterval(t);
     };
   }, [reload, everyMs]);
   useRealtime('changed', reload);
-  return { data, error, reload, loading };
+  return { data, error, reload, loading, cachedAt };
 }
 
 /** Light or dark, from the colour the host paints behind the page. */
@@ -105,6 +245,41 @@ export function Card({ children, className = '', label, id }: { children: ReactN
       {children}
     </section>
   );
+}
+
+/**
+ * The shell's line under the header: a thin indeterminate bar while a page refreshes the view it
+ * drew from the cache, and how old that view is when the refresh fails.
+ */
+export function RefreshLine() {
+  const r = useRefreshState();
+  const [, tick] = useState(0);
+  useEffect(() => {
+    if (r.failedSince === null) return;
+    const t = setInterval(() => tick((n) => n + 1), 30_000);
+    return () => clearInterval(t);
+  }, [r.failedSince]);
+  return (
+    <>
+      <div className="op-refresh" aria-hidden={r.refreshing > 0 ? undefined : true}>
+        {r.refreshing > 0 && <div className="op-refresh-bar" role="progressbar" aria-label="Refreshing" />}
+      </div>
+      {r.failedSince !== null && (
+        <p className="op-stale" role="status">
+          Showing the view from {staleWords(Date.now() - r.failedSince)}. Optimus couldn't refresh it{r.error ? `: ${r.error}` : ''}. It keeps trying.
+        </p>
+      )}
+    </>
+  );
+}
+
+function staleWords(ms: number): string {
+  const m = Math.round(ms / 60_000);
+  if (m < 1) return 'a moment ago';
+  if (m < 60) return `${m} min ago`;
+  const h = Math.round(m / 60);
+  if (h < 48) return `${h} h ago`;
+  return `${Math.round(h / 24)} days ago`;
 }
 
 export function ErrorNote({ error }: { error: string | null | undefined }) {
@@ -243,7 +418,7 @@ export const CLOUDROOM_AGENTS_SETTINGS = '/settings/providers';
 /** Cloudroom's machines by name, for machineName(): ids stay internal. Read once a minute; null until read. */
 export function useMachineRefs(): readonly MachineRef[] | null {
   const rpc = useGov();
-  return useLive(async () => ((await rpc.call('machines.names', null)) as { machines: MachineRef[] }).machines, [rpc], 60_000).data;
+  return useLive(async () => ((await rpc.call('machines.names', null)) as { machines: MachineRef[] }).machines, [rpc], 60_000, 'machines.names').data;
 }
 
 /**

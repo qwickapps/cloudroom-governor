@@ -3,6 +3,7 @@ import { globMatch } from './policies.js';
 import type { DB } from './schema.js';
 import type { GovernorSettings } from './settings.js';
 import type { ModelPolicy, Priority } from './types.js';
+import { openReset, type UsageReset } from './resets.js';
 
 /** One read of a provider account's usage windows (`bb.sdk.system.usageLimits`). */
 export type QuotaReading =
@@ -69,6 +70,11 @@ export interface QuotaView {
   email: string | null;
   /** The machines it is read on ('' is the Cloudroom server). */
   machines: string[];
+  /**
+   * An available usage reset for this account: while there is one, its windows get no pace line
+   * and no pace holds, so work can use up quota the reset would otherwise throw away.
+   */
+  reset: UsageReset | null;
 }
 
 /** A failed usage check that only means "not now": the provider throttled it, nothing is wrong with the account. */
@@ -147,7 +153,9 @@ function stepLatch(on: number, count: number, projected: number | null, usedPct:
  * window (later reset time) is accepted at once. Then the pace projection and its latches are
  * updated from the accepted samples.
  */
-export function recordQuota(db: DB, provider: string, reading: QuotaReading, now: number, s: GovernorSettings): { burn: number; day: AccountDay | null } {
+export function recordQuota(db: DB, provider: string, reading: QuotaReading, now: number, s: GovernorSettings): { burn: number; day: AccountDay | null; dropped: string[] } {
+  // Windows whose use fell within the same window, confirmed: a usage reset was used.
+  const dropped: string[] = [];
   // One definition of a usable window (pacing.py `_reading`): a finite percentage in 0..100 and a
   // reset time in the future, but not further than the window can reach (MAX_RESET_*). A window
   // that fails is dropped, never coerced, so a bad number can't look like an unspent budget. A
@@ -201,6 +209,7 @@ export function recordQuota(db: DB, provider: string, reading: QuotaReading, now
         st.pending_count = matches ? st.pending_count + 1 : 1;
         st.pending_pct = w.usedPercent;
         accept = st.pending_count >= 3;
+        if (accept) dropped.push(w.label);
       }
       if (accept) {
         // A new window (later reset) starts with no pace hold.
@@ -268,7 +277,7 @@ export function recordQuota(db: DB, provider: string, reading: QuotaReading, now
       }
     }
   })();
-  return { burn, day: reading.status === 'ok' ? accountDay(db, provider, now) : null };
+  return { burn, day: reading.status === 'ok' ? accountDay(db, provider, now) : null, dropped };
 }
 
 /** A window of known length may reset at most its length and a day away, and never less than this. */
@@ -375,6 +384,7 @@ export function quotaView(db: DB, provider: string, now: number, s: GovernorSett
     measured: false,
     email: null,
     machines: [],
+    reset: openReset(s, provider, now),
   };
   const on = db.prepare(`SELECT host, email FROM host_accounts WHERE account = ? ORDER BY host`).all(provider) as { host: string; email: string | null }[];
   view.email = on.find((h) => h.email)?.email ?? null;
@@ -389,7 +399,7 @@ export function quotaView(db: DB, provider: string, now: number, s: GovernorSett
       const lengthMs = windowLength(r.label, r.accepted_resets_at, r.model);
       return {
         lengthMs,
-        pace: r.accepted_resets_at !== null ? paceLine(r.accepted_pct!, r.accepted_resets_at, lengthMs, now, s.pace_reserve_pct) : null,
+        pace: r.accepted_resets_at !== null && !view.reset ? paceLine(r.accepted_pct!, r.accepted_resets_at, lengthMs, now, s.pace_reserve_pct) : null,
         label: r.label,
         used,
         resetsAt: r.accepted_resets_at,
@@ -397,8 +407,8 @@ export function quotaView(db: DB, provider: string, now: number, s: GovernorSett
         projected: r.projected_pct !== null ? r.projected_pct / 100 : null,
         limitAt: perMs !== null && perMs > 0 ? state.observed_at + (1 - used) / perMs : null,
         unconfirmedDrop: r.pending_pct !== null ? r.pending_pct / 100 : null,
-        holdsP3: r.latch_p3 === 1,
-        holdsP2: r.latch_p2 === 1,
+        holdsP3: r.latch_p3 === 1 && !view.reset,
+        holdsP2: r.latch_p2 === 1 && !view.reset,
         model: r.model,
         applies: !r.model || !policy || (policy.model_pattern !== '*' && globMatch(policy.model_pattern, r.model)),
         noUseRecorded: r.accepted_pct === 0 && resetMovesWithReads(db, provider, r.label),
@@ -410,7 +420,9 @@ export function quotaView(db: DB, provider: string, now: number, s: GovernorSett
   if (view.state !== 'ok') return view;
   view.measured = view.windows.some((w) => w.applies && !w.noUseRecorded);
   view.utilization = view.windows.filter((w) => w.applies).reduce((m, w) => Math.max(m, w.used), 0);
-  view.unpacedUtilization = view.windows.filter((w) => w.applies && !w.pace).reduce((m, w) => Math.max(m, w.used), 0);
+  // With a reset available nothing is paced, and the fixed tier thresholds don't hold either:
+  // only the hard stop and a used-up window (p0_stop_pct) stop work.
+  view.unpacedUtilization = view.reset ? 0 : view.windows.filter((w) => w.applies && !w.pace).reduce((m, w) => Math.max(m, w.used), 0);
   for (const w of view.windows) {
     if (!w.applies || !w.pace) continue;
     if (!view.tightest || w.pace.slack < view.tightest.slack) view.tightest = { ...w.pace, label: w.label };
