@@ -963,8 +963,29 @@ export class GovernorCore {
     });
     let target: Lane | null = null;
     let why = '';
+    if (here) this.noRoom.delete(input.threadId);
     if (!here) {
-      target = (own.find((c) => has(c.lane)) ?? own[0] ?? cands.find((c) => has(c.lane)) ?? cands[0])!.lane;
+      // Presets list every suitable model, never the current limits: the thread takes the first listed lane that has room for it now. A lane
+      // that is rate limited, at its hard stop or past its pace line for this tier is skipped (a P0 may use the reserve, but never a rate limited
+      // lane). When no lane has room the thread is not moved to one that cannot take it, and it does not start off its preset either.
+      const room = (l: Lane) => has(l) || (priority === 0 && this.laneOpensP0(l, input.threadId, now, s, host, !!catalog));
+      const pick = own.find((c) => room(c.lane)) ?? cands.find((c) => room(c.lane));
+      if (!pick) {
+        const waits = [30_000, 60_000, 120_000, 300_000];
+        // Looked at again at every check (a lane may free up), but the timer grows only when it runs out, and the same words are said until then.
+        const g = this.noRoom.get(input.threadId);
+        const running = !!g && now < g.nextAt;
+        const count = running ? g!.count : g ? g.count + 1 : 1;
+        const delay = waits[Math.min(count - 1, waits.length - 1)]!;
+        const nextAt = running ? g!.nextAt : now + delay;
+        if (!running) this.noRoom.set(input.threadId, { count, nextAt });
+        const firstLane = own[0] ?? cands[0];
+        const whyNot = firstLane ? this.laneWhyNot(firstLane.lane, input.threadId, priority, now, s, host, !!catalog) : null;
+        const detail = `no ${preset.name} model has room now${whyNot ? ` (${laneName(firstLane!.lane)}: ${whyNot.replace(/ for \d+ ?[a-z]+$/, '')})` : ''}`;
+        return this.hold(waiter, `${detail}; not started on ${laneName(current)}, which ${preset.name} does not list. Looked at again at every check and on a timer of up to 5 minutes`, nextAt, now);
+      }
+      this.noRoom.delete(input.threadId);
+      target = pick.lane;
       why = `its preset is ${preset.name}`;
     } else if (capacityHold || overCap) {
       const next = own.find((c) => !covers(c.lane, current) && has(c.lane)) ?? cands.find((c) => c.stepDown && !covers(c.lane, current) && has(c.lane));
@@ -1167,6 +1188,34 @@ export class GovernorCore {
    * `measured` is false when an account it spends records no use: it may have room, but nothing
    * shows it, so it gets no score and ranks after every lane whose room is known.
    */
+  /** Threads with no lane of their preset free: how many looks in a row, and when the timer runs out. In memory, like the refused moves. */
+  private noRoom = new Map<string, { count: number; nextAt: number }>();
+
+  /** Why a lane cannot take work of this tier now (rate limited, past its line, at its hard stop, down), or null when it has room: the words behind laneCapacity. */
+  laneWhyNot(lane: Lane, threadId: string, priority: Priority, now = this.clock.now(), s = this.settings(), host: string | null = null, scoped = false): string | null {
+    if (!scoped && this.readyProviders && !this.readyProviders.has(lane.provider)) return `${lane.provider} is not ready`;
+    const down = this.providerBlock(lane.provider, threadId, now, s);
+    if (down) return down.why;
+    const tier: Priority = priority === 0 ? 1 : priority;
+    for (const policy of this.policiesFor(lane.provider, lane.model)) {
+      const load = this.load(policy, now, s, host);
+      const adm = admit(policy, { ...load, active: 0, activeP0: 0, msSinceLastLaunch: Number.MAX_SAFE_INTEGER, intervalFactor: 1 }, now);
+      if (!allows(adm, tier)) return adm.holdReason ?? 'no room';
+      const q = this.accountOf(policy, host);
+      if (q && !openReset(s, q, now) && threadDayBurn(this.db, threadId, q, now).pct >= s.thread_day_cap_pct) return `this thread used its daily share of ${q}`;
+    }
+    return null;
+  }
+
+  /** Whether an urgent (P0) start could use this lane's reserve now: never a lane that is rate limited, down or exhausted. */
+  laneOpensP0(lane: Lane, threadId: string, now: number, s: GovernorSettings, host: string | null, scoped: boolean): boolean {
+    if (!scoped && this.readyProviders && !this.readyProviders.has(lane.provider)) return false;
+    if (this.providerBlock(lane.provider, threadId, now, s)) return false;
+    const policies = this.policiesFor(lane.provider, lane.model);
+    if (!policies.length) return false;
+    return policies.every((policy) => admit(policy, { ...this.load(policy, now, s, host), active: 0, activeP0: 0, msSinceLastLaunch: Number.MAX_SAFE_INTEGER, intervalFactor: 1 }, now).p0);
+  }
+
   laneCapacity(lane: Lane, threadId: string, priority: Priority, now = this.clock.now(), s = this.settings(), host: string | null = null, scoped = false): { ok: boolean; score: number | null; measured: boolean } {
     const no = { ok: false, score: null, measured: true };
     if (!scoped && this.readyProviders && !this.readyProviders.has(lane.provider)) return no;
@@ -1396,6 +1445,7 @@ export class GovernorCore {
       this.refusedMoves.delete(threadId);
       this.movedTo.delete(threadId);
       this.offQueue.delete(threadId);
+      this.noRoom.delete(threadId);
       // A thread that is gone can't finish a provider's try; let another turn try it.
       this.db.prepare(`UPDATE provider_health SET trial_thread = NULL, trial_until = 0 WHERE trial_thread = ?`).run(threadId);
       this.db.transaction(() => {
