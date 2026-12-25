@@ -58,13 +58,13 @@ describe('DispatchGate: answers inside the deadline', () => {
 
   it('a second attempt for the same thread joins the decision still running: the work runs once', async () => {
     const g = gate({ deadlineMs: 30 });
-    const work = vi.fn(async () => { await tick(60); return PROCEED; });
+    const work = vi.fn(async () => { await tick(120); return PROCEED; });
     const first = await g.answer('a', work);
     expect(first.action).toBe('wait');
     const second = await g.answer('a', work);
     expect(work).toHaveBeenCalledTimes(1);
-    expect(second.action === 'proceed' || second.action === 'wait').toBe(true);
-    await tick(80);
+    expect(second.action).toBe('wait'); // still undecided at its own deadline, and it did not start a second decision
+    await tick(130);
     const fast = vi.fn(async () => PROCEED);
     expect(await g.answer('a', fast)).toEqual(PROCEED); // nothing left running: a fresh decision
     expect(fast).toHaveBeenCalledTimes(1);
@@ -127,11 +127,11 @@ describe('DispatchGate: transient failures', () => {
 });
 
 describe('boundPort', () => {
-  it('turns a hung read or change into a timeout error, and leaves other calls alone', async () => {
-    const port = { threadStatus: () => new Promise<string>(() => undefined), updateThread: () => new Promise<void>(() => undefined), recheck: async () => 'ok', plain: 7 };
-    const p = boundPort(port, 20, 30);
+  it('turns a hung read into a timeout error; changes and other calls are never cut short', async () => {
+    const port = { threadStatus: () => new Promise<string>(() => undefined), updateThread: async () => { await tick(60); return 'moved'; }, recheck: async () => 'ok', plain: 7 };
+    const p = boundPort(port, 20);
     await expect(p.threadStatus()).rejects.toThrow(/timed out/);
-    await expect(p.updateThread()).rejects.toThrow(/timed out/);
+    expect(await p.updateThread()).toBe('moved'); // a change that takes longer than a read limit still completes and is seen to
     expect(await p.recheck()).toBe('ok');
     expect(p.plain).toBe(7);
   });
@@ -188,21 +188,34 @@ describe('late mutations, duplicate starts and stale work', () => {
 
   it('a thread archived while its deferred decision runs gets what the late decision took given back, once', async () => {
     const released: string[] = [];
-    const g = gate({ deadlineMs: 20, onLateEnded: (id) => { released.push(id); } });
+    const g = gate({ deadlineMs: 20, onLateEnded: (id, e) => { released.push(`${id}:${e.gone}:${e.deleted}`); } });
     const d = await g.answer('gone', async () => { await tick(60); return PROCEED; });
     expect(d.action).toBe('wait');
-    g.noteEnded('gone');
+    g.noteEnded('gone', { gone: true, deleted: false });
     await tick(90);
-    expect(released).toEqual(['gone']);
+    expect(released).toEqual(['gone:true:false']); // told how it ended, so the cleanup is the full one
   });
 
-  it('a decision answered in time is never released by an end event for an earlier turn', async () => {
+  it('a thread archived while a decision that answers in time runs is also given back (nothing on it can ever run)', async () => {
     const released: string[] = [];
     const g = gate({ deadlineMs: 100, onLateEnded: (id) => { released.push(id); } });
     const p = g.answer('ok', async () => { await tick(20); return PROCEED; });
-    g.noteEnded('ok');
+    g.noteEnded('ok', { gone: true, deleted: true });
     expect((await p).action).toBe('proceed');
     await tick(20);
-    expect(released).toEqual([]);
+    expect(released).toEqual(['ok']);
+  });
+
+  it('a hung decision does not strand the thread: after 30 s the next ask starts a fresh one', async () => {
+    let now = 1_000_000;
+    const g = new DispatchGate({ now: () => now, rand: () => 0.5, deadlineMs: 15 });
+    const hung = vi.fn(() => new Promise<Decision>(() => undefined));
+    expect((await g.answer('h', hung)).action).toBe('wait');
+    expect((await g.answer('h', hung)).action).toBe('wait');
+    expect(hung).toHaveBeenCalledTimes(1); // joined while young
+    now += 31_000;
+    const fresh = vi.fn(async (): Promise<Decision> => PROCEED);
+    expect(await g.answer('h', fresh)).toEqual(PROCEED);
+    expect(fresh).toHaveBeenCalledTimes(1);
   });
 });

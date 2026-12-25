@@ -20,6 +20,8 @@
 import type { Decision } from './governor.js';
 
 export const DISPATCH_DEADLINE_MS = 6_000;
+/** A decision running longer than this is treated as hung: the next ask starts a fresh one instead of joining it. */
+export const JOIN_MAX_AGE_MS = 30_000;
 export const DEFER_BASE_MS = 5_000;
 export const DEFER_MAX_MS = 60_000;
 
@@ -43,7 +45,7 @@ export interface GateOptions {
   rand?: () => number;
   deadlineMs?: number;
   /** The thread ended while its decision was still running: give back what the late decision took. */
-  onLateEnded?: (threadId: string) => void | Promise<void>;
+  onLateEnded?: (threadId: string, ended: { gone: boolean; deleted: boolean }) => void | Promise<void>;
   log?: (level: 'info' | 'warn', msg: string) => void;
 }
 
@@ -51,7 +53,8 @@ export class DispatchGate {
   private inflight = new Map<string, Promise<Decision>>();
   private deferred = new Map<string, number>();
   private late = 0;
-  private endedWhile = new Set<string>();
+  private endedWhile = new Map<string, { gone: boolean; deleted: boolean }>();
+  private startedAt = new WeakMap<Promise<Decision>, number>();
   /** Decisions whose message has already been deferred. */
   private overdue = new WeakSet<Promise<Decision>>();
 
@@ -72,8 +75,15 @@ export class DispatchGate {
   async answer(threadId: string, work: () => Promise<Decision>): Promise<Decision> {
     const deadline = this.o.deadlineMs ?? DISPATCH_DEADLINE_MS;
     let task = this.inflight.get(threadId);
+    // A decision that has run far too long is hung: joining it would strand the thread for good.
+    if (task && this.o.now() - (this.startedAt.get(task) ?? 0) > JOIN_MAX_AGE_MS) {
+      this.o.log?.('warn', `dispatch for ${threadId} has been deciding for over ${JOIN_MAX_AGE_MS / 1000} s: starting a fresh decision`);
+      this.inflight.delete(threadId);
+      task = undefined;
+    }
     if (!task) {
       const mine: Promise<Decision> = work();
+      this.startedAt.set(mine, this.o.now());
       task = mine;
       this.inflight.set(threadId, mine);
       // Whatever happens, the entry goes away when the work ends; a late answer is counted, never dropped silently.
@@ -109,18 +119,20 @@ export class DispatchGate {
     throw first.err;
   }
 
-  /** The thread was archived or deleted, or its held message was cancelled: a decision still running must not leave a slot behind. */
-  noteEnded(threadId: string): void {
-    if (this.inflight.has(threadId)) this.endedWhile.add(threadId);
+  /** The thread was archived or deleted: a decision still running must not leave a slot or a waiter behind. */
+  noteEnded(threadId: string, ended: { gone: boolean; deleted: boolean }): void {
+    if (this.inflight.has(threadId)) this.endedWhile.set(threadId, ended);
     this.deferred.delete(threadId);
   }
 
   private settled(threadId: string, task: Promise<Decision>, ok: boolean): void {
     if (this.inflight.get(threadId) === task) this.inflight.delete(threadId);
-    // Only a message already deferred is given back: one answered in time is on its way to start, and the end event is about an earlier turn.
-    if (this.endedWhile.delete(threadId) && this.overdue.has(task)) {
-      this.o.log?.('info', `dispatch for ${threadId} finished after the thread ended: releasing what it took`);
-      void Promise.resolve(this.o.onLateEnded?.(threadId)).catch((err: unknown) => this.o.log?.('warn', `releasing ${threadId} after a late decision failed: ${errText(err)}`));
+    // The thread is gone, so nothing it took can ever run, whether the decision was late or not.
+    const ended = this.endedWhile.get(threadId);
+    this.endedWhile.delete(threadId);
+    if (ended && this.inflight.get(threadId) === undefined) {
+      this.o.log?.('info', `dispatch for ${threadId} finished after the thread was archived or deleted: releasing what it took`);
+      void Promise.resolve(this.o.onLateEnded?.(threadId, ended)).catch((err: unknown) => this.o.log?.('warn', `releasing ${threadId} after a late decision failed: ${errText(err)}`));
     }
     if (this.overdue.has(task)) {
       this.late++;
@@ -149,7 +161,7 @@ function errText(err: unknown): string {
 export function withTimeout<T>(call: () => Promise<T>, ms: number, what: string): Promise<T> {
   return new Promise<T>((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error(`${what} timed out after ${ms} ms`)), ms);
-    call().then(
+    Promise.resolve().then(call).then(
       (v) => {
         clearTimeout(timer);
         resolve(v);
@@ -162,16 +174,18 @@ export function withTimeout<T>(call: () => Promise<T>, ms: number, what: string)
   });
 }
 
-/** A port whose calls on the decision path give up instead of hanging: reads after 4 s, changes after 8 s. */
-export function boundPort<P extends object>(port: P, readMs = 4_000, writeMs = 8_000): P {
+/**
+ * A port whose reads on the decision path give up after 4 s instead of hanging. Changes (a thread move, a stop) are
+ * never cut short: a call that timed out could still be applied afterwards, leaving a slot and an account out of step
+ * with the thread. A slow change defers the message through the gate instead.
+ */
+export function boundPort<P extends object>(port: P, readMs = 4_000): P {
   const reads = new Set(['threadStatus', 'tokenCounters', 'threadCatalog', 'models', 'providers', 'contextUsage']);
-  const writes = new Set(['updateThread', 'stopThread']);
   return new Proxy(port, {
     get(target, key, receiver) {
       const v = Reflect.get(target, key, receiver) as unknown;
-      if (typeof v !== 'function' || typeof key !== 'string' || !(reads.has(key) || writes.has(key))) return v;
-      const ms = writes.has(key) ? writeMs : readMs;
-      return (...args: unknown[]) => withTimeout(() => (v as (...a: unknown[]) => Promise<unknown>).apply(target, args), ms, key);
+      if (typeof v !== 'function' || typeof key !== 'string' || !reads.has(key)) return v;
+      return (...args: unknown[]) => withTimeout(() => (v as (...a: unknown[]) => Promise<unknown>).apply(target, args), readMs, key);
     },
   });
 }

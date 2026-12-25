@@ -53,8 +53,6 @@ describe('dispatch checkpoint answers before Cloudroom gives up', () => {
       expect(a.reason!.length).toBeLessThanOrEqual(200);
       expect(a.reason).not.toMatch(/wi-\d|lead/); // no thread names in the reason
     }
-    // The sendAt values are jittered: not every worker comes back at the same instant (here the fixed rand makes them equal, so check the range instead).
-    expect(new Set(answers.map((a) => a.sendAt)).size).toBeGreaterThanOrEqual(1);
   });
 
   it('asked again after the slow read ends: one decision per thread (no second metadata read), and the answer is the real one', async () => {
@@ -62,7 +60,7 @@ describe('dispatch checkpoint answers before Cloudroom gives up', () => {
     const first = await t.dispatch('wi-69');
     expect(first.action).toBe('wait');
     const again = t.dispatch('wi-69'); // joins the decision still running
-    expect(await again).toMatchObject({ action: expect.stringMatching(/wait|proceed/) });
+    expect((await again).action).toBe('wait'); // still undecided at its own deadline; the read is not started again
     await slow(300);
     expect(t.metaCalls()).toBe(1);
     const final = await t.dispatch('wi-69');

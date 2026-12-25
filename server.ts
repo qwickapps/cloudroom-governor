@@ -13,7 +13,7 @@ import { readFile } from 'node:fs/promises';
 import { availableParallelism, hostname, loadavg, platform } from 'node:os';
 import { z } from 'zod';
 import { fromMeminfo, type HostPressure } from './src/core/hostload.js';
-import { DispatchGate, boundPort } from './src/core/dispatch-deadline.js';
+import { DispatchGate, boundPort, withTimeout } from './src/core/dispatch-deadline.js';
 import { clipReason, GovernorCore, msg, systemClock, type Clock, type CloudroomPort, type DispatchInput, type ListedThread } from './src/core/governor.js';
 import { ask, type AskTurn, type Complete } from './src/core/ask.js';
 import type { SeenThread } from './src/core/find.js';
@@ -924,7 +924,7 @@ export function createPlugin(options: PluginOptions = {}) {
     };
 
     // Answers inside Cloudroom's 10 s limit: a decision still running is deferred with a jittered sendAt, never failed.
-    const gate = new DispatchGate({ now: () => clock.now(), deadlineMs: options.dispatchDeadlineMs, rand: options.rand, onLateEnded: (id) => core.threadEnded(id, 'ended while its dispatch was being decided', { gone: false, deleted: false }), log: (level, text) => (level === 'warn' ? bb.log.warn(text) : bb.log.info(text)) });
+    const gate = new DispatchGate({ now: () => clock.now(), deadlineMs: options.dispatchDeadlineMs, rand: options.rand, onLateEnded: (id, e) => core.threadEnded(id, 'ended while its dispatch was being decided', e), log: (level, text) => (level === 'warn' ? bb.log.warn(text) : bb.log.info(text)) });
     bb.experimental_hooks.on('message.dispatch', async (ctx): Promise<MessageDispatchHookDecision> => {
       try {
         if (ctx.attempt === 'join-turn') return { action: 'proceed' };
@@ -934,7 +934,7 @@ export function createPlugin(options: PluginOptions = {}) {
         // Metadata is read only for a thread never classified, so it can't change a class later.
         if (core.firstSeen(ctx.thread.id) && ctx.attempt !== 'join-turn') {
           try {
-            metadata = (await bb.sdk.threads.getPluginMetadata({ threadId: ctx.thread.id })) as Record<string, unknown>;
+            metadata = (await withTimeout(() => bb.sdk.threads.getPluginMetadata({ threadId: ctx.thread.id }) as Promise<unknown>, 4_000, 'thread metadata')) as Record<string, unknown>;
           } catch {
             metadata = null;
           }
@@ -943,7 +943,7 @@ export function createPlugin(options: PluginOptions = {}) {
           const origin = ctx.thread.originPluginId ?? null;
           if (origin && getSettings(db).tier_metadata_plugins.includes(origin)) {
             try {
-              const data = (await bb.sdk.threads.getPluginMetadata({ threadId: ctx.thread.id, pluginId: origin })) as unknown;
+              const data = (await withTimeout(() => bb.sdk.threads.getPluginMetadata({ threadId: ctx.thread.id, pluginId: origin }) as Promise<unknown>, 4_000, 'thread metadata')) as unknown;
               if (data && typeof data === 'object' && !Array.isArray(data)) originMetadata = { pluginId: origin, data: data as Record<string, unknown> };
             } catch {
               originMetadata = null;
@@ -963,7 +963,7 @@ export function createPlugin(options: PluginOptions = {}) {
     });
 
     const ended = (why: string, gone = false, deleted = false) => async ({ thread }: { thread: { id: string } }) => {
-      if (gone || deleted) gate.noteEnded(thread.id);
+      if (gone || deleted) gate.noteEnded(thread.id, { gone, deleted });
       try {
         await core.threadEnded(thread.id, why, { gone, deleted });
         changed();
@@ -978,7 +978,6 @@ export function createPlugin(options: PluginOptions = {}) {
     bb.events.on('message.cancelled', ({ entry }) => {
       const w = entry.waitingOn as { kind?: string; pluginId?: string } | null;
       if (w?.kind === 'plugin' && w.pluginId === bb.pluginId) {
-        gate.noteEnded(entry.threadId);
         core.messageCancelled(entry.threadId);
         changed();
       }
