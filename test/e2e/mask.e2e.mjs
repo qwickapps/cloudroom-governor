@@ -153,11 +153,11 @@ try {
       await page.evaluate(() => {
         const host = document.createElement('div');
         host.style.cssText = 'position:relative;margin:8px;padding:4px';
-        host.innerHTML = '<style>#c-pseudo::before{content:"CANARY-PSEUDO-TEXT";font-size:20px;color:#c00}</style><div id="c-pseudo" style="min-height:30px"></div><div id="c-bg" style="width:220px;height:40px;background-image:url(\'data:image/svg+xml;utf8,<svg xmlns=%22http://www.w3.org/2000/svg%22 width=%22220%22 height=%2240%22><rect width=%22220%22 height=%2240%22 fill=%22%23fc0%22/><text x=%224%22 y=%2226%22 font-size=%2222%22>CANARY-BG-TEXT</text></svg>\')"></div><div id="c-shadow"></div>';
+        host.innerHTML = '<style>#c-pseudo::before{content:"CANARY-PSEUDO-TEXT";font-size:20px;color:#c00}</style><div id="c-pseudo" style="min-height:30px"></div><div id="c-bg" style="width:220px;height:40px;background-image:url(\'data:image/svg+xml;utf8,<svg xmlns=%22http://www.w3.org/2000/svg%22 width=%22220%22 height=%2240%22><rect width=%22220%22 height=%2240%22 fill=%22%23fc0%22/><text x=%224%22 y=%2226%22 font-size=%2222%22>CANARY-BG-TEXT</text></svg>\')"></div><div id="c-shadow"></div><style>#c-img::before{content:url(\'data:image/svg+xml;utf8,<svg xmlns=%22http://www.w3.org/2000/svg%22 width=%22200%22 height=%2236%22><rect width=%22200%22 height=%2236%22 fill=%22%2300c%22/><text x=%224%22 y=%2224%22 font-size=%2220%22 fill=%22white%22>CANARY-CONTENT-URL</text></svg>\')}</style><div id="c-img" style="min-height:36px"></div>';
         (document.querySelector('.op main') ?? document.querySelector('.op') ?? document.body).prepend(host);
         const sr = host.querySelector('#c-shadow').attachShadow({ mode: 'open' });
         sr.innerHTML = '<span style="font-size:20px;color:#06c">CANARY-SHADOW-TEXT</span>';
-        window.__injected = [host.querySelector('#c-pseudo'), host.querySelector('#c-bg'), sr.querySelector('span')]; // the text itself, inside the open shadow root
+        window.__injected = [host.querySelector('#c-pseudo'), host.querySelector('#c-bg'), sr.querySelector('span'), host.querySelector('#c-img')]; // the text itself, inside the open shadow root
       });
       await page.getByRole('button', { name: /^Send feedback/ }).click();
       const dialog = page.getByRole('dialog', { name: 'Send feedback about Optimus' });
@@ -169,7 +169,7 @@ try {
       if (!shown) console.log('NO PICTURE', at, await dialog.getByRole('status').innerText());
       const px = await page.evaluate(PIXELS);
       check(`${at}: a picture was taken and every non-static text, field and image (${px.rects ?? '?'} places, ${px.canaries ?? 0} canaries) is black in the real pixels (worst ${Math.round((px.worst ?? 0) * 100)}% "${px.worstText ?? ''}")`, shown === 1 && !px.error && px.rects > 0 && px.worst >= 0.97 && px.canaries === px.covered, JSON.stringify(px));
-      if (px.bad?.length) bad.push(`${at}: ${px.bad.join(', ')}`);
+      if (px.bad?.length) { bad.push(`${at}: ${px.bad.join(', ')}`); check(`${at}: no other text, field or image is left uncovered`, false, px.bad.join(', ')); }
       await page.screenshot({ path: `${out}/mask-${dev}-${name}-dialog.png` });
       // Removal: the picture, its blob and the review tick go.
       await dialog.getByLabel(/Exactly what will be sent/).fill('x');
