@@ -925,17 +925,10 @@ export function createPlugin(options: PluginOptions = {}) {
     };
 
     // Answers inside Cloudroom's 10 s limit: a decision still running is deferred with a jittered sendAt, never failed.
-    const gate = new DispatchGate({ now: () => clock.now(), deadlineMs: options.dispatchDeadlineMs, rand: options.rand, log: (level, text) => (level === 'warn' ? bb.log.warn(text) : bb.log.info(text)) });
+    const gate = new DispatchGate({ now: () => clock.now(), deadlineMs: options.dispatchDeadlineMs, rand: options.rand, onLateEnded: (id) => core.threadEnded(id, 'ended while its dispatch was being decided', { gone: false, deleted: false }), log: (level, text) => (level === 'warn' ? bb.log.warn(text) : bb.log.info(text)) });
     bb.experimental_hooks.on('message.dispatch', async (ctx): Promise<MessageDispatchHookDecision> => {
       try {
         if (ctx.attempt === 'join-turn') return { action: 'proceed' };
-        const governed = () => {
-          try {
-            return core.eligibilityGoverned(toDispatchInput(ctx, null, null));
-          } catch {
-            return true;
-          }
-        };
         const decision = await gate.answer(ctx.thread.id, async () => {
         let metadata: Record<string, unknown> | null = null;
         let originMetadata: DispatchInput['originMetadata'] = null;
@@ -962,7 +955,7 @@ export function createPlugin(options: PluginOptions = {}) {
         const d = await core.decide(toDispatchInput(ctx, metadata, originMetadata));
         changed();
         return d;
-      }, governed);
+      });
       // Cloudroom fails a message whose wait reason is over 200 characters: never send one.
         return decision.action === 'wait' ? { ...decision, reason: clipReason(decision.reason) } : decision;
       } catch (err) {
@@ -984,6 +977,7 @@ export function createPlugin(options: PluginOptions = {}) {
     });
 
     const ended = (why: string, gone = false, deleted = false) => async ({ thread }: { thread: { id: string } }) => {
+      if (gone || deleted) gate.noteEnded(thread.id);
       try {
         await core.threadEnded(thread.id, why, { gone, deleted });
         changed();
@@ -998,6 +992,7 @@ export function createPlugin(options: PluginOptions = {}) {
     bb.events.on('message.cancelled', ({ entry }) => {
       const w = entry.waitingOn as { kind?: string; pluginId?: string } | null;
       if (w?.kind === 'plugin' && w.pluginId === bb.pluginId) {
+        gate.noteEnded(entry.threadId);
         core.messageCancelled(entry.threadId);
         changed();
       }
@@ -1078,7 +1073,7 @@ export function createPlugin(options: PluginOptions = {}) {
         } catch (err) {
           bb.log.warn(`settling waiting changes failed: ${msg(err)}`);
         }
-        // Messages a failed or timed-out checkpoint left queued (no sendAt) are asked again once at start: an upgrade or restart recovers them.
+        // Every message still waiting on Optimus is asked again once at start. Cloudroom never re-asks a row it already marked failed (those need their sender to queue them again).
         await core.recheck();
         while (!signal.aborted) {
           try {

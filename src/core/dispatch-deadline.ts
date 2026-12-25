@@ -22,8 +22,6 @@ import type { Decision } from './governor.js';
 export const DISPATCH_DEADLINE_MS = 6_000;
 export const DEFER_BASE_MS = 5_000;
 export const DEFER_MAX_MS = 60_000;
-/** Deferrals in a row after which ungoverned work is let through (governed work never is). */
-export const FAIL_OPEN_AFTER = 5;
 
 const TRANSIENT = /timed? ?out|timeout|ETIMEDOUT|ECONN\w*|EAI_AGAIN|EPIPE|fetch failed|socket hang up|network|aborted|\b409\b|\b5\d\d\b|temporar|unavailable|busy/i;
 
@@ -44,6 +42,8 @@ export interface GateOptions {
   now: () => number;
   rand?: () => number;
   deadlineMs?: number;
+  /** The thread ended while its decision was still running: give back what the late decision took. */
+  onLateEnded?: (threadId: string) => void | Promise<void>;
   log?: (level: 'info' | 'warn', msg: string) => void;
 }
 
@@ -51,6 +51,7 @@ export class DispatchGate {
   private inflight = new Map<string, Promise<Decision>>();
   private deferred = new Map<string, number>();
   private late = 0;
+  private endedWhile = new Set<string>();
   /** Decisions whose message has already been deferred. */
   private overdue = new WeakSet<Promise<Decision>>();
 
@@ -66,10 +67,9 @@ export class DispatchGate {
   }
 
   /**
-   * Answer for `threadId` within the deadline. `work` is started only when no decision for the thread is
-   * running; `governed` says whether failing open is allowed after repeated transient failures.
+   * Answer for `threadId` within the deadline. `work` is started only when no decision for the thread is running.
    */
-  async answer(threadId: string, work: () => Promise<Decision>, governed: () => boolean): Promise<Decision> {
+  async answer(threadId: string, work: () => Promise<Decision>): Promise<Decision> {
     const deadline = this.o.deadlineMs ?? DISPATCH_DEADLINE_MS;
     let task = this.inflight.get(threadId);
     if (!task) {
@@ -103,20 +103,25 @@ export class DispatchGate {
       return first.d;
     }
     if (isTransient(first.err)) {
-      const n = (this.deferred.get(threadId) ?? 0) + 1;
-      if (!governed() && n > FAIL_OPEN_AFTER) {
-        this.deferred.delete(threadId);
-        this.o.log?.('warn', `dispatch for ${threadId} kept failing (${errText(first.err)}): letting ungoverned work through after ${FAIL_OPEN_AFTER} deferrals`);
-        return { action: 'proceed' };
-      }
       this.o.log?.('warn', `dispatch for ${threadId} hit a temporary failure (${errText(first.err)}): asking again later`);
       return this.defer(threadId, 'Cloudroom was slow to answer');
     }
     throw first.err;
   }
 
+  /** The thread was archived or deleted, or its held message was cancelled: a decision still running must not leave a slot behind. */
+  noteEnded(threadId: string): void {
+    if (this.inflight.has(threadId)) this.endedWhile.add(threadId);
+    this.deferred.delete(threadId);
+  }
+
   private settled(threadId: string, task: Promise<Decision>, ok: boolean): void {
     if (this.inflight.get(threadId) === task) this.inflight.delete(threadId);
+    // Only a message already deferred is given back: one answered in time is on its way to start, and the end event is about an earlier turn.
+    if (this.endedWhile.delete(threadId) && this.overdue.has(task)) {
+      this.o.log?.('info', `dispatch for ${threadId} finished after the thread ended: releasing what it took`);
+      void Promise.resolve(this.o.onLateEnded?.(threadId)).catch((err: unknown) => this.o.log?.('warn', `releasing ${threadId} after a late decision failed: ${errText(err)}`));
+    }
     if (this.overdue.has(task)) {
       this.late++;
       this.o.log?.('info', `dispatch for ${threadId} finished after its message was deferred (${ok ? 'answer kept as state, asked again' : 'failed'})`);
