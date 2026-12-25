@@ -173,6 +173,51 @@ describe('races between the idle event and the control loop', () => {
     expect(resumes(cloud, 'w1')).toHaveLength(1);
   });
 
+  // A send that fails after the thread moved on must not bring back a pause that is no longer owed.
+  async function failingSendWhile(during: (t: Awaited<ReturnType<typeof atHardStop>>) => Promise<void>) {
+    const t = await atHardStop();
+    const { core, cloud, clock } = t;
+    cloud.quota.set('claude-code', week(5, clock.t + 5 * HOUR));
+    await core.pollQuotas(clock.t, undefined, true);
+    cloud.sendMessage = async () => {
+      await during(t);
+      throw new Error('boom');
+    };
+    await core.threadEnded('w1', 'stopped (idle)');
+    const restored = (t.db.prepare(`SELECT requested_at FROM resume_pending WHERE thread_id = 'w1'`).get() as { requested_at: number } | undefined)?.requested_at;
+    return { ...t, restored };
+  }
+
+  it('a failed send is restored for the next pass when nothing happened to the thread meanwhile', async () => {
+    const t = await failingSendWhile(async () => {});
+    expect(t.restored).toBeDefined();
+  });
+
+  it('a failed send is not restored when the thread started a new turn while it was in flight', async () => {
+    const t = await failingSendWhile(async ({ core, clock }) => {
+      clock.advance(10_000); // past the launch interval
+      expect((await core.decide(cl('w1', P2))).action).toBe('proceed'); // started by hand
+    });
+    expect(t.restored).toBeUndefined();
+  });
+
+  it('a failed send is not restored when a person stopped the thread while it was in flight', async () => {
+    const t = await failingSendWhile(async ({ core }) => {
+      await core.threadEnded('w1', 'thread idle'); // stopped by hand
+    });
+    expect(t.restored).toBeUndefined();
+  });
+
+  it('a failed send never overwrites a newer pause: that pause keeps its own row and time', async () => {
+    const t = await failingSendWhile(async ({ core, clock, db }) => {
+      clock.advance(10_000);
+      expect((await core.decide(cl('w1', P2))).action).toBe('proceed');
+      const victim = db.prepare(`SELECT * FROM leases WHERE thread_id = 'w1'`).get();
+      await (core as unknown as { stopForPreemption(v: unknown, f: string, s: unknown, n: number, p: string): Promise<void> }).stopForPreemption(victim, 'the hard stop', core.settings(), clock.t, 'claude-code');
+    });
+    expect(t.restored).toBe(t.clock.t);
+  });
+
   it('a governor stop that begins while the end of the turn is still reading tokens keeps its pending resume', async () => {
     const { core, cloud, clock, db } = setup();
     cloud.quota.set('claude-code', week(10, clock.t + 2 * HOUR));
