@@ -1,0 +1,71 @@
+// @vitest-environment jsdom
+import { describe, expect, it } from 'vitest';
+import { describeElement, pickElement, privateRects, toFrame } from '../../src/ui/feedback/capture.js';
+import { buildDetails, detailsBlock, safeLine } from '../../src/ui/feedback/details.js';
+
+const ENV = { version: '1.2.3', browser: 'Chrome 142', system: 'macOS', layout: 'phone', viewport: { width: 391, height: 844 }, theme: 'dark' as const };
+
+describe('details are coarse and safe by construction', () => {
+  it('drops a secret-looking line, control characters and long text; keeps ordinary facts', () => {
+    expect(safeLine('State: Waiting')).toBe('State: Waiting');
+    expect(safeLine('token ghp_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA')).toBeNull();
+    expect(safeLine('a\u0000b\nc')).toBe('a b c');
+    expect(safeLine('x'.repeat(500))!.length).toBe(120);
+    expect(safeLine('   ')).toBeNull();
+  });
+
+  it('builds the lines, rounds the screen size, leaves out empty facts and puts the picked element in with no text', () => {
+    const items = buildDetails({ view: 'machines', filters: [], notes: [] }, ENV, 'button.op-btn in Machines');
+    expect(items.map((i) => i.id)).toEqual(['version', 'view', 'browser', 'display', 'element']);
+    expect(items.find((i) => i.id === 'display')!.text).toBe('Display: phone layout, about 400×850, dark theme');
+    expect(items.find((i) => i.id === 'element')!.text).toBe('Element: button.op-btn in Machines');
+    const with2 = buildDetails({ view: 'threads', filters: ['State: Idle'], notes: ['Threads listed: 1 of 1'] }, ENV, null);
+    expect(with2.map((i) => i.id)).toEqual(['version', 'view', 'filters', 'browser', 'display', 'counts']);
+  });
+
+  it('the report section lists only what was not left out, and is empty when everything was', () => {
+    const items = buildDetails({ view: 'overview', filters: [], notes: [] }, ENV, null);
+    expect(detailsBlock(items, new Set())).toMatch(/^### Details you chose to include\n\n- Optimus 1\.2\.3\n- View: overview\n/);
+    expect(detailsBlock(items, new Set(['view']))).not.toContain('View:');
+    expect(detailsBlock(items, new Set(items.map((i) => i.id)))).toBe('');
+  });
+});
+
+describe('capture helpers', () => {
+  it('names an element without its text', () => {
+    document.body.innerHTML = '<section data-testid="threads-page"><button class="op-thread-btn x-other" role="button">Secret thread title</button></section>';
+    const d = describeElement(document.querySelector('button')!);
+    expect(d).toBe('button[role=button].op-thread-btn in threads-page');
+    expect(d).not.toContain('Secret');
+  });
+
+  it('maps a page rectangle onto a picture taken at another size', () => {
+    expect(toFrame({ x: 100, y: 50, w: 200, h: 80 }, { width: 1000, height: 500 }, { width: 2000, height: 1000 })).toEqual({ x: 200, y: 100, w: 400, h: 160 });
+    expect(toFrame({ x: 10, y: 10, w: 10, h: 10 }, { width: 100, height: 100 }, { width: 100, height: 100 })).toEqual({ x: 10, y: 10, w: 10, h: 10 });
+  });
+
+  it('finds the private parts of the page by selector: thread rows and names, live lines and anything marked', () => {
+    document.body.innerHTML = '<div><button class="op-thread-btn">a</button><span class="op-live-line">b</span><p data-redact>c</p><p>public</p></div>';
+    for (const el of document.querySelectorAll('div *')) (el as HTMLElement).getBoundingClientRect = () => ({ left: 1, top: 2, width: 30, height: 10 }) as DOMRect;
+    expect(privateRects().length).toBe(4 - 1); // the public paragraph is not private
+  });
+
+  it('pointing: Enter picks the highlighted element, arrows move it, Escape cancels, and the layer is always removed', async () => {
+    document.body.innerHTML = '<main><section id="a"><p id="p1">one</p><p id="p2">two</p></section></main>';
+    for (const el of document.querySelectorAll('main, main *')) (el as HTMLElement).getBoundingClientRect = () => ({ left: 5, top: 5, width: 50, height: 20 }) as DOMRect;
+    const key = (k: string) => document.querySelector('.op-pick-layer')!.dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true }));
+    let picked = pickElement();
+    key('ArrowDown'); // main -> section
+    key('ArrowDown'); // section -> p1
+    key('ArrowRight'); // p1 -> p2
+    key('Enter');
+    expect((await picked)!.id).toBe('p2');
+    expect(document.querySelector('.op-pick-layer')).toBeNull();
+    picked = pickElement();
+    key('ArrowDown');
+    key('ArrowUp');
+    key('Escape');
+    expect(await picked).toBeNull();
+    expect(document.querySelector('.op-pick-layer')).toBeNull();
+  });
+});

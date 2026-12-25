@@ -1,3 +1,4 @@
+import { setFeedbackContext } from './feedback/context.js';
 import { useBbNavigate } from '@cloudroom-dev/plugin-sdk/app';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import type { ThreadLive } from '../core/activity.js';
@@ -321,6 +322,21 @@ export function Threads({ go, selected }: { go: Go; selected: string | null }) {
     }
   }
   for (const g of groups) g.state = familyState(g.rows.map((x) => x.row));
+  // What the feedback form may say about this page: the filters that are on and counts, never names or what was typed into the search.
+  const stateCounts = rows.reduce<Record<string, number>>((acc, t) => ({ ...acc, [stateOf(t)]: (acc[stateOf(t)] ?? 0) + 1 }), {});
+  const filterFacts = [
+    show !== 'all' ? `State: ${STATE_WORDS[show as StateKey].text}` : null,
+    onlyKids ? 'Subagents only' : null,
+    onHosts.length ? `${onHosts.length} machine${onHosts.length === 1 ? '' : 's'} chosen` : null,
+    !grouped ? 'Group by parent is off' : null,
+    q ? 'A search is active' : null,
+  ].filter((x): x is string => !!x);
+  const noteFacts = [`Threads listed: ${matches.length} of ${rows.length}`, ...Object.entries(stateCounts).map(([k, n]) => `${n} ${STATE_WORDS[k as StateKey].text.toLowerCase()}`)];
+  const contextKey = JSON.stringify([filterFacts, noteFacts]);
+  useEffect(() => {
+    setFeedbackContext({ view: 'threads', filters: filterFacts, notes: noteFacts });
+    return () => setFeedbackContext({ filters: [], notes: [] });
+  }, [contextKey]);
   const titles = new Map(rows.map(t => [t.id, shortTitle(t.title)]));
   const live = useThreadLive(matches.slice(0, 40).map(row => row.id));
   const [selection, setSelection] = useState({ query: q, id: null as string | null });
