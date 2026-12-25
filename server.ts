@@ -11,6 +11,7 @@ import {
   type RoomPluginApi,
 } from '@cloudroom-dev/plugin-sdk';
 import { z } from 'zod';
+import { DispatchGate, boundPort, withTimeout } from './src/core/dispatch-deadline.js';
 import { clipReason, GovernorCore, msg, PENDING_SWITCH, REASON_PREFIX, systemClock, type Clock, type CloudroomPort, type DispatchInput, type ListedThread } from './src/core/governor.js';
 import { ask, type AskTurn, type Complete } from './src/core/ask.js';
 import type { SeenThread } from './src/core/find.js';
@@ -692,6 +693,10 @@ export { KEY_SECRET_SLOTS };
 export interface PluginOptions {
   /** Reads the secret in a key's slot (tests pass a fake). Default: this plugin's own secret settings. */
   keySecret?: (slot: string) => Promise<string | undefined>;
+  /** How long the dispatch checkpoint may take before it defers the message (default 6 s; Cloudroom's own limit is 10 s). Tests shorten it. */
+  dispatchDeadlineMs?: number;
+  /** Jitter source for deferrals (tests pass a fixed one). */
+  rand?: () => number;
   /** The HTTP call to a provider's key endpoint (tests pass a fake). Default: fetch. */
   keyFetch?: FetchLike;
   clock?: Clock;
@@ -817,7 +822,7 @@ export function createPlugin(options: PluginOptions = {}) {
     bb.storage.migrate(db, MIGRATIONS);
     seedPolicies(db, clock.now(), options.seedPolicies);
     options.seed?.(db);
-    const port = options.port ? options.port(bb) : sdkPort(bb, clock);
+    const port = boundPort(options.port ? options.port(bb) : sdkPort(bb, clock));
     async function descendants(threadId: string) {
       const r = await bb.sdk.threads.experimental_listDescendants({ threadIds: [threadId], includeArchived: true, includeHidden: true });
       const family = r.threads.find(t => t.threadId === threadId);
@@ -919,14 +924,18 @@ export function createPlugin(options: PluginOptions = {}) {
       }
     };
 
+    // Answers inside Cloudroom's 10 s limit: a decision still running is deferred with a jittered sendAt, never failed.
+    const gate = new DispatchGate({ now: () => clock.now(), deadlineMs: options.dispatchDeadlineMs, rand: options.rand, onLateEnded: (id, e) => core.threadEnded(id, 'ended while its dispatch was being decided', e), log: (level, text) => (level === 'warn' ? bb.log.warn(text) : bb.log.info(text)) });
     bb.experimental_hooks.on('message.dispatch', async (ctx): Promise<MessageDispatchHookDecision> => {
       try {
+        if (ctx.attempt === 'join-turn') return { action: 'proceed' };
+        const decision = await gate.answer(ctx.thread.id, async () => {
         let metadata: Record<string, unknown> | null = null;
         let originMetadata: DispatchInput['originMetadata'] = null;
         // Metadata is read only for a thread never classified, so it can't change a class later.
         if (core.firstSeen(ctx.thread.id) && ctx.attempt !== 'join-turn') {
           try {
-            metadata = (await bb.sdk.threads.getPluginMetadata({ threadId: ctx.thread.id })) as Record<string, unknown>;
+            metadata = (await withTimeout(() => bb.sdk.threads.getPluginMetadata({ threadId: ctx.thread.id }) as Promise<unknown>, 4_000, 'thread metadata')) as Record<string, unknown>;
           } catch {
             metadata = null;
           }
@@ -935,17 +944,19 @@ export function createPlugin(options: PluginOptions = {}) {
           const origin = ctx.thread.originPluginId ?? null;
           if (origin && getSettings(db).tier_metadata_plugins.includes(origin)) {
             try {
-              const data = (await bb.sdk.threads.getPluginMetadata({ threadId: ctx.thread.id, pluginId: origin })) as unknown;
+              const data = (await withTimeout(() => bb.sdk.threads.getPluginMetadata({ threadId: ctx.thread.id, pluginId: origin }) as Promise<unknown>, 4_000, 'thread metadata')) as unknown;
               if (data && typeof data === 'object' && !Array.isArray(data)) originMetadata = { pluginId: origin, data: data as Record<string, unknown> };
             } catch {
               originMetadata = null;
             }
           }
         }
-        await syncKeyFps();
-        const decision = await core.decide(toDispatchInput(ctx, metadata, originMetadata));
+        await withTimeout(() => syncKeyFps(), 4_000, 'key fingerprints');
+        const d = await core.decide(toDispatchInput(ctx, metadata, originMetadata));
         changed();
-        // Cloudroom fails a message whose wait reason is over 200 characters: never send one.
+        return d;
+      });
+      // Cloudroom fails a message whose wait reason is over 200 characters: never send one.
         return decision.action === 'wait' ? { ...decision, reason: clipReason(decision.reason) } : decision;
       } catch (err) {
         // Fail open for ordinary work, so a governor bug never stalls the fleet. Not for work a route or a paid key
@@ -966,6 +977,7 @@ export function createPlugin(options: PluginOptions = {}) {
     });
 
     const ended = (why: string, gone = false, deleted = false) => async ({ thread }: { thread: { id: string } }) => {
+      if (gone || deleted) gate.noteEnded(thread.id, { gone, deleted });
       try {
         await core.threadEnded(thread.id, why, { gone, deleted });
         changed();
@@ -1060,6 +1072,8 @@ export function createPlugin(options: PluginOptions = {}) {
         } catch (err) {
           bb.log.warn(`settling waiting changes failed: ${msg(err)}`);
         }
+        // Every message still waiting on Optimus is asked again once at start. Cloudroom never re-asks a row it already marked failed (those need their sender to queue them again).
+        await core.recheck();
         while (!signal.aborted) {
           try {
             await knowMachines(bb, core, 5 * 60_000);
