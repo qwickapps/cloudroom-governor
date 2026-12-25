@@ -51,6 +51,11 @@ export function waitInfo(db: DB, staleMs: number, now: number): Map<string, Wait
         out.set(r.thread_id, { kind: 'unverified', ahead: 0, ignored: 0, nextAt: r.next_at, refusals: 0 });
         continue;
       }
+      if (r.guard_reason === 'noroom') {
+        // No model of its preset has room now: it waits for room like any capacity wait (and is asked again on a timer), but is not ahead of anyone on the lane it sits on.
+        out.set(r.thread_id, { kind: 'capacity', ahead: 0, ignored: 0, nextAt: r.next_at, refusals: 0 });
+        continue;
+      }
       if (r.guard_reason === 'moved' && (r.guard_count ?? 0) <= 1 && r.guard_stuck !== 1) {
         out.set(r.thread_id, { kind: 'moving', ahead: 0, ignored: 0, nextAt: null, refusals: 0 });
         continue;
