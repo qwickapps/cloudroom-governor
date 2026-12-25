@@ -1,0 +1,177 @@
+/**
+ * The dispatch checkpoint must answer Cloudroom well inside its 10 s limit, or the message fails with
+ * "did not decide within 10000ms" and no `sendAt`: the work is stranded instead of waiting.
+ *
+ * Decisions run one at a time (a cap check and the taking of its slot are one step), so under load a
+ * slow Cloudroom call, or a queue of starts, pushes every later message past the limit. This gate answers
+ * before the limit, every time:
+ *
+ * - The decision keeps running. Its answer is used if it comes in time; otherwise the message is deferred
+ *   with a short, jittered `sendAt` that grows with each deferral in a row (a bounded defer, never "proceed").
+ * - One decision per thread at a time: a second attempt for the same thread joins the one still running, so
+ *   a late result and a re-asked message never take two slots or run twice. A late answer is not lost: the
+ *   work it did (a slot, a held message) is what the next attempt finds, and a lease for a message that was
+ *   deferred is the same lease the next attempt rides.
+ * - A transient failure (timeout, connection, HTTP 409/5xx) defers the same way. Work no route or paid budget
+ *   governs fails open after a few deferrals in a row, as it always did; governed work keeps waiting.
+ *
+ * Pure of Cloudroom: the clock, the jitter and the timer are injected.
+ */
+import type { Decision } from './governor.js';
+
+export const DISPATCH_DEADLINE_MS = 6_000;
+export const DEFER_BASE_MS = 5_000;
+export const DEFER_MAX_MS = 60_000;
+
+const TRANSIENT = /timed? ?out|timeout|ETIMEDOUT|ECONN\w*|EAI_AGAIN|EPIPE|fetch failed|socket hang up|network|aborted|\b409\b|\b5\d\d\b|temporar|unavailable|busy/i;
+
+/** Whether a failure is the kind that goes away by itself, so the message should be asked again, not failed open at once. */
+export function isTransient(err: unknown): boolean {
+  const text = err instanceof Error ? `${err.name} ${err.message}` : String(err);
+  return TRANSIENT.test(text);
+}
+
+/** Wait before deferral number `n` (1 = first): doubling from the base, capped, ±25% jitter. Never below 1 s. */
+export function deferMs(n: number, rand: () => number = Math.random, base = DEFER_BASE_MS, max = DEFER_MAX_MS): number {
+  const raw = Math.min(max, base * 2 ** Math.max(0, n - 1));
+  const jitter = 0.75 + 0.5 * Math.min(1, Math.max(0, rand()));
+  return Math.max(1_000, Math.round(Math.min(max, raw * jitter)));
+}
+
+export interface GateOptions {
+  now: () => number;
+  rand?: () => number;
+  deadlineMs?: number;
+  /** The thread ended while its decision was still running: give back what the late decision took. */
+  onLateEnded?: (threadId: string) => void | Promise<void>;
+  log?: (level: 'info' | 'warn', msg: string) => void;
+}
+
+export class DispatchGate {
+  private inflight = new Map<string, Promise<Decision>>();
+  private deferred = new Map<string, number>();
+  private late = 0;
+  private endedWhile = new Set<string>();
+  /** Decisions whose message has already been deferred. */
+  private overdue = new WeakSet<Promise<Decision>>();
+
+  constructor(private readonly o: GateOptions) {}
+
+  /** Decisions still running (tests and status). */
+  get running(): number {
+    return this.inflight.size;
+  }
+  /** Decisions that finished after their message was already deferred. */
+  get lateCount(): number {
+    return this.late;
+  }
+
+  /**
+   * Answer for `threadId` within the deadline. `work` is started only when no decision for the thread is running.
+   */
+  async answer(threadId: string, work: () => Promise<Decision>): Promise<Decision> {
+    const deadline = this.o.deadlineMs ?? DISPATCH_DEADLINE_MS;
+    let task = this.inflight.get(threadId);
+    if (!task) {
+      const mine: Promise<Decision> = work();
+      task = mine;
+      this.inflight.set(threadId, mine);
+      // Whatever happens, the entry goes away when the work ends; a late answer is counted, never dropped silently.
+      mine.then(
+        () => this.settled(threadId, mine, true),
+        () => this.settled(threadId, mine, false),
+      );
+    }
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timedOut = Symbol('deadline');
+    const first = await Promise.race([
+      task.then(
+        (d) => ({ ok: true as const, d }),
+        (err: unknown) => ({ ok: false as const, err }),
+      ),
+      new Promise<typeof timedOut>((resolve) => {
+        timer = setTimeout(() => resolve(timedOut), deadline);
+      }),
+    ]);
+    if (timer) clearTimeout(timer);
+    if (first === timedOut) {
+      this.overdue.add(task);
+      return this.defer(threadId, 'it is still being decided');
+    }
+    if (first.ok) {
+      this.deferred.delete(threadId);
+      return first.d;
+    }
+    if (isTransient(first.err)) {
+      this.o.log?.('warn', `dispatch for ${threadId} hit a temporary failure (${errText(first.err)}): asking again later`);
+      return this.defer(threadId, 'Cloudroom was slow to answer');
+    }
+    throw first.err;
+  }
+
+  /** The thread was archived or deleted, or its held message was cancelled: a decision still running must not leave a slot behind. */
+  noteEnded(threadId: string): void {
+    if (this.inflight.has(threadId)) this.endedWhile.add(threadId);
+    this.deferred.delete(threadId);
+  }
+
+  private settled(threadId: string, task: Promise<Decision>, ok: boolean): void {
+    if (this.inflight.get(threadId) === task) this.inflight.delete(threadId);
+    // Only a message already deferred is given back: one answered in time is on its way to start, and the end event is about an earlier turn.
+    if (this.endedWhile.delete(threadId) && this.overdue.has(task)) {
+      this.o.log?.('info', `dispatch for ${threadId} finished after the thread ended: releasing what it took`);
+      void Promise.resolve(this.o.onLateEnded?.(threadId)).catch((err: unknown) => this.o.log?.('warn', `releasing ${threadId} after a late decision failed: ${errText(err)}`));
+    }
+    if (this.overdue.has(task)) {
+      this.late++;
+      this.o.log?.('info', `dispatch for ${threadId} finished after its message was deferred (${ok ? 'answer kept as state, asked again' : 'failed'})`);
+    }
+  }
+
+  private defer(threadId: string, why: string): Decision {
+    const n = (this.deferred.get(threadId) ?? 0) + 1;
+    this.deferred.set(threadId, n);
+    const wait = deferMs(n, this.o.rand);
+    return { action: 'wait', reason: `Optimus: ${why}; not started, asking again in ${Math.round(wait / 1000)} s`, sendAt: this.o.now() + wait };
+  }
+
+  /** A message that went through (or ended) clears its thread's run of deferrals. */
+  clear(threadId: string): void {
+    this.deferred.delete(threadId);
+  }
+}
+
+function errText(err: unknown): string {
+  return (err instanceof Error ? err.message : String(err)).slice(0, 120);
+}
+
+/** The same Cloudroom call, but it gives up after `ms` (a hung call must not hold up every decision behind it). */
+export function withTimeout<T>(call: () => Promise<T>, ms: number, what: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`${what} timed out after ${ms} ms`)), ms);
+    call().then(
+      (v) => {
+        clearTimeout(timer);
+        resolve(v);
+      },
+      (e: unknown) => {
+        clearTimeout(timer);
+        reject(e);
+      },
+    );
+  });
+}
+
+/** A port whose calls on the decision path give up instead of hanging: reads after 4 s, changes after 8 s. */
+export function boundPort<P extends object>(port: P, readMs = 4_000, writeMs = 8_000): P {
+  const reads = new Set(['threadStatus', 'tokenCounters', 'threadCatalog', 'models', 'providers', 'contextUsage']);
+  const writes = new Set(['updateThread', 'stopThread']);
+  return new Proxy(port, {
+    get(target, key, receiver) {
+      const v = Reflect.get(target, key, receiver) as unknown;
+      if (typeof v !== 'function' || typeof key !== 'string' || !(reads.has(key) || writes.has(key))) return v;
+      const ms = writes.has(key) ? writeMs : readMs;
+      return (...args: unknown[]) => withTimeout(() => (v as (...a: unknown[]) => Promise<unknown>).apply(target, args), ms, key);
+    },
+  });
+}

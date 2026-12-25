@@ -2,6 +2,17 @@
   "plugin": "usage-governor",
   "entries": [
     {
+      "version": "1.1.6",
+      "date": "2026-12-25",
+      "highlights": [
+        {
+          "kind": "fixed",
+          "title": "Waiting agents no longer get stranded under load",
+          "body": "Under load, several waiting agents could fail with “did not decide within 10000ms” and no time to try again, leaving their work stranded. Optimus now always answers inside six seconds. If its decision isn’t ready, or Cloudroom is slow, the message waits and is asked again after a short, growing, randomised pause (5 to 60 seconds). It never starts on an undecided check, however many times it waits, and a repeat ask never starts the work twice."
+        }
+      ]
+    },
+    {
       "version": "1.1.4",
       "date": "2026-12-25",
       "highlights": [

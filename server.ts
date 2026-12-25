@@ -13,6 +13,7 @@ import { readFile } from 'node:fs/promises';
 import { availableParallelism, hostname, loadavg, platform } from 'node:os';
 import { z } from 'zod';
 import { fromMeminfo, type HostPressure } from './src/core/hostload.js';
+import { DispatchGate, boundPort } from './src/core/dispatch-deadline.js';
 import { clipReason, GovernorCore, msg, systemClock, type Clock, type CloudroomPort, type DispatchInput, type ListedThread } from './src/core/governor.js';
 import { ask, type AskTurn, type Complete } from './src/core/ask.js';
 import type { SeenThread } from './src/core/find.js';
@@ -697,6 +698,10 @@ export function findCapacity(core: GovernorCore, m: MachineCatalog, mode: string
 // ------------------------------------------------------------------ plugin factory
 
 export interface PluginOptions {
+  /** How long the dispatch checkpoint may take before it defers the message (default 6 s; Cloudroom's own limit is 10 s). Tests shorten it. */
+  dispatchDeadlineMs?: number;
+  /** Jitter source for deferrals (tests pass a fixed one). */
+  rand?: () => number;
   clock?: Clock;
   port?: (bb: RoomPluginApi) => CloudroomPort;
   /** The model call Ask uses (tests pass a fake). Default: Cloudroom's completion service, when the host has it. */
@@ -816,7 +821,7 @@ export function createPlugin(options: PluginOptions = {}) {
     const db = bb.storage.database();
     bb.storage.migrate(db, MIGRATIONS);
     seedPolicies(db, clock.now(), options.seedPolicies);
-    const port = options.port ? options.port(bb) : sdkPort(bb, clock, options.hostRoom === undefined ? readOwnPressure : options.hostRoom);
+    const port = boundPort(options.port ? options.port(bb) : sdkPort(bb, clock, options.hostRoom === undefined ? readOwnPressure : options.hostRoom));
     async function descendants(threadId: string) {
       const r = await bb.sdk.threads.experimental_listDescendants({ threadIds: [threadId], includeArchived: true, includeHidden: true });
       const family = r.threads.find(t => t.threadId === threadId);
@@ -918,8 +923,12 @@ export function createPlugin(options: PluginOptions = {}) {
       }
     };
 
+    // Answers inside Cloudroom's 10 s limit: a decision still running is deferred with a jittered sendAt, never failed.
+    const gate = new DispatchGate({ now: () => clock.now(), deadlineMs: options.dispatchDeadlineMs, rand: options.rand, onLateEnded: (id) => core.threadEnded(id, 'ended while its dispatch was being decided', { gone: false, deleted: false }), log: (level, text) => (level === 'warn' ? bb.log.warn(text) : bb.log.info(text)) });
     bb.experimental_hooks.on('message.dispatch', async (ctx): Promise<MessageDispatchHookDecision> => {
       try {
+        if (ctx.attempt === 'join-turn') return { action: 'proceed' };
+        const decision = await gate.answer(ctx.thread.id, async () => {
         let metadata: Record<string, unknown> | null = null;
         let originMetadata: DispatchInput['originMetadata'] = null;
         // Metadata is read only for a thread never classified, so it can't change a class later.
@@ -941,9 +950,11 @@ export function createPlugin(options: PluginOptions = {}) {
             }
           }
         }
-        const decision = await core.decide(toDispatchInput(ctx, metadata, originMetadata));
+        const d = await core.decide(toDispatchInput(ctx, metadata, originMetadata));
         changed();
-        // Cloudroom fails a message whose wait reason is over 200 characters: never send one.
+        return d;
+      });
+      // Cloudroom fails a message whose wait reason is over 200 characters: never send one.
         return decision.action === 'wait' ? { ...decision, reason: clipReason(decision.reason) } : decision;
       } catch (err) {
         bb.log.error(`dispatch decision failed, letting the message through: ${msg(err)}`);
@@ -952,6 +963,7 @@ export function createPlugin(options: PluginOptions = {}) {
     });
 
     const ended = (why: string, gone = false, deleted = false) => async ({ thread }: { thread: { id: string } }) => {
+      if (gone || deleted) gate.noteEnded(thread.id);
       try {
         await core.threadEnded(thread.id, why, { gone, deleted });
         changed();
@@ -966,6 +978,7 @@ export function createPlugin(options: PluginOptions = {}) {
     bb.events.on('message.cancelled', ({ entry }) => {
       const w = entry.waitingOn as { kind?: string; pluginId?: string } | null;
       if (w?.kind === 'plugin' && w.pluginId === bb.pluginId) {
+        gate.noteEnded(entry.threadId);
         core.messageCancelled(entry.threadId);
         changed();
       }
@@ -988,6 +1001,8 @@ export function createPlugin(options: PluginOptions = {}) {
         } catch (err) {
           bb.log.warn(`settling waiting changes failed: ${msg(err)}`);
         }
+        // Every message still waiting on Optimus is asked again once at start. Cloudroom never re-asks a row it already marked failed (those need their sender to queue them again).
+        await core.recheck();
         while (!signal.aborted) {
           try {
             await knowMachines(bb, core, 5 * 60_000);
