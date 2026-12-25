@@ -206,6 +206,21 @@ describe('late mutations, duplicate starts and stale work', () => {
     expect(released).toEqual(['ok']);
   });
 
+  it('a superseded slow decision and its replacement both release for an archived thread (no slot leaks)', async () => {
+    let now = 1_000_000;
+    const released: string[] = [];
+    const g = new DispatchGate({ now: () => now, rand: () => 0.5, deadlineMs: 10, onLateEnded: (id) => { released.push(id); } });
+    const a = await g.answer('t', async () => { await tick(80); return PROCEED; });
+    expect(a.action).toBe('wait');
+    g.noteEnded('t', { gone: true, deleted: false });
+    now += 31_000; // the next ask finds A older than 30 s and starts B
+    const b = await g.answer('t', async () => { await tick(60); return PROCEED; });
+    expect(b.action).toBe('wait');
+    await tick(150);
+    expect(released.length).toBe(2);
+    expect(g.running).toBe(0);
+  });
+
   it('a hung decision does not strand the thread: after 30 s the next ask starts a fresh one', async () => {
     let now = 1_000_000;
     const g = new DispatchGate({ now: () => now, rand: () => 0.5, deadlineMs: 15 });
