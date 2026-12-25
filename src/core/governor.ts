@@ -1287,7 +1287,8 @@ export class GovernorCore {
         const first = own[0] ?? cands[0];
         const whyNot = first ? this.laneWhyNot(first.lane, input.threadId, priority, now, s, host, !!catalog) : null;
         const detail = `no ${preset.name} model has room now${whyNot ? ` (${laneName(first!.lane)}: ${whyNot.replace(/ for \d+ ?[a-z]+$/, '')})` : ''}`;
-        return this.hold(waiter, `${detail}; not started on ${laneName(current)}, which ${preset.name} does not list. Looked at again at every check and on a timer of up to 5 minutes`, nextAt, now, true);
+        const barred = offPreset ? `not started on ${laneName(current)}, which ${preset.name} does not list` : `${laneName(current)} cannot take it now`;
+        return this.hold(waiter, `${detail}; ${barred}. Looked at again at every check and on a timer of up to 5 minutes`, nextAt, now, true);
       }
       this.db.prepare(`DELETE FROM reroute_guard WHERE thread_id = ? AND reason = 'noroom'`).run(input.threadId);
       target = pick.lane;

@@ -3,6 +3,7 @@
 // moved to a lane that cannot take it, and nothing starts off its preset. (Held rows on the Optimus page, Dec 25: moves to a rate limited lane and
 // to a lane past its line, every few seconds.) Sanitized: generic ids.
 import { describe, expect, it } from 'vitest';
+import { explain } from '../../src/core/insight.js';
 import { upsertPolicy } from '../../src/core/policies.js';
 import { upsertPreset } from '../../src/core/presets.js';
 import { updateSettings } from '../../src/core/settings.js';
@@ -61,6 +62,28 @@ describe('a thread whose lane is not on its preset takes the first listed lane t
     const g = w.db.prepare(`SELECT reason, count FROM reroute_guard WHERE thread_id = 't'`).get() as { reason: string; count: number };
     expect(g.reason).toBe('noroom');
     expect(g.count).toBeLessThanOrEqual(3); // 200 s: the timer ran out at 30 s and at 90 s (then 120 s), not at every check
+  });
+
+  it('Explain and the Threads page call it a capacity wait that starts by itself, not a stuck message to resend', async () => {
+    const w = await fleet();
+    for (const p of ['pa', 'pb', 'pc']) rateLimit(w, p);
+    w.core.setThreadPreset('t', 'build');
+    await w.core.decide(agent('t'));
+    const e = explain(w.core, 't');
+    expect(e.waiting).toMatchObject({ kind: 'capacity', stuck: false });
+    expect(e.summary).toMatch(/starts by itself/);
+    expect(e.summary).not.toMatch(/will not start by itself|remove/);
+  });
+
+  it('a thread with no lane free holds nobody up: later work on its current lane still starts', async () => {
+    const w = await fleet();
+    for (const p of ['pa', 'pb', 'pc']) rateLimit(w, p);
+    upsertPolicy(w.db, { id: 'home', max_concurrent: 2 }, w.clock.t); // one shared slot and one for P0: a queue matters
+    w.core.setThreadPreset('blocked', 'build');
+    expect((await w.core.decide(agent('blocked'))).action).toBe('wait');
+    w.clock.advance(1_000);
+    const later = await w.core.decide(agent('later'));
+    expect(later.action).toBe('proceed');
   });
 
   it('moves as soon as one lane has room again, and the waiting record goes', async () => {
