@@ -2,6 +2,8 @@
 // once by a resume message that started the worker again, which the hard stop stopped again. A resume now waits for budget; a turn that ends
 // or is stopped by hand cancels a stale resume; one resume goes out after the reset.
 import { describe, expect, it } from 'vitest';
+import { admit } from '../../src/core/admission.js';
+import { listPolicies } from '../../src/core/policies.js';
 import { quotaView, type QuotaReading } from '../../src/core/quota.js';
 import { input, setup } from '../helpers.js';
 
@@ -90,6 +92,11 @@ describe('a degraded budget does not strand a paused thread', () => {
     cloud.quota.clear(); // the account usage becomes unreadable
     clock.advance(3 * HOUR); // and stale
     await core.pollQuotas(clock.t, undefined, true);
+    // The token budget it falls back to is itself at its hard stop: admission would still hold, the stop is not enforced.
+    const policy = listPolicies(core.db).find((p) => p.id === 'claude-code')!;
+    core.recordUsage('claude-code', 'other', 'worker', Math.round(policy.window_token_budget * 0.995));
+    expect(core.load(policy).degraded).toBeTruthy();
+    expect(admit(policy, core.load(policy), clock.t)).toMatchObject({ kind: 'hard_stop' });
     await core.tick();
     expect(resumes(cloud, 'w1')).toHaveLength(1);
     expect(resumes(cloud, 'w2')).toHaveLength(1);
