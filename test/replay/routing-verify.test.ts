@@ -308,10 +308,11 @@ describe('Average only, full catalogs: A (current) vs B (hermes-lead -> hermes-a
     const lane = (k: string) => (got[k]!.moved ? laneKey(got[k]!.moved!) : null);
     // acp-opencode is full only: in full mode its free model is the first choice where listed.
     for (const m of ['minibox', 'rupa', 'macstudio']) for (const c of ['A', 'B']) for (const p of ['N', 'P']) expect(lane(`${m}|${c}|${p}|full`)).toBe('acp-opencode:opencode/deepseek-v4.1-flash-free');
-    // accept-edits on minibox: A falls to codex terra, B to Qwen on hermes-agent.
-    for (const p of ['N', 'P']) {
-      expect(lane(`minibox|A|${p}|accept-edits`)).toBe('codex:gpt-6.1-terra');
-      expect(lane(`minibox|B|${p}|accept-edits`)).toBe(QWEN);
-    }
+    // accept-edits on minibox: A falls to codex terra while codex has room, B to Qwen on hermes-agent.
+    expect(lane('minibox|A|N|accept-edits')).toBe('codex:gpt-6.1-terra');
+    // Under pressure codex is past its daily cap: a lane without room is skipped, so A is not moved there and waits (it does not start off its preset either).
+    expect(lane('minibox|A|P|accept-edits')).toBeNull();
+    expect(got['minibox|A|P|accept-edits']!.result).toMatch(/waits on .*no average model has room now/);
+    for (const p of ['N', 'P']) expect(lane(`minibox|B|${p}|accept-edits`)).toBe(QWEN);
   }, 120_000);
 });
