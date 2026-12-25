@@ -54,6 +54,8 @@ export class DispatchGate {
   private deferred = new Map<string, number>();
   private late = 0;
   private endedWhile = new Map<string, { gone: boolean; deleted: boolean }>();
+  /** Every decision still running per thread, including a superseded slow one. */
+  private live = new Map<string, Set<Promise<Decision>>>();
   private startedAt = new WeakMap<Promise<Decision>, number>();
   /** Decisions whose message has already been deferred. */
   private overdue = new WeakSet<Promise<Decision>>();
@@ -84,6 +86,7 @@ export class DispatchGate {
     if (!task) {
       const mine: Promise<Decision> = work();
       this.startedAt.set(mine, this.o.now());
+      (this.live.get(threadId) ?? this.live.set(threadId, new Set()).get(threadId)!).add(mine);
       task = mine;
       this.inflight.set(threadId, mine);
       // Whatever happens, the entry goes away when the work ends; a late answer is counted, never dropped silently.
@@ -121,18 +124,24 @@ export class DispatchGate {
 
   /** The thread was archived or deleted: a decision still running must not leave a slot or a waiter behind. */
   noteEnded(threadId: string, ended: { gone: boolean; deleted: boolean }): void {
-    if (this.inflight.has(threadId)) this.endedWhile.set(threadId, ended);
+    if (this.live.get(threadId)?.size) this.endedWhile.set(threadId, ended);
     this.deferred.delete(threadId);
   }
 
   private settled(threadId: string, task: Promise<Decision>, ok: boolean): void {
     if (this.inflight.get(threadId) === task) this.inflight.delete(threadId);
-    // The thread is gone, so nothing it took can ever run, whether the decision was late or not.
+    // The thread is gone, so nothing it took can ever run, whether the decision was late or not. Every decision that ends
+    // while the thread is marked gone releases (a superseded hung one too); the mark clears when none is left running.
     const ended = this.endedWhile.get(threadId);
-    this.endedWhile.delete(threadId);
-    if (ended && this.inflight.get(threadId) === undefined) {
+    if (ended) {
       this.o.log?.('info', `dispatch for ${threadId} finished after the thread was archived or deleted: releasing what it took`);
       void Promise.resolve(this.o.onLateEnded?.(threadId, ended)).catch((err: unknown) => this.o.log?.('warn', `releasing ${threadId} after a late decision failed: ${errText(err)}`));
+    }
+    const left = this.live.get(threadId);
+    left?.delete(task);
+    if (!left?.size) {
+      this.live.delete(threadId);
+      this.endedWhile.delete(threadId);
     }
     if (this.overdue.has(task)) {
       this.late++;
