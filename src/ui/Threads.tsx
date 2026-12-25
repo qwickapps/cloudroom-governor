@@ -533,7 +533,6 @@ export function Threads({ go, selected }: { go: Go; selected: string | null }) {
                       aria-expanded={open}
                       data-family={g.root.id}
                       aria-controls={open ? `op-family-${g.root.id}` : undefined}
-                      aria-label={`Family: ${rootName}, ${STATE_WORDS[g.state].text.toLowerCase()}, ${kids} ${kids === 1 ? 'subagent' : 'subagents'}${g.waiting ? `, ${g.waiting} waiting` : ''}${g.rootWaiting ? ', top thread waiting' : ''}`}
                       disabled={searching}
                       title={searching ? 'Clear the search to fold or unfold families' : rootName}
                       onClick={() => setCollapsed((c) => (c.includes(g.root.id) ? c.filter((x) => x !== g.root.id) : [...c, g.root.id]))}
@@ -541,10 +540,10 @@ export function Threads({ go, selected }: { go: Go; selected: string | null }) {
                       <span aria-hidden="true">{open ? '▾' : '▸'}</span>
                       {/* One line: the name takes what is left and is cut with an ellipsis; the state and the counts keep their room. */}
                       <span className="op-family-name">Family: {rootName}</span>
-                      <span className="op-family-state" aria-hidden="true">
+                      <span className="op-family-state">
                         <Pill tone={STATE_WORDS[g.state].tone}>{STATE_WORDS[g.state].text}</Pill>
                       </span>
-                      <span className="op-muted op-small op-family-counts" aria-hidden="true">
+                      <span className="op-muted op-small op-family-counts">
                         <span className="op-family-full">
                           {kids} {kids === 1 ? 'subagent' : 'subagents'}
                           {g.waiting ? `, ${g.waiting} waiting` : ''}{g.rootWaiting ? ', top thread waiting' : ''}

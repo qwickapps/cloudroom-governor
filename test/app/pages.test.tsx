@@ -341,7 +341,8 @@ describe('thread families (#19)', () => {
     await open('threads', b);
     const toggle = await screen.findByRole('button', { name: /^Family: Main lead/ });
     fireEvent.click(toggle);
-    expect(toggle.getAttribute('aria-label')).toBe('Family: Main lead, waiting, 5 subagents, 2 waiting');
+    expect(toggle.textContent).toContain('Family: Main lead');
+    expect(toggle.getAttribute('aria-label')).toBeNull(); // the visible words are the name, so a screen reader hears what is shown
     // The visible line: the name in its own cut-off cell, the state as a pill, the counts after them.
     expect(toggle.querySelector('.op-family-name')!.textContent).toBe('Family: Main lead');
     expect(toggle.querySelector('.op-family-state')!.textContent).toBe('Waiting');
