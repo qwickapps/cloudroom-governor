@@ -81,11 +81,21 @@ interface Row {
 
 // ------------------------------------------------------------------ describing
 
+/** One entry of a list setting: a usage reset reads 'claude-code, expires 2027-01-15, used'; any other object as compact JSON, never '[object Object]'. */
+function fmtItem(v: unknown): string {
+  if (v !== null && typeof v === 'object') {
+    const r = v as { account?: unknown; expiresAt?: unknown; usedAt?: unknown };
+    if (typeof r.account === 'string' && typeof r.expiresAt === 'number') return `${r.account}, expires ${new Date(r.expiresAt).toISOString().slice(0, 10)}${r.usedAt ? ', used' : ''}`;
+    return JSON.stringify(v);
+  }
+  return String(v);
+}
+
 function fmtValue(key: string, v: unknown): string {
   if (v === null || v === undefined || v === '') return 'none';
   if (typeof v === 'boolean') return v ? 'on' : 'off';
   if (typeof v === 'number' && /_pct$/.test(key) && v <= 1 && !/pace_reserve_pct|min_slack_pct|day_cap_pct/.test(key)) return `${Math.round(v * 100)}%`;
-  if (Array.isArray(v)) return v.length ? v.join(', ') : 'none';
+  if (Array.isArray(v)) return v.length ? v.map(fmtItem).join(', ') : 'none';
   return String(v);
 }
 

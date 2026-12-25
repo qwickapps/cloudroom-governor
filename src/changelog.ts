@@ -6,6 +6,17 @@ export const CHANGELOG: Changelog = {
   "plugin": "usage-governor",
   "entries": [
     {
+      "version": "1.1.5",
+      "date": "2026-12-25",
+      "highlights": [
+        {
+          "kind": "fixed",
+          "title": "A used usage reset ends the rate limit and the old readings at once",
+          "body": "After you mark a usage reset used, Optimus reads the account straight away, and takes the new low numbers without waiting for three matching readings. A rate limit that was held until the end of a window that has now reset is lifted, work it held is asked again once, and the budget level the old numbers set is released. A rate limit that is not about a window that fell, a window still at its limit, other accounts, daily caps and the pace line are left as they were. The change line for a reset now names the reset instead of [object Object]."
+        }
+      ]
+    },
+    {
       "version": "1.1.4",
       "date": "2026-12-25",
       "highlights": [

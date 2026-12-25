@@ -463,6 +463,7 @@ const EVENT_WORDS: Record<string, string> = {
   resumed: 'Resumed',
   released: 'Finished',
   rate_limited: 'Rate limited',
+  provider_hold_lifted: 'Rate limit over (window reset)',
   policy_updated: 'Lane changed',
   policy_deleted: 'Lane deleted',
   settings_updated: 'Settings changed',

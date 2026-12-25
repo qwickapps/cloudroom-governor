@@ -10,7 +10,7 @@ export const LOG_GROUPS: Record<string, { name: string; kinds: EventKind[] }> = 
   waits: { name: 'Waits', kinds: ['held'] },
   moves: { name: 'Model moves', kinds: ['rerouted', 'returned', 'reroute_failed', 'no_lane', 'moved_by_hand', 'lane_manual'] },
   stops: { name: 'Stops', kinds: ['preempted', 'resumed', 'hard_stop', 'stop_failed', 'resume_failed'] },
-  limits: { name: 'Limits', kinds: ['rate_limited', 'quota_unavailable', 'quota_paused'] },
+  limits: { name: 'Limits', kinds: ['rate_limited', 'provider_hold_lifted', 'quota_unavailable', 'quota_paused'] },
   retries: { name: 'Retries', kinds: ['retry_scheduled', 'recovery_escalated'] },
   stalls: { name: 'Stalls', kinds: ['stall_restarted', 'stall_escalated', 'stall_left', 'director_stalled'] },
   outages: { name: 'Outages', kinds: ['provider_down', 'provider_up', 'host_busy', 'host_ok'] },

@@ -2,6 +2,7 @@
 // What's New and the feedback widget on the real Optimus page: shown for the installed version, hidden per browser, history, and nothing sent.
 import { cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { RELEASE } from '../../src/release.js';
 import { VERSION } from '../../src/version.js';
 import { backend, open } from './backend.js';
 
@@ -20,7 +21,8 @@ describe("What's New on Overview", () => {
   it('shows the installed version, hides on this browser, stays hidden after a remount, and keeps the history one click away', async () => {
     await open('', await backend());
     const card = await screen.findByRole('region', { name: new RegExp(`What.s new in Optimus ${VERSION.replace(/\./g, '\\.')}`) });
-    expect(card.textContent).toMatch(/Work waits for room on a busy machine/);
+    // The installed version's own notes, read from the shipped changelog rather than pinned by wording: a new release must not break this.
+    for (const h of RELEASE.changelog.entries.find((e) => e.version === VERSION)!.highlights) expect(card.textContent).toContain(h.title);
     fireEvent.click(within(card).getByRole('button', { name: 'Hide on this browser' }));
     await waitFor(() => expect(screen.queryByRole('region', { name: /What.s new in Optimus/ })).toBeNull());
     cleanup();

@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.1.5
+
+- **A used usage reset ends the rate limit and the old readings at once.** After you mark a usage reset used, Optimus reads the account straight away and takes the new low numbers without waiting for three matching readings. A rate limit that was held until the end of a window that has now reset (a fresh reading of the same account shows the window fell from near its limit and none is still full) is lifted, work it held is asked again once, and the budget level the old numbers latched is released. A rate limit that is not about a window that fell, a window still at its limit, other accounts, daily caps and the pace line are left as they were. The change line for a reset names the reset instead of `[object Object]`. On Dec 25 the old numbers (95/46/14%) and a rate limit to 04:40 UTC stayed for about fourteen minutes after the reset was used at 04:26.
+
 ## 1.1.4
 
 - **Work waits for room on a busy machine.** Every 30 seconds Optimus reads the room on the machine it runs on: memory available (`/proc/meminfo` MemAvailable), swap in use, and the five-minute load per CPU core. It is short of room when under 10% of memory is free, when swap is 80% or more full with under 25% of memory free, or when the load is 2.5 or more per core; it has room again only once memory is 20% free, swap pressure clears (35%) and the load is under 1.5 per core. While short of room, new agent work on that machine waits (P1 to P3, whoever's account or usage reset would allow it) and asks again every 30 seconds; a person's own message and urgent (P0) work still start, and no running thread is stopped. Overview shows the reason, and History records each hold and release as Optimus's. Other machines can't be read from the server, so they keep today's behaviour; the server's own machine is a thread with no machine, or the Cloudroom machine with this computer's name. Setting: *Wait for room on a busy machine* (`room_guard`, on).

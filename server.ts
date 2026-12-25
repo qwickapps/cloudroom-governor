@@ -1060,6 +1060,8 @@ export function createPlugin(options: PluginOptions = {}) {
         const r = list.find((x) => x.id === id);
         if (!r) return { ok: false, error: 'no such reset' };
         await fromPage(`Usage reset for ${r.account} used`, [{ kind: 'settings', patch: { usage_resets: list.map((x) => (x.id === id ? { ...x, usedAt: core.clock.now() } : x)) } }]);
+        // Read the account again now, not at the next 5-minute poll: the reset is what the person just did.
+        await core.pollQuotas(core.clock.now(), undefined, true).catch(() => undefined);
         return { ok: true, error: null };
       },
       'resets.remove': async ({ id }) => {
