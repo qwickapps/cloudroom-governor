@@ -1406,12 +1406,12 @@ export class GovernorCore {
       // flicker: drop the latch so the next step takes the level the new reading gives, instead of holding the old one for another few polls.
       // Only for a window that is this policy's: an account-wide one, or a model's own window the policy's models match.
       // The same rule quotaView reads windows by: an account-wide window is every policy's, a model's own window only a policy that names those models (not '*').
-      const mine = nearLimit.some((w) => w.model === null || (p.model_pattern !== '*' && globMatch(p.model_pattern, w.model)));
-      if (mine && this.db.prepare(`DELETE FROM budget_levels WHERE policy_id = ? AND level > 0`).run(p.id).changes > 0) lifted++;
+      const follows = nearLimit.filter((w) => w.model === null || (p.model_pattern !== '*' && globMatch(p.model_pattern, w.model)));
+      if (follows.length && this.db.prepare(`DELETE FROM budget_levels WHERE policy_id = ? AND level > 0`).run(p.id).changes > 0) lifted++;
       const st = this.db.prepare(`SELECT provider_hold_until, provider_hold_reason FROM model_state WHERE policy_id = ?`).get(p.id) as { provider_hold_until: number; provider_hold_reason: string | null } | undefined;
       if (!st || st.provider_hold_until <= now || st.provider_hold_reason !== 'rate limited') continue;
       // The hold ends when the window that blocked ended, so that window's old reset time is the hold's end (a minute of slack).
-      const matched = nearLimit.find((w) => w.prevResetsAt !== null && Math.abs(w.prevResetsAt - st.provider_hold_until) <= 60_000);
+      const matched = follows.find((w) => w.prevResetsAt !== null && Math.abs(w.prevResetsAt - st.provider_hold_until) <= 60_000);
       if (!matched) continue;
       this.db.prepare(`UPDATE model_state SET provider_hold_until = 0, provider_hold_reason = NULL WHERE policy_id = ?`).run(p.id);
       this.event('provider_hold_lifted', { policy_id: p.id, detail: `the ${account} ${matched.label} window fell from ${Math.round(matched.from)}% to ${Math.round(matched.to)}% (a reset); the rate limit held until ${new Date(st.provider_hold_until).toISOString()} is over` });

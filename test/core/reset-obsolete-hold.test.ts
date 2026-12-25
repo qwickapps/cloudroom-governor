@@ -272,3 +272,43 @@ describe('guards found in review of b248e75', () => {
     expect(acc).toBe(95); // the lone low reading is waiting for confirmation
   });
 });
+
+describe('guards found in review of 01052ee', () => {
+  it("a policy's hold is matched only against windows that policy follows: another model's window ending at the same time lifts nothing", async () => {
+    const t = setup();
+    const { core, cloud, clock, db } = t;
+    updateSettings(db, { reroute_enabled: false, pace_line_enabled: false });
+    const end = clock.t + 18 * MIN;
+    const weekEnd = clock.t + 3 * DAY;
+    const reading = (xUsed: number, xEnd: number): QuotaReading => ({
+      status: 'ok',
+      windows: [
+        { label: '7d', usedPercent: 50, resetsAt: weekEnd },
+        { label: '5h claude-x', usedPercent: xUsed, resetsAt: xEnd, model: 'claude-x' },
+      ],
+    });
+    cloud.quota.set('claude-code', reading(95, end));
+    await core.pollQuotas(clock.t, undefined, true);
+    upsertPolicy(db, { id: 'claude-y', provider: 'claude-code', model_pattern: 'claude-y*', quota_provider: 'claude-code', max_concurrent: 4 } as never, clock.t);
+    upsertPolicy(db, { id: 'claude-xs', provider: 'claude-code', model_pattern: 'claude-x*', quota_provider: 'claude-code', max_concurrent: 4 } as never, clock.t);
+    for (const id of ['claude-y', 'claude-xs']) db.prepare(`INSERT OR REPLACE INTO model_state (policy_id, provider_hold_until, provider_hold_reason) VALUES (?, ?, 'rate limited')`).run(id, end);
+    clock.advance(MIN);
+    declare(db, clock.t, core);
+    cloud.quota.set('claude-code', reading(0, clock.t + 4.5 * HOUR)); // claude-x's own 5h window reset
+    await core.pollQuotas(clock.t, undefined, true);
+    expect(holdUntil(db, 'claude-xs')).toBe(0); // the policy that names claude-x follows it
+    expect(holdUntil(db, 'claude-y')).toBe(end); // another model's policy does not
+  });
+
+  it('a verified fall (three matching reads, no declaration) lifts the hold too: the lift needs a verified fresh reset, not a click', async () => {
+    const t = await morning();
+    for (let i = 0; i < 3; i++) {
+      t.clock.advance(MIN);
+      t.cloud.quota.set('claude-code', read(0, t.sessionEnd, 46, t.weekEnd)); // the same window emptied (as a reset inside it)
+      await t.core.pollQuotas(t.clock.t, undefined, true);
+      if (i < 2) expect(holdUntil(t.db)).toBe(t.sessionEnd); // still waiting for confirmation
+    }
+    expect(holdUntil(t.db)).toBe(0);
+    expect(events(t.db, 'provider_hold_lifted')).toHaveLength(1);
+  });
+});
