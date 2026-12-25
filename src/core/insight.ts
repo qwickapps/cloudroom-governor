@@ -3,7 +3,7 @@ import { type GovernorCore, type PoolKind } from './governor.js';
 import { getPreset, type CatalogModel } from './presets.js';
 import { isRoute } from './upstreams.js';
 import { deletePolicy, getPolicy, listPolicies, matchPolicies, parseLanes, upsertPolicy, PolicyError, type Lane } from './policies.js';
-import { quotaView, windowWords } from './quota.js';
+import { quotaView, settleLatches, windowWords } from './quota.js';
 import { SettingsError, updateSettings, type GovernorSettings } from './settings.js';
 import type { PolicyInput, Priority, ThreadClassRow } from './types.js';
 
@@ -368,6 +368,7 @@ export function simulate(core: GovernorCore, change: Change, now = core.clock.no
         }
         throw err;
       }
+      if (Object.keys(change.settings ?? {}).some((k) => ['pace_p2_at_pct', 'pace_p3_at_pct', 'pace_floor'].includes(k))) settleLatches(core.db, core.settings());
       after = snapshot(core, now);
       throw new Rollback();
     })();

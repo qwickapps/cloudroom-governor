@@ -7,6 +7,11 @@
       "highlights": [
         {
           "kind": "fixed",
+          "title": "A short burst no longer holds work for days",
+          "body": "On a weekly or monthly limit, a few busy hours were stretched over the remaining days and background work waited while the account was at half its allowed use. Those limits are now guarded by their pace line alone; the 5-hour session window keeps the early hold. Hold messages now name the date."
+        },
+        {
+          "kind": "fixed",
           "title": "Waiting agents no longer get stranded under load",
           "body": "Under load, several waiting agents could fail with “did not decide within 10000ms” and no time to try again, leaving their work stranded. Optimus now always answers inside six seconds. If its decision isn’t ready, or Cloudroom is slow, the message waits and is asked again after a short, growing, randomised pause (5 to 60 seconds). It never starts on an undecided check, however many times it waits, and a repeat ask never starts the work twice."
         },
