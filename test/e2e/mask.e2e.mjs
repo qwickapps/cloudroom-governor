@@ -14,7 +14,7 @@ const out = resolve(process.argv[2] ?? 'renders');
 mkdirSync(out, { recursive: true });
 let current = null;
 const server = await createViteServer({
-  root: process.cwd(), configFile: false, logLevel: 'error', appType: 'mpa', server: { host: '127.0.0.1', port: 0 },
+  root: process.cwd(), configFile: false, logLevel: 'error', appType: 'mpa', ...(process.env.VITE_CACHE_DIR ? { cacheDir: process.env.VITE_CACHE_DIR } : {}), server: { host: '127.0.0.1', port: 0 },
   plugins: [{
     name: 'optimus-rpc',
     configureServer(s) {
@@ -97,11 +97,16 @@ const INIT = () => {
       const c = clip(el.getBoundingClientRect());
       if (c) rects.push({ ...c, t: el.tagName, canary: false });
     }
+    for (const el of window.__injected ?? []) {
+      const c = clip(el.getBoundingClientRect());
+      if (c) rects.push({ ...c, t: el.id, canary: true });
+    }
     return { rects, view };
   };
   const gdm = navigator.mediaDevices.getDisplayMedia.bind(navigator.mediaDevices);
   navigator.mediaDevices.getDisplayMedia = async (o) => { const s = await gdm(o); window.__expected = [walkExpected()]; return s; };
   window.__refuse = false;
+  window.__injected = [];
   window.__walkNow = walkExpected;
 };
 
@@ -144,6 +149,16 @@ try {
       await page.goto(url(path));
       await page.getByRole('button', { name: /^Send feedback/ }).waitFor();
       await page.waitForTimeout(700);
+      // Text that is not a text node: generated (::before) content, open shadow content, a painted background image. Each must be covered too.
+      await page.evaluate(() => {
+        const host = document.createElement('div');
+        host.style.cssText = 'position:relative;margin:8px;padding:4px';
+        host.innerHTML = '<style>#c-pseudo::before{content:"CANARY-PSEUDO-TEXT";font-size:20px;color:#c00}</style><div id="c-pseudo" style="min-height:30px"></div><div id="c-bg" style="width:220px;height:40px;background-image:url(\'data:image/svg+xml;utf8,<svg xmlns=%22http://www.w3.org/2000/svg%22 width=%22220%22 height=%2240%22><rect width=%22220%22 height=%2240%22 fill=%22%23fc0%22/><text x=%224%22 y=%2226%22 font-size=%2222%22>CANARY-BG-TEXT</text></svg>\')"></div><div id="c-shadow"></div>';
+        (document.querySelector('.op main') ?? document.querySelector('.op') ?? document.body).prepend(host);
+        const sr = host.querySelector('#c-shadow').attachShadow({ mode: 'open' });
+        sr.innerHTML = '<span style="font-size:20px;color:#06c">CANARY-SHADOW-TEXT</span>';
+        window.__injected = [host.querySelector('#c-pseudo'), host.querySelector('#c-bg'), sr.querySelector('span')]; // the text itself, inside the open shadow root
+      });
       await page.getByRole('button', { name: /^Send feedback/ }).click();
       const dialog = page.getByRole('dialog', { name: 'Send feedback about Optimus' });
       await dialog.waitFor();

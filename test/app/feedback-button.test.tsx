@@ -78,7 +78,8 @@ describe('the details filled in', () => {
     const dialog = start();
     const text = (within(dialog).getByLabelText(/Exactly what will be sent/) as HTMLTextAreaElement).value;
     expect(text).not.toMatch(/sk-ant/);
-    expect(text).toContain('Filters: State: Idle'.slice(0, 0) + 'View: threads');
+    expect(text).toContain('View: threads');
+    expect(text).toMatch(/Filters: .*State: Idle/); // the safe filter is kept, the secret-looking one dropped
     expect(within(dialog).queryByRole('alert')).toBeNull(); // nothing secret-looking got into the text
   });
 });
@@ -179,6 +180,11 @@ describe('capture is optional and always reviewable', () => {
     const tick = () => within(dialog).getByRole('checkbox', { name: /I have read the text above/ }) as HTMLInputElement;
     const file = new File([new Uint8Array([137, 80, 78, 71])], 'shot.png', { type: 'image/png' });
     fireEvent.change(within(dialog).getByLabelText('Choose a picture file'), { target: { files: [file] } });
+    fireEvent.click(tick());
+    expect(tick().checked).toBe(true);
+    // choosing another picture takes the tick back
+    fireEvent.change(within(dialog).getByLabelText('Choose a picture file'), { target: { files: [new File([new Uint8Array([1, 2, 3])], 'other.png', { type: 'image/png' })] } });
+    expect(tick().checked).toBe(false);
     fireEvent.click(tick());
     expect(tick().checked).toBe(true);
     fireEvent.click(within(dialog).getByRole('button', { name: 'Remove the picture' }));

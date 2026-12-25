@@ -59,6 +59,24 @@ describe('capture helpers', () => {
     for (const r of rects) expect(r.w).toBeGreaterThan(0);
   });
 
+  it('also covers open shadow content, a closed custom element whole, and a painted background image', () => {
+    document.body.innerHTML = '<main><x-open id="o"></x-open><x-closed id="c"></x-closed><div id="bg" style="background-image:url(x.png)"></div><p id="plain">plain</p></main>';
+    const box = { left: 10, top: 10, right: 60, bottom: 30, width: 50, height: 20 } as DOMRect;
+    const open = document.getElementById('o')!;
+    const shadow = open.attachShadow({ mode: 'open' });
+    shadow.innerHTML = '<span>CANARY-SHADOW</span>';
+    document.getElementById('c')!.attachShadow({ mode: 'closed' }); // unreadable from outside: cover the whole element
+    for (const el of document.querySelectorAll('main, main *, main *')) (el as HTMLElement).getBoundingClientRect = () => box;
+    for (const el of shadow.querySelectorAll('*')) (el as HTMLElement).getBoundingClientRect = () => box;
+    const texts = new Set<string>();
+    Range.prototype.getClientRects = function (this: Range) { texts.add(this.toString()); return [box] as unknown as DOMRectList; };
+    const rects = coverRects(document.body, { width: 800, height: 600 });
+    expect(texts.has('CANARY-SHADOW')).toBe(true); // read through the open shadow root
+    expect(texts.has('plain')).toBe(true);
+    // shadow text, the closed element, the background box, and the plain paragraph's text: at least four boxes
+    expect(rects.length).toBeGreaterThanOrEqual(4);
+  });
+
   it('a picture that is not this page, or cannot be covered, is refused and the original is never handed back', async () => {
     const png = new Blob(['x'], { type: 'image/png' });
     (globalThis as { createImageBitmap?: unknown }).createImageBitmap = async () => ({ width: 400, height: 400, close() {} });

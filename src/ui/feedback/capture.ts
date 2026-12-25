@@ -53,18 +53,32 @@ export function coverRects(root: HTMLElement = document.body, view: { width: num
   };
   const isStatic = (el: Element | null) => !!el?.closest(STATIC_SELECTOR);
   const skipTag = /^(SCRIPT|STYLE|NOSCRIPT|TEMPLATE|HEAD)$/;
-  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-  for (let n = walker.nextNode(); n; n = walker.nextNode()) {
-    const parent = n.parentElement;
-    if (!parent || skipTag.test(parent.tagName) || !(n.nodeValue ?? '').trim() || isStatic(parent)) continue;
-    const range = document.createRange();
-    range.selectNodeContents(n);
-    for (const r of range.getClientRects()) add(r);
-  }
-  for (const el of root.querySelectorAll(MEDIA)) {
-    if (isStatic(el)) continue;
-    add(el.getBoundingClientRect());
-  }
+  // Generated text (::before / ::after content) and painted images are not text nodes, so the box that carries them is covered whole.
+  const generated = (el: Element) => {
+    for (const pseudo of ['::before', '::after'] as const) {
+      const c = getComputedStyle(el, pseudo).content;
+      if (c && c !== 'none' && c !== 'normal' && c !== '""' && c !== "''") return true;
+    }
+    return /url\(/.test(getComputedStyle(el).backgroundImage || '');
+  };
+  const scan = (scope: Document | Element | ShadowRoot, host: Element | null) => {
+    const walker = document.createTreeWalker(scope, NodeFilter.SHOW_TEXT);
+    for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+      const parent = n.parentElement;
+      if (!parent || skipTag.test(parent.tagName) || !(n.nodeValue ?? '').trim() || isStatic(parent) || (host && isStatic(host))) continue;
+      const range = document.createRange();
+      range.selectNodeContents(n);
+      for (const r of range.getClientRects()) add(r);
+    }
+    for (const el of scope.querySelectorAll('*')) {
+      if (isStatic(el) || (host && isStatic(host)) || skipTag.test(el.tagName)) continue;
+      if (el.matches(MEDIA) || generated(el)) add(el.getBoundingClientRect());
+      // Open shadow content is read like the page; a custom element whose content cannot be read (closed) is covered whole.
+      if (el.shadowRoot) scan(el.shadowRoot, el);
+      else if (el.tagName.includes('-')) add(el.getBoundingClientRect());
+    }
+  };
+  scan(root, null);
   // Belt and braces: anything marked private is covered whole, whatever its box holds.
   for (const el of root.querySelectorAll('[data-redact]')) add(el.getBoundingClientRect());
   return out;

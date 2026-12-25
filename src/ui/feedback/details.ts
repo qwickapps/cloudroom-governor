@@ -39,7 +39,9 @@ export function buildDetails(ctx: FeedbackContext, env: EnvFacts, selected: stri
   };
   add('version', 'Optimus version', `Optimus ${env.version}`);
   add('view', 'The page you are on', `View: ${ctx.view}`);
-  if (ctx.filters.length) add('filters', 'Filters that are on', `Filters: ${ctx.filters.join('; ')}`);
+  // Each filter on its own: one that looks like a secret is dropped, the safe ones stay.
+  const filters = ctx.filters.filter((f) => safeLine(f) !== null);
+  if (filters.length) add('filters', 'Filters that are on', `Filters: ${filters.join('; ')}`);
   add('browser', 'Browser and system', [env.browser, env.system].filter(Boolean).join(' on ') || null);
   const display = [env.layout ? `${env.layout} layout` : null, env.viewport ? `about ${bucket(env.viewport.width)}×${bucket(env.viewport.height)}` : null, env.theme ? `${env.theme} theme` : null].filter(Boolean).join(', ');
   add('display', 'Screen size and theme', display ? `Display: ${display}` : null);

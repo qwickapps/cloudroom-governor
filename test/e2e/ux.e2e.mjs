@@ -14,7 +14,7 @@ const foldOnly = process.argv[3] === 'fold-only';
 mkdirSync(out, { recursive: true });
 let current = null;
 const server = await createViteServer({
-  root: process.cwd(), configFile: false, logLevel: 'error', appType: 'mpa', server: { host: '127.0.0.1', port: 0 },
+  root: process.cwd(), configFile: false, logLevel: 'error', appType: 'mpa', ...(process.env.VITE_CACHE_DIR ? { cacheDir: process.env.VITE_CACHE_DIR } : {}), server: { host: '127.0.0.1', port: 0 },
   plugins: [{
     name: 'optimus-rpc',
     configureServer(s) {
