@@ -201,11 +201,32 @@ describe('races between the idle event and the control loop', () => {
     expect(t.restored).toBeUndefined();
   });
 
-  it('a failed send is not restored when a person stopped the thread while it was in flight', async () => {
-    const t = await failingSendWhile(async ({ core }) => {
+  it('a failed send leaves no pending resume when a person started and stopped the thread while it was in flight', async () => {
+    const t = await failingSendWhile(async ({ core, clock }) => {
+      clock.advance(10_000);
+      expect((await core.decide(cl('w1', P2))).action).toBe('proceed');
       await core.threadEnded('w1', 'thread idle'); // stopped by hand
     });
     expect(t.restored).toBeUndefined();
+    await t.core.tick();
+    expect(resumes(t.cloud, 'w1')).toHaveLength(0);
+  });
+
+  it('a send that succeeds does not delete the row of a newer pause made while it was in flight', async () => {
+    const t = await atHardStop();
+    const { core, cloud, clock, db } = t;
+    cloud.quota.set('claude-code', week(5, clock.t + 5 * HOUR));
+    await core.pollQuotas(clock.t, undefined, true);
+    const send = cloud.sendMessage.bind(cloud);
+    cloud.sendMessage = async (id: string, text: string) => {
+      clock.advance(10_000);
+      expect((await core.decide(cl('w1', P2))).action).toBe('proceed');
+      const victim = db.prepare(`SELECT * FROM leases WHERE thread_id = 'w1'`).get();
+      await (core as unknown as { stopForPreemption(v: unknown, f: string, s: unknown, n: number, p: string): Promise<void> }).stopForPreemption(victim, 'the hard stop', core.settings(), clock.t, 'claude-code');
+      return send(id, text);
+    };
+    await core.threadEnded('w1', 'stopped (idle)');
+    expect((db.prepare(`SELECT requested_at FROM resume_pending WHERE thread_id = 'w1'`).get() as { requested_at: number }).requested_at).toBe(clock.t);
   });
 
   it('a failed send never overwrites a newer pause: that pause keeps its own row and time', async () => {

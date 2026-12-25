@@ -946,7 +946,6 @@ export class GovernorCore {
         )
         .run(threadId, primary.id, priority, role, now, turn?.provider ?? null, turn?.model ?? null);
       this.db.prepare(`DELETE FROM resume_pending WHERE thread_id = ?`).run(threadId); // a started turn: it is not paused any more
-      this.bumpResumeEpoch(threadId);
       this.db.prepare(`DELETE FROM lease_policies WHERE thread_id = ?`).run(threadId);
       const lp = this.db.prepare(`INSERT INTO lease_policies (thread_id, policy_id) VALUES (?, ?)`);
       const launch = this.db.prepare(
@@ -1017,7 +1016,6 @@ export class GovernorCore {
       .run(now, forWhat, victim.thread_id);
     // The lease is gone: the thread ended (or a person stopped it) after this victim was picked. There is nothing to stop and no pause to undo.
     if (marked.changes === 0) return;
-    this.bumpResumeEpoch(victim.thread_id);
     if (settings.resume_after_preemption) {
       this.db.prepare(`INSERT OR REPLACE INTO resume_pending (thread_id, requested_at) VALUES (?, ?)`).run(victim.thread_id, now);
     }
@@ -1737,7 +1735,6 @@ export class GovernorCore {
       return;
     }
     const lease = this.lease(threadId);
-    this.bumpResumeEpoch(threadId);
     if (lease) await this.readTokens(threadId);
     endKeyTurn(this.db, threadId, this.clock.now());
     if (lease) {
@@ -1786,34 +1783,29 @@ export class GovernorCore {
       return;
     }
     this.resumeHoldNoted.delete(threadId);
-    // Claim the row before sending: the idle event and the control loop can reach this together, and only the one that took the row sends.
-    if (this.db.prepare(`DELETE FROM resume_pending WHERE thread_id = ?`).run(threadId).changes === 0) return;
-    const epoch = this.resumeEpoch.get(threadId) ?? 0;
+    // One send at a time per thread. The row stays until the message is sent, so a failed send or a crash leaves it for the next pass and the thread
+    // is never left stopped; it is then removed only if it is still this pause's row (a new start already removed it, a newer pause replaced it).
+    if (this.resumeInFlight.has(threadId)) return;
+    this.resumeInFlight.add(threadId);
     try {
       // Each pause gets its own text: Cloudroom holds a message identical to one that already ran five times, which would strand the sixth resume.
       await this.port.sendMessage(threadId, `${this.settings().resume_message}\n\n(Paused at ${new Date(pending.requested_at).toISOString()}.)`);
     } catch (err) {
-      // The row goes back so the control loop tries again and the thread is never left stopped, unless the thread moved on while the send was
-      // in flight (a new start, a hand stop, a newer pause): then this pause is no longer owed, and a newer one keeps its own row.
-      if ((this.resumeEpoch.get(threadId) ?? 0) === epoch) this.db.prepare(`INSERT OR IGNORE INTO resume_pending (thread_id, requested_at) VALUES (?, ?)`).run(threadId, pending.requested_at);
       this.log('warn', `resuming ${threadId} failed: ${msg(err)}`);
       this.event('resume_failed', { thread_id: threadId, detail: `${msg(err)}; will try again` });
       return;
+    } finally {
+      this.resumeInFlight.delete(threadId);
     }
+    this.db.prepare(`DELETE FROM resume_pending WHERE thread_id = ? AND requested_at = ?`).run(threadId, pending.requested_at);
     this.event('resumed', { thread_id: threadId, detail: 'asked to carry on; waits for a slot' });
   }
 
   /** Threads whose deferred resume was already logged, so a long hold logs once. */
   private resumeHoldNoted = new Set<string>();
 
-  /**
-   * Bumped whenever a thread starts a turn, ends one, or is paused again. A resume whose send fails puts its pending row back only if the
-   * number is the one it started with: otherwise the thread has moved on (a new start, a hand stop, a newer pause) and the old pause is not owed.
-   */
-  private resumeEpoch = new Map<string, number>();
-  private bumpResumeEpoch(threadId: string): void {
-    this.resumeEpoch.set(threadId, (this.resumeEpoch.get(threadId) ?? 0) + 1);
-  }
+  /** Threads whose resume is being sent now: the idle event and the control loop can reach one pending row together, and only one sends. */
+  private resumeInFlight = new Set<string>();
 
   /**
    * Why a stopped thread's resume must wait, or null when it can be sent. A quota hold on the thread's own lane (the hard stop, a used-up
