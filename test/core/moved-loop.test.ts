@@ -81,4 +81,25 @@ describe('a queued message whose model its preset no longer lists', () => {
     expect(d.action).toBe('proceed');
     expect(w.cloud.tried).toBe(1);
   });
+
+  it('is not moved back and forth when room shifts between two listed lanes: one move, then it says to send it again', async () => {
+    const w = await fleet();
+    w.cloud.ready = ['claude-code', 'codex'];
+    w.cloud.catalog.set('codex', [{ model: 'gpt-x' }]);
+    await w.core.syncProviders();
+    upsertPolicy(w.db, { id: 'codex', provider: 'codex', model_pattern: '*', min_launch_interval_ms: 0, max_concurrent: 6 }, w.clock.t);
+    upsertPreset(w.db, { id: 'leader', lanes: 'claude-code:claude-sonnet-5-6, codex:gpt-x' }, w.clock.t);
+    w.core.setThreadPreset('lead', 'leader');
+    const limit = (policy: string, ms: number) => w.db.prepare(`INSERT INTO model_state (policy_id, provider_hold_until, provider_hold_reason) VALUES (?, ?, 'rate limited') ON CONFLICT(policy_id) DO UPDATE SET provider_hold_until = excluded.provider_hold_until`).run(policy, w.clock.t + ms);
+    await w.core.decide(msg('lead', 'claude-sonnet-5-5'));
+    limit('claude-code', 60_000);
+    w.clock.advance(6_000);
+    const d = await w.core.decide(msg('lead', 'claude-sonnet-5-5'));
+    limit('claude-code', 0);
+    limit('codex', 60_000);
+    w.clock.advance(6_000);
+    await w.core.decide(msg('lead', 'claude-sonnet-5-5'));
+    expect(w.cloud.tried).toBe(1);
+    expect(d.action === 'wait' && d.reason).toMatch(/remove it and send it again/);
+  });
 });
