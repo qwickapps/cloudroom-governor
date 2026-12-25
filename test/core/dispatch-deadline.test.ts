@@ -262,3 +262,20 @@ describe('late mutations, duplicate starts and stale work', () => {
     expect(fresh).toHaveBeenCalledTimes(1);
   });
 });
+
+describe('two ends of one thread at once', () => {
+  it('releasing a lease twice at once records one release and learns the turn length once', async () => {
+    const { setup, input } = await import('../helpers.js');
+    const w = setup();
+    w.cloud.ready = ['claude-code'];
+    await w.core.syncProviders();
+    const d = await w.core.decide(input('gone', { providerId: 'claude-code', model: 'claude-opus-5-6', initiator: 'agent', parentThreadId: 'lead' }));
+    expect(d.action).toBe('proceed');
+    expect((w.db.prepare(`SELECT COUNT(*) AS n FROM leases WHERE thread_id = 'gone'`).get() as { n: number }).n).toBe(1);
+    w.clock.advance(5_000);
+    await Promise.all([w.core.threadEnded('gone', 'thread archived', { gone: true }), w.core.threadEnded('gone', 'ended while its dispatch was being decided', { gone: true })]);
+    const n = (w.db.prepare(`SELECT COUNT(*) AS n FROM governor_events WHERE kind = 'released' AND thread_id = 'gone'`).get() as { n: number }).n;
+    expect(n).toBe(1);
+    expect((w.db.prepare(`SELECT COUNT(*) AS n FROM leases WHERE thread_id = 'gone'`).get() as { n: number }).n).toBe(0);
+  });
+});

@@ -1800,6 +1800,9 @@ export class GovernorCore {
 
   /** Free a thread's slot. `learn`: count how long the turn ran in the policy's average (not for a stalled turn). */
   private release(lease: LeaseRow, why: string, learn = true): void {
+    // Two ends of one thread (an archive and a late decision's cleanup) can both hold the same lease row: the second finds it gone and does nothing,
+    // so a turn's length is learned once and 'released' is recorded once.
+    if (!this.db.prepare(`SELECT 1 FROM leases WHERE thread_id = ?`).get(lease.thread_id)) return;
     const ran = this.clock.now() - lease.acquired_at;
     this.db.transaction(() => {
       // Learn how long a turn lasts here, for the forecast of what running work will still use.
