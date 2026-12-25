@@ -79,7 +79,7 @@ export class DispatchGate {
     let task = this.inflight.get(threadId);
     // A decision that has run far too long is hung: joining it would strand the thread for good.
     if (task && this.o.now() - (this.startedAt.get(task) ?? 0) > JOIN_MAX_AGE_MS) {
-      this.o.log?.('warn', `dispatch for ${threadId} has been deciding for over ${JOIN_MAX_AGE_MS / 1000} s: starting a fresh decision`);
+      this.safeLog('warn', `dispatch for ${threadId} has been deciding for over ${JOIN_MAX_AGE_MS / 1000} s: starting a fresh decision`);
       this.inflight.delete(threadId);
       task = undefined;
     }
@@ -116,7 +116,7 @@ export class DispatchGate {
       return first.d;
     }
     if (isTransient(first.err)) {
-      this.o.log?.('warn', `dispatch for ${threadId} hit a temporary failure (${errText(first.err)}): asking again later`);
+      this.safeLog('warn', `dispatch for ${threadId} hit a temporary failure (${errText(first.err)}): asking again later`);
       return this.defer(threadId, 'Cloudroom was slow to answer');
     }
     throw first.err;

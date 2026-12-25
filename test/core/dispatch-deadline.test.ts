@@ -240,6 +240,15 @@ describe('late mutations, duplicate starts and stale work', () => {
     }
   });
 
+  it('a logger that throws inside answer() (join-age and transient-failure warnings) never breaks the answer', async () => {
+    let now = 1_000_000;
+    const g = new DispatchGate({ now: () => now, rand: () => 0.5, deadlineMs: 5, log: () => { throw new Error('log boom'); } });
+    const hung = () => new Promise<Decision>(() => undefined);
+    expect((await g.answer('x', hung)).action).toBe('wait');
+    now += 31_000; // the join-age warning fires here
+    expect((await g.answer('x', async () => { throw new Error('HTTP 503'); })).action).toBe('wait'); // and the transient warning here
+  });
+
   it('a hung decision does not strand the thread: after 30 s the next ask starts a fresh one', async () => {
     let now = 1_000_000;
     const g = new DispatchGate({ now: () => now, rand: () => 0.5, deadlineMs: 15 });
