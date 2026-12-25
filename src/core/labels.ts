@@ -83,6 +83,7 @@ export const SETTING_LABELS: Record<keyof GovernorSettings, [string, string?]> =
   inflight_reserve: ['Account usage reserved per thread started since the last reading (0 to 1)', '0.02 = 2 points each'],
   pace_reserve_pct: ['Points of each window kept back from the pace line', 'for P0 and you, until the window ends'],
   use_resets: ['Use quota fully while a usage reset is available', 'pacing stops for that account until the reset is used or expires'],
+  room_guard: ['Wait for room on a busy machine', 'new agent work waits while a machine is short of memory or CPU; nothing running is stopped'],
   usage_resets: ['Usage resets you have', 'one per account, with its expiry'],
   reset_use_at_pct: ['Ask for the reset when a window is this full', '0.9 is 90%'],
   reset_use_within_ms: ['...or when it expires within this long'],

@@ -6,6 +6,17 @@ export const CHANGELOG: Changelog = {
   "plugin": "usage-governor",
   "entries": [
     {
+      "version": "1.1.4",
+      "date": "2026-12-25",
+      "highlights": [
+        {
+          "kind": "new",
+          "title": "Work waits for room on a busy machine",
+          "body": "Optimus reads the memory, swap and load of the machine it runs on. When that machine is short of room, new agent work there waits, even while a usage reset lets the account run fully, and starts on its own once the machine has room again. Running threads are never stopped for this, and your own messages and urgent work still start. Overview says why, and History records each hold and release. Turn it off with Wait for room on a busy machine in Settings."
+        }
+      ]
+    },
+    {
       "version": "1.1.3",
       "date": "2026-12-24",
       "highlights": [

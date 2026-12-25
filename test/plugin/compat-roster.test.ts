@@ -68,7 +68,7 @@ async function load() {
       } as never,
     },
   });
-  await createPlugin({ clock, complete: null, seedPolicies: TEST_POLICIES })(host.bb);
+  await createPlugin({ clock, complete: null, seedPolicies: TEST_POLICIES, hostRoom: null })(host.bb);
   const rpc = (m: string, input: unknown) => host.harness.callRpc(m, input) as Promise<Record<string, unknown>>;
   expect(await rpc('settings.update', { tier_metadata_plugins: [ROSTER] })).toMatchObject({ ok: true });
   const hook = host.harness.registrations.hooks['message.dispatch']!;

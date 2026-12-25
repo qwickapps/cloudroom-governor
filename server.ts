@@ -9,7 +9,10 @@ import {
   type PluginTurnFailedEvent,
   type RoomPluginApi,
 } from '@cloudroom-dev/plugin-sdk';
+import { readFile } from 'node:fs/promises';
+import { availableParallelism, hostname, loadavg, platform } from 'node:os';
 import { z } from 'zod';
+import { fromMeminfo, type HostPressure } from './src/core/hostload.js';
 import { clipReason, GovernorCore, msg, systemClock, type Clock, type CloudroomPort, type DispatchInput, type ListedThread } from './src/core/governor.js';
 import { ask, type AskTurn, type Complete } from './src/core/ask.js';
 import type { SeenThread } from './src/core/find.js';
@@ -202,7 +205,41 @@ export const rpcContract = defineRpcContract({
 // ------------------------------------------------------------------ Cloudroom port
 
 /** The governor's view of Cloudroom, through the plugin SDK. */
-export function sdkPort(bb: RoomPluginApi, clock: Clock = systemClock): CloudroomPort {
+/** This machine's room: memory and swap from /proc/meminfo on Linux, load on every system. */
+export async function readOwnPressure(): Promise<HostPressure | null> {
+  const cores = availableParallelism();
+  const load = loadavg()[1] ?? 0;
+  // Windows reports a load of 0 always: no reading.
+  const loadPerCpu = cores > 0 && load > 0 ? load / cores : null;
+  let mem: Pick<HostPressure, 'memAvailFrac' | 'swapUsedFrac'> = { memAvailFrac: null, swapUsedFrac: null };
+  if (platform() === 'linux') {
+    try {
+      mem = fromMeminfo(await readFile('/proc/meminfo', 'utf8'));
+    } catch {
+      // no reading
+    }
+  }
+  return loadPerCpu === null && mem.memAvailFrac === null ? null : { ...mem, loadPerCpu };
+}
+
+const short = (n: string) => n.trim().toLowerCase().split('.')[0] ?? '';
+let ownMachine: { at: number; ids: Set<string> } | null = null;
+
+/** Whether a Cloudroom machine is the one this server runs on: the same name as this computer. */
+function ownMachineCheck(bb: RoomPluginApi) {
+  return async (hostId: string): Promise<boolean> => {
+    const now = Date.now();
+    if (!ownMachine || now - ownMachine.at > 300_000) {
+      const me = short(hostname());
+      const hosts = (await bb.sdk.hosts.list()) as { id: string; name: string }[];
+      ownMachine = { at: now, ids: new Set(me ? hosts.filter((h) => short(h.name) === me).map((h) => h.id) : []) };
+    }
+    return ownMachine.ids.has(hostId);
+  };
+}
+
+export function sdkPort(bb: RoomPluginApi, clock: Clock = systemClock, readRoom: (() => Promise<HostPressure | null>) | null = readOwnPressure): CloudroomPort {
+  const isOwnMachine = ownMachineCheck(bb);
   const usage = new UsageSource({
     now: () => clock.now(),
     readStore: () =>
@@ -363,6 +400,12 @@ export function sdkPort(bb: RoomPluginApi, clock: Clock = systemClock): Cloudroo
     },
     async compactThread(threadId) {
       await bb.sdk.threads.compact({ threadId });
+    },
+    async hostPressure(hostId) {
+      // Only the server's own machine can be read: a thread with no machine, or one whose machine
+      // has this machine's name. Another machine can't be read from here, so it keeps today's behaviour.
+      if (!readRoom || (hostId !== null && !(await isOwnMachine(hostId)))) return null;
+      return readRoom();
     },
     async turnActivity(threadId) {
       const [progress, watchdog, started] = await Promise.all([
@@ -660,6 +703,8 @@ export interface PluginOptions {
   complete?: Complete | null;
   /** The policies a new install starts with (tests seed an example fleet). Default: SEED_POLICIES. */
   seedPolicies?: readonly SeedPolicy[];
+  /** Reads the server's own machine's room (tests pass null, so the test machine's load never counts). Default: readOwnPressure. */
+  hostRoom?: (() => Promise<HostPressure | null>) | null;
 }
 
 /** Cloudroom's one-shot JSON completion, when this host offers it. */
@@ -771,7 +816,7 @@ export function createPlugin(options: PluginOptions = {}) {
     const db = bb.storage.database();
     bb.storage.migrate(db, MIGRATIONS);
     seedPolicies(db, clock.now(), options.seedPolicies);
-    const port = options.port ? options.port(bb) : sdkPort(bb, clock);
+    const port = options.port ? options.port(bb) : sdkPort(bb, clock, options.hostRoom === undefined ? readOwnPressure : options.hostRoom);
     async function descendants(threadId: string) {
       const r = await bb.sdk.threads.experimental_listDescendants({ threadIds: [threadId], includeArchived: true, includeHidden: true });
       const family = r.threads.find(t => t.threadId === threadId);

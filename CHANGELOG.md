@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.1.4
+
+- **Work waits for room on a busy machine.** Every 30 seconds Optimus reads the room on the machine it runs on: memory available (`/proc/meminfo` MemAvailable), swap in use, and the five-minute load per CPU core. It is short of room when under 10% of memory is free, when swap is 80% or more full with under 25% of memory free, or when the load is 2.5 or more per core; it has room again only once memory is 20% free, swap pressure clears (35%) and the load is under 1.5 per core. While short of room, new agent work on that machine waits (P1 to P3, whoever's account or usage reset would allow it) and asks again every 30 seconds; a person's own message and urgent (P0) work still start, and no running thread is stopped. Overview shows the reason, and History records each hold and release as Optimus's. Other machines can't be read from the server, so they keep today's behaviour; the server's own machine is a thread with no machine, or the Cloudroom machine with this computer's name. Setting: *Wait for room on a busy machine* (`room_guard`, on).
+
 ## 1.1.3
 
 - **No prompt about model sources.** Overview's "Where … is spent isn't set yet" note is gone. A source Optimus can't place stays as it was, which is the safe choice: its models run when a thread picks them, and Optimus routes no other work there, so no paid spending starts and no limit changes. Settings and Ask still set a source when you want Optimus to route work to it.
