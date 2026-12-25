@@ -680,8 +680,9 @@ export class GovernorCore {
     if (!candidates.length) return undefined;
     const enabled = listPolicies(this.db, { enabledOnly: true });
     for (const w of candidates) {
-      // A thread held over its own message (just moved, or asking for a model its preset dropped) can't start as it is: it is ahead of nobody.
-      if (!w.c_provider || this.offQueue.has(w.thread_id)) continue;
+      // Ahead of nobody: a thread held over its own message (just moved, or asking for a model its preset dropped) and a thread with no lane of
+      // its preset free. Neither can start as it is on the lane it sits on.
+      if (!w.c_provider || this.offQueue.has(w.thread_id) || this.noRoom.has(w.thread_id)) continue;
       const theirs = this.policiesFor(w.c_provider, w.c_model, enabled);
       if (!theirs.some((p) => p.id === policy.id)) continue;
       if (theirs.every((p) => allows(admit(p, this.load(p, now, settings, w.c_host), now), w.priority))) return w;
@@ -951,6 +952,7 @@ export class GovernorCore {
     const candidates = this.presetCandidates(preset, host, catalog, current, input.permissionMode ?? null);
     if (catalog && !catalog.get(current.provider)?.length && candidates.some(c => covers(c.lane, current))) return null;
     const cands = candidates.filter(c => c.usable);
+    const offPreset = !candidates.some((c) => covers(c.lane, current));
     if (!cands.length) return null;
     const own = cands.filter((c) => !c.stepDown);
     const first = (own[0] ?? cands[0])!.lane;
@@ -982,7 +984,8 @@ export class GovernorCore {
         const firstLane = own[0] ?? cands[0];
         const whyNot = firstLane ? this.laneWhyNot(firstLane.lane, input.threadId, priority, now, s, host, !!catalog) : null;
         const detail = `no ${preset.name} model has room now${whyNot ? ` (${laneName(firstLane!.lane)}: ${whyNot.replace(/ for \d+ ?[a-z]+$/, '')})` : ''}`;
-        return this.hold(waiter, `${detail}; not started on ${laneName(current)}, which ${preset.name} does not list. Looked at again at every check and on a timer of up to 5 minutes`, nextAt, now);
+        const barred = offPreset ? `not started on ${laneName(current)}, which ${preset.name} does not list` : `${laneName(current)} cannot take it now`;
+        return this.hold(waiter, `${detail}; ${barred}. Looked at again at every check and on a timer of up to 5 minutes`, nextAt, now);
       }
       this.noRoom.delete(input.threadId);
       target = pick.lane;

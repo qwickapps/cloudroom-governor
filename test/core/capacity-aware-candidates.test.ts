@@ -61,6 +61,17 @@ describe('a thread whose lane is not on its preset takes the first listed lane t
     // 200 s: the timer ran out at 30 s, then 60 s, then 120 s; it is not asked at every check (the same words, so one 'held' line)
   });
 
+  it('a thread with no lane free holds nobody up: later work on its current lane still starts', async () => {
+    const w = await fleet();
+    for (const p of ['pa', 'pb', 'pc']) rateLimit(w, p);
+    upsertPolicy(w.db, { id: 'home', max_concurrent: 2 }, w.clock.t); // one shared slot and one for P0: a queue matters
+    w.core.setThreadPreset('blocked', 'build');
+    expect((await w.core.decide(agent('blocked'))).action).toBe('wait');
+    w.clock.advance(1_000);
+    const later = await w.core.decide(agent('later'));
+    expect(later.action).toBe('proceed');
+  });
+
   it('moves as soon as one lane has room again, and the waiting record goes', async () => {
     const w = await fleet();
     for (const p of ['pa', 'pb', 'pc']) rateLimit(w, p);
