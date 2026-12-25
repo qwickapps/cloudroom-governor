@@ -340,20 +340,27 @@ export class GovernorCore {
 
   /** Whether this thread was already moved to this lane for the message it is still asking with. */
   private wasMoved(threadId: string, target: Lane, now: number): boolean {
-    const r = this.movedTo.get(threadId);
-    return !!r && r.target === `${target.provider}:${target.model}` && now - r.lastAt < 10 * 60_000;
+    return this.recentMove(threadId, now)?.target === `${target.provider}:${target.model}`;
   }
 
-  /** The hold for a thread already moved to this lane whose message still asks for another, or null when it has not been. */
-  private movedAlready(input: DispatchInput, priority: Priority, target: Lane, waiter: WaiterRow, now: number): Decision | null {
-    const r = this.movedTo.get(input.threadId);
-    if (!r || !this.wasMoved(input.threadId, target, now)) return null;
-    r.count += 1;
-    r.lastAt = now;
-    const delay = [5_000, 15_000, 60_000, 300_000][Math.min(r.count - 2, 3)]!;
-    const asked = laneName({ provider: input.providerId, model: input.model });
+  /** The lane a thread was moved to in the last ten minutes, or null. */
+  private recentMove(threadId: string, now: number): { target: string; count: number; lastAt: number } | null {
+    const r = this.movedTo.get(threadId);
+    return r && now - r.lastAt < 10 * 60_000 ? r : null;
+  }
+
+  /**
+   * The hold for a thread that was moved and whose queued message still asks for a model its preset does not list. No further move can make this
+   * message start (even to another listed lane), so it is not moved again: it says what to do, is asked rarely and holds nobody up.
+   */
+  private movedAlready(input: DispatchInput, moved: { target: string; count: number; lastAt: number }, waiter: WaiterRow, now: number): Decision {
+    moved.count += 1;
+    moved.lastAt = now;
+    const delay = [5_000, 15_000, 60_000, 300_000][Math.min(moved.count - 2, 3)]!;
+    const [provider, ...model] = moved.target.split(':');
+    const set = laneName({ provider: provider!, model: model.join(':') || null });
     this.offQueue.add(input.threadId);
-    return this.hold(waiter, `remove it and send it again: the thread is set to ${laneName(target)}, this queued message asks for ${asked} and Cloudroom cannot change it`, now + delay, now);
+    return this.hold(waiter, `remove it and send it again: the thread is set to ${set}, this queued message asks for ${laneName({ provider: input.providerId, model: input.model })} and Cloudroom cannot change it`, now + delay, now);
   }
 
   /** The thread was just moved: its queued message is not ahead of anyone while it may still ask for its old model. */
@@ -963,6 +970,8 @@ export class GovernorCore {
     });
     let target: Lane | null = null;
     let why = '';
+    const moved = here ? null : this.recentMove(input.threadId, now);
+    if (moved) return this.movedAlready(input, moved, waiter, now);
     if (!here) {
       target = (own.find((c) => has(c.lane)) ?? own[0] ?? cands.find((c) => has(c.lane)) ?? cands[0])!.lane;
       why = `its preset is ${preset.name}`;
@@ -991,11 +1000,8 @@ export class GovernorCore {
       return null;
     }
     target = pick;
-    if (this.wasMoved(input.threadId, target, now)) {
-      // A lane the preset lists takes its normal checks where it is. An unlisted one can never start this message: it says so and holds nobody up.
-      if (here) return null;
-      return this.movedAlready(input, priority, target, waiter, now)!;
-    }
+    // A lane the preset lists, already moved on for lack of room, takes its normal checks where it is and is not moved there again.
+    if (this.wasMoved(input.threadId, target, now) && here) return null;
     if (this.moveWaits(input.threadId, target, now)) return null;
     try {
       await this.port.updateThread(input.threadId, target.provider, target.model, preset.effort);
