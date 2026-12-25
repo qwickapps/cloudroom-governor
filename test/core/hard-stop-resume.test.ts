@@ -103,6 +103,47 @@ describe('a degraded budget does not strand a paused thread', () => {
   });
 });
 
+describe('simultaneous manual and automatic stops, and a resume text of its own', () => {
+  it('a thread a person stopped after the hard stop picked it as a victim is not stopped again or resumed', async () => {
+    const { core, cloud, clock, db } = setup();
+    cloud.quota.set('claude-code', week(10, clock.t + 2 * HOUR));
+    await core.pollQuotas(clock.t, undefined, true);
+    expect((await core.decide(cl('w', P2))).action).toBe('proceed');
+    const victim = db.prepare(`SELECT * FROM leases WHERE thread_id = 'w'`).get() as never;
+    await core.threadEnded('w', 'thread idle'); // the person's stop lands first
+    // The hard stop, still holding the victim it picked before, now acts on it.
+    await (core as unknown as { stopForPreemption(v: unknown, f: string, s: unknown, n: number, p: string): Promise<void> }).stopForPreemption(victim, 'the hard stop', core.settings(), clock.t, 'claude-code');
+    expect(cloud.stopped).toEqual([]);
+    expect(pending(db)).toBe(0);
+    await core.tick();
+    expect(resumes(cloud, 'w')).toHaveLength(0);
+  });
+
+  it('two idle events for one pause send one resume', async () => {
+    const { core, cloud, clock } = await atHardStop();
+    cloud.quota.set('claude-code', week(5, clock.t + 5 * HOUR));
+    await core.pollQuotas(clock.t, undefined, true);
+    await core.threadEnded('w1', 'stopped (idle)'); // the governor's stop
+    await core.threadEnded('w1', 'thread idle'); // a person's stop of the same thread, reported again
+    await core.tick();
+    expect(resumes(cloud, 'w1')).toHaveLength(1);
+  });
+
+  it('each resume has its own text, so a thread paused a sixth time is not blocked as an exact repeat', async () => {
+    const { core, cloud, clock } = await atHardStop();
+    cloud.quota.set('claude-code', week(5, clock.t + 5 * HOUR));
+    await core.pollQuotas(clock.t, undefined, true);
+    await core.threadEnded('w1', 'stopped (idle)');
+    const first = resumes(cloud, 'w1')[0]!.text;
+    expect(first).toMatch(/^You were paused so higher-priority work could run\./);
+    expect(first).toMatch(/\(Paused at \d{4}-\d{2}-\d{2}T[\d:.]+Z\.\)$/);
+    clock.advance(HOUR);
+    cloud.quota.set('claude-code', week(98.5, clock.t + 2 * HOUR));
+    await core.pollQuotas(clock.t, undefined, true);
+    expect((await core.decide(cl('w1', { ...P2, initiator: 'user' }))).action).toBeDefined();
+  });
+});
+
 describe('a stop by hand cancels a stale resume', () => {
   it('a turn that ends on its own or by hand drops the pending resume, so it is never sent', async () => {
     const { core, cloud, clock, db } = await atHardStop();

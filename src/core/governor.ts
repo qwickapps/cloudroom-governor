@@ -1011,9 +1011,11 @@ export class GovernorCore {
    * until it has actually stopped. It is asked to carry on afterwards.
    */
   private async stopForPreemption(victim: LeaseRow, forWhat: string, settings: GovernorSettings, now: number, policyId: string): Promise<void> {
-    this.db
+    const marked = this.db
       .prepare(`UPDATE leases SET status = 'preempting', preempt_requested_at = ?, preempted_for = ? WHERE thread_id = ?`)
       .run(now, forWhat, victim.thread_id);
+    // The lease is gone: the thread ended (or a person stopped it) after this victim was picked. There is nothing to stop and no pause to undo.
+    if (marked.changes === 0) return;
     if (settings.resume_after_preemption) {
       this.db.prepare(`INSERT OR REPLACE INTO resume_pending (thread_id, requested_at) VALUES (?, ?)`).run(victim.thread_id, now);
     }
@@ -1768,7 +1770,7 @@ export class GovernorCore {
    * control loop and the thread is never left stopped.
    */
   private async maybeResume(threadId: string): Promise<void> {
-    const pending = this.db.prepare(`SELECT thread_id FROM resume_pending WHERE thread_id = ?`).get(threadId);
+    const pending = this.db.prepare(`SELECT thread_id, requested_at FROM resume_pending WHERE thread_id = ?`).get(threadId) as { thread_id: string; requested_at: number } | undefined;
     if (!pending) return;
     // Only when its lane can start it: a resume sent into a hard stop is held, starts again at the next gap and is stopped again (Dec 24, 23:15).
     // The pending row stays, and the control loop sends the one resume once the lane's quota admits the thread's tier.
@@ -1780,7 +1782,8 @@ export class GovernorCore {
     }
     this.resumeHoldNoted.delete(threadId);
     try {
-      await this.port.sendMessage(threadId, this.settings().resume_message);
+      // Each pause gets its own text: Cloudroom holds a message identical to one that already ran five times, which would strand the sixth resume.
+      await this.port.sendMessage(threadId, `${this.settings().resume_message}\n\n(Paused at ${new Date(pending.requested_at).toISOString()}.)`);
     } catch (err) {
       this.log('warn', `resuming ${threadId} failed: ${msg(err)}`);
       this.event('resume_failed', { thread_id: threadId, detail: `${msg(err)}; will try again` });
