@@ -194,11 +194,11 @@ function Shell({ subPath, parts }: { subPath: string; parts: OpParts }) {
       <div className="op-shell-main" ref={main}>
         <header className="op-header">
           <div className="op-header-in">
-            <div className="op-brand">
+            <div className="op-brand" data-static>
               <OptimusMark size={26} />
               Optimus
             </div>
-            <nav className="op-nav" aria-label="Optimus">
+            <nav className="op-nav" aria-label="Optimus" data-static>
               {TABS.map((t) => {
                 const n = badge(t.id);
                 return (

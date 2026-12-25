@@ -4,7 +4,7 @@ import { ScreenshotEditor } from '../vendor/shared-plugin/feedback/ScreenshotEdi
 import '../vendor/shared-plugin/feedback/feedback.css';
 import { FEEDBACK } from '../feedback-config.js';
 import { RELEASE } from '../release.js';
-import { canCapture, captureTab, describeElement, pickElement, prepareShot, privateRects, type Rect } from './feedback/capture.js';
+import { canCapture, captureTab, coverRects, describeElement, lastCaptureProblem, pickElement, prepareShot, type Rect } from './feedback/capture.js';
 import { getFeedbackContext, onFeedbackContext } from './feedback/context.js';
 import { buildDetails, detailsBlock, type EnvFacts } from './feedback/details.js';
 import './feedback.css';
@@ -20,6 +20,16 @@ export interface FloatingFeedbackProps {
   userAgent?: string;
 }
 
+/** The longest title sent in a link: a title is one line, and a very long one would push the whole link past what GitHub accepts. */
+const TITLE_MAX = 120;
+/** A link GitHub will accept, always: the title is cut, and if the link is still too long it is not offered at all (Copy and Download remain). */
+function boundedDestination(d: FeedbackDraft, body: string, cfg: Parameters<typeof destinationFor>[2]): ReturnType<typeof destinationFor> {
+  const cut = renderTitle(d).length > TITLE_MAX ? { ...d, title: [...d.title].slice(0, TITLE_MAX - 1).join('') + '…' } : d;
+  const dest = destinationFor(cut, body, cfg);
+  if (dest.url && dest.url.length > 7_500) return { kind: 'copy-only', note: 'The link would be too long for GitHub. Copy or download the text and paste it into a new issue yourself.' };
+  return dest;
+}
+
 const defaults = {
   openUrl: (url: string) => void window.open(url, '_blank', 'noopener,noreferrer'),
   copy: (text: string) => navigator.clipboard.writeText(text),
@@ -33,6 +43,15 @@ const defaults = {
   },
 };
 
+const ctxKey = (c: { view: string; filters: readonly string[] }) => `${c.view}|${c.filters.join(',')}`;
+/** Wait until the page has stopped moving after the form closed (focus returning can scroll it): two frames and a short pause. */
+const settle = () => new Promise<void>((r) => { const f = typeof requestAnimationFrame === 'function' ? requestAnimationFrame : (cb: () => void) => setTimeout(cb, 16); f(() => f(() => setTimeout(r, 150))); });
+/** Where the page is scrolled, everywhere: the window and every box that scrolls. A change between two looks means the picture and the cover may not line up. */
+const scrollSignature = () => {
+  const parts = [`${window.scrollX},${window.scrollY}`];
+  for (const el of document.body.querySelectorAll('*')) if (el.scrollTop || el.scrollLeft) parts.push(`${el.scrollLeft},${el.scrollTop}`);
+  return parts.join('|');
+};
 const layoutOf = () => ((document.querySelector('.op') as HTMLElement | null)?.dataset.layout ?? 'desktop');
 const themeOf = (): 'light' | 'dark' => (typeof matchMedia === 'function' && matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
 
@@ -60,7 +79,8 @@ export function FloatingFeedback(p: FloatingFeedbackProps) {
   const [left, setLeft] = useState<ReadonlySet<string>>(new Set());
   const [element, setElement] = useState<{ text: string; rect: Rect } | null>(null);
   const [shot, setShot] = useState<File | null>(null);
-  const [coverPrivate, setCoverPrivate] = useState(true);
+  const fileInput = useRef<HTMLInputElement>(null);
+  const shotView = useRef<string | null>(null);
   const [busy, setBusy] = useState<'pick' | 'capture' | null>(null);
   const [edited, setEdited] = useState<string | null>(null);
   const [said, setSaid] = useState('');
@@ -73,13 +93,14 @@ export function FloatingFeedback(p: FloatingFeedbackProps) {
   const items = buildDetails(ctx, facts, element?.text ?? null);
   const generated = renderMarkdown(draft).trimEnd() + '\n' + (detailsBlock(items, left) ? '\n' + detailsBlock(items, left) : '');
   const body = edited ?? generated;
-  const dest = destinationFor(draft, body, { repo: FEEDBACK.repo, labels: FEEDBACK.labels, ...(FEEDBACK.privateContact ? { privateContact: FEEDBACK.privateContact } : {}) });
+  const dest = boundedDestination(draft, body, { repo: FEEDBACK.repo, labels: FEEDBACK.labels, ...(FEEDBACK.privateContact ? { privateContact: FEEDBACK.privateContact } : {}) });
   const secrets = findSecrets(`${renderTitle(draft)}\n${body}`);
   const full = renderFull(draft, body);
   const set = (patch: Partial<FeedbackDraft>) => { setDraft((d) => ({ ...d, ...patch })); setReviewed(false); };
   const where = dest.url ? (() => { try { const u = new URL(dest.url!); return `${u.host}${u.pathname}`; } catch { return dest.url!; } })() : dest.kind === 'private' ? 'a private email draft' : 'nowhere (copy or download only)';
 
   const show = () => {
+    setReviewed(false);
     setSize(page());
     setOpen(true);
     if (!dialog.current?.open) dialog.current?.showModal();
@@ -98,20 +119,50 @@ export function FloatingFeedback(p: FloatingFeedbackProps) {
     return () => window.removeEventListener('optimus:feedback', on);
   }, []);
 
+  // A picture of one view is not a picture of another: when the view or its filters change, a captured picture is dropped (a chosen file is the person's own).
+  useEffect(() => {
+    if (shotView.current !== null && shotView.current !== ctxKey(ctx)) {
+      shotView.current = null;
+      setShot(null);
+      setElement(null);
+      setReviewed(false);
+      setSaid('The page changed, so the picture of it was removed.');
+    }
+  }, [ctx]);
+
   const toggleDetail = (key: string, on: boolean) => {
     setLeft((l) => { const n = new Set(l); if (on) n.delete(key); else n.add(key); return n; });
     setReviewed(false);
     setEdited(null); // the text is rebuilt from the fields; a hand edit would have kept a line the person just left out
   };
 
+  const refuse = (why: string) => { setShot(null); setElement(null); setReviewed(false); setSaid(`${why} No picture is attached; you can still send the text, or choose a picture file.`); };
   const takeShot = async (crop: Rect | null) => {
     const pg = page();
-    const png = await capture();
-    if (!png) { setSaid('This browser (or the page that holds Optimus) does not allow a picture of the page. You can describe it above, or choose a picture file instead.'); return; }
-    const rects = coverPrivate ? privateRects() : [];
-    const out = (await prepareShot(png, { crop, cover: rects, outline: crop, page: pg }).catch(() => null)) ?? png;
+    // Everything that is not proven static is covered. The cover is worked out before the picture is taken and again after it, and the two must agree:
+    // if the page moved while the picture was taken (a scroll, a late layout), the cover would not line up, so it is tried once more and then refused.
+    // If the cover cannot be worked out, or the picture does not fit this page, there is no picture.
+    let png: Blob | null = null;
+    let cover: Rect[] | null = null;
+    for (let attempt = 0; attempt < 2 && !cover; attempt++) {
+      await settle();
+      let before: Rect[];
+      const sig = scrollSignature();
+      try { before = coverRects(); } catch { refuse('The private parts of the page could not be covered.'); return; }
+      png = await capture();
+      if (!png) { refuse(lastCaptureProblem || 'This browser (or the page that holds Optimus) does not allow a picture of the page.'); return; }
+      let after: Rect[];
+      try { after = coverRects(); } catch { refuse('The private parts of the page could not be covered.'); return; }
+      // Text can change while the picture is taken (a time reads a second older), so both looks are covered; scrolling cannot be covered, so it is refused.
+      if (sig === scrollSignature()) cover = [...before, ...after];
+    }
+    if (!cover || !png) { refuse('The page kept moving while the picture was taken, so the private parts could not be covered reliably.'); return; }
+    let out: Blob;
+    try { out = await prepareShot(png, { crop, cover, outline: crop, page: pg }); } catch { refuse('The picture did not match this page, so it could not be covered safely.'); return; }
     setShot(new File([out], 'optimus-capture.png', { type: 'image/png' }));
-    setSaid(coverPrivate ? 'Picture taken. Thread names and contents are covered. Check it below, cover anything else, or remove it.' : 'Picture taken. Check it below, cover anything private, or remove it.');
+    shotView.current = ctxKey(getFeedbackContext());
+    setReviewed(false);
+    setSaid('Picture taken. All text and fields on the page are covered, except the tab bar. Check it below, cover anything else, or remove it.');
   };
   const pointAndCapture = async () => {
     dialog.current?.close();
@@ -177,18 +228,18 @@ export function FloatingFeedback(p: FloatingFeedbackProps) {
               <button type="button" className="qa-fb-btn" onClick={pointAndCapture}>Point at an element</button>
               <button type="button" className="qa-fb-btn" onClick={wholeTab}>Capture this page</button>
             </div>
-            <label className="qa-fb-check"><input type="checkbox" checked={coverPrivate} onChange={(e) => setCoverPrivate(e.target.checked)} /> Cover thread names and contents in a picture automatically</label>
+            <p className="qa-fb-note">A picture of the page covers all text, fields and images except the tab bar.</p>
             {!canCapture() && !p.capture ? <p className="qa-fb-note">This browser cannot take a picture of the page for you. Choose a picture file instead:</p> : <p className="qa-fb-note">Or choose a picture file:</p>}
-            <input type="file" accept="image/*" aria-label="Choose a picture file" onChange={(e) => { const f = e.target.files?.[0] ?? null; setShot(f); setSaid(f ? 'Picture chosen. Cover anything private below.' : ''); }} />
+            <input ref={fileInput} type="file" accept="image/*" aria-label="Choose a picture file" onChange={(e) => { const f = e.target.files?.[0] ?? null; shotView.current = null; setShot(f); setElement(null); setReviewed(false); setSaid(f ? 'Picture chosen. Cover anything private below.' : ''); e.target.value = ''; }} />
             {shot ? (
               <div className="op-fb-shot">
                 <ScreenshotEditor file={shot} onSave={(png, name) => { save(name, png); setSaid(`Saved ${name} on your computer. Attach it yourself; it is never uploaded from here.`); }} />
-                <button type="button" className="qa-fb-btn" onClick={() => { setShot(null); setElement(null); setSaid('Picture removed.'); }}>Remove the picture</button>
+                <button type="button" className="qa-fb-btn" onClick={() => { shotView.current = null; setShot(null); setElement(null); setReviewed(false); if (fileInput.current) fileInput.current.value = ''; setSaid('Picture removed.'); }}>Remove the picture</button>
               </div>
             ) : null}
           </fieldset>
 
-          <p className="qa-fb-note">Title as sent: <strong>{renderTitle(draft)}</strong></p>
+          <p className="qa-fb-note">Title as sent: <strong>{renderTitle(draft)}</strong>{renderTitle(draft).length > TITLE_MAX ? ' (cut in the link)' : ''}</p>
           <label className="qa-fb-field">Exactly what will be sent (you can edit it)
             <textarea rows={9} value={body} onChange={(e) => { setEdited(e.target.value); setReviewed(false); }} /></label>
           {edited !== null && edited !== generated ? <button type="button" className="qa-fb-btn" onClick={() => { setEdited(null); setReviewed(false); }}>Rebuild this text from the fields above</button> : null}

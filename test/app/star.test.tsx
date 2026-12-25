@@ -67,13 +67,19 @@ describe('the star offer', () => {
     expect(offer()).toBeNull();
   });
 
-  it('a browser that refuses storage still shows it at most once in the visit', () => {
+  it('a browser that cannot keep the choice is never offered the star (Don\'t ask again could not last)', () => {
     vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => { throw new DOMException('no', 'SecurityError'); });
     vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new DOMException('full', 'QuotaExceededError'); });
     render(<StarPrompt />);
     useful();
-    expect(offer()).not.toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: 'Not now' }));
+    useful();
+    expect(offer()).toBeNull();
+    expect(starState()).toBe('new');
+  });
+
+  it('storage that accepts a write but returns nothing is also treated as unable to keep it', () => {
+    vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => null);
+    render(<StarPrompt />);
     useful();
     expect(offer()).toBeNull();
   });

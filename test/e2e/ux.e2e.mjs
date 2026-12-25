@@ -7,7 +7,7 @@ import { mkdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { chromium } from 'playwright';
 import { createViteServer } from 'vitest/node';
-/* global window, document, localStorage, getComputedStyle */
+/* global window, document, localStorage, getComputedStyle, Storage, DOMException */
 
 const out = resolve(process.argv[2] ?? 'renders');
 const foldOnly = process.argv[3] === 'fold-only';
@@ -210,12 +210,7 @@ try {
           await page.screenshot({ path: `${out}/feedback-${dev}-${theme}-4-captured.png` });
           await dialog.getByRole('button', { name: 'Remove the picture' }).click();
           check(`${at}: Remove the picture removes it`, (await dialog.locator('.qa-fb-shot').count()) === 0);
-          await dialog.getByRole('checkbox', { name: /Cover thread names and contents/ }).uncheck();
-          await point();
-          const openBlack = await blackPixels();
-          check(`${at}: thread names are covered by default (${coveredBlack} black pixels covered vs ${openBlack} when the person turns the cover off)`, coveredBlack > openBlack + 500, `${coveredBlack} vs ${openBlack}`);
-          await dialog.getByRole('button', { name: 'Remove the picture' }).click();
-          await dialog.getByRole('checkbox', { name: /Cover thread names and contents/ }).check();
+          check(`${at}: the pointed element's text is covered in the picture (${coveredBlack} black pixels); the full-page proof over every view is test/e2e/mask.e2e.mjs`, coveredBlack > 500, String(coveredBlack));
         } else {
           await page.screenshot({ path: `${out}/feedback-${dev}-${theme}-4-captured.png` });
         }
@@ -270,6 +265,36 @@ try {
         check(`${at}: nothing left this machine`, offsite.length === 0, offsite.join(','));
         await ctx.close();
       }
+    }
+    // Permanent opt-out and refused storage, in real Chrome.
+    {
+      await fleet();
+      await current.rpc['resets.add']({ account: 'claude-code', expiresAt: Date.now() + 5 * 86_400_000, note: null });
+      const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+      const page = await ctx.newPage();
+      await page.goto(url('', 'light'));
+      await page.evaluate(() => localStorage.clear());
+      await page.reload();
+      const offer = page.getByRole('region', { name: 'Star Optimus on GitHub' });
+      await page.getByRole('button', { name: 'I used it' }).click();
+      await offer.waitFor();
+      await offer.getByRole('button', { name: "Don't ask again" }).click();
+      for (let i = 0; i < 3; i++) { await page.reload(); await page.getByRole('button', { name: 'I used it' }).click().catch(() => undefined); await page.waitForTimeout(400); }
+      check('Don\'t ask again survives three reloads with a success each time, and is stored as optout', (await offer.count()) === 0 && (await page.evaluate(() => localStorage.getItem('optimus.star'))) === 'optout');
+      await ctx.close();
+      await fleet();
+      await current.rpc['resets.add']({ account: 'claude-code', expiresAt: Date.now() + 5 * 86_400_000, note: null });
+      const ctx2 = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+      await ctx2.addInitScript(() => {
+        const real = Storage.prototype.setItem;
+        Storage.prototype.setItem = function (k, v) { if (/optimus\.star/.test(k)) throw new DOMException('full', 'QuotaExceededError'); return real.call(this, k, v); };
+      });
+      const p2 = await ctx2.newPage();
+      await p2.goto(url('', 'light'));
+      await p2.getByRole('button', { name: 'I used it' }).click();
+      await p2.waitForTimeout(600);
+      check('storage that refuses writes: a success does not offer the star at all (the opt-out could not be kept)', (await p2.getByRole('region', { name: 'Star Optimus on GitHub' }).count()) === 0);
+      await ctx2.close();
     }
   }
 } finally {

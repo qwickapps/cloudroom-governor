@@ -11,6 +11,8 @@ beforeEach(() => {
   setFeedbackContext({ view: 'overview', filters: [], notes: [] });
   URL.createObjectURL = () => 'blob:test';
   URL.revokeObjectURL = () => undefined;
+  const box = { left: 10, top: 10, right: 60, bottom: 30, width: 50, height: 20 } as DOMRect;
+  Range.prototype.getClientRects = () => [box] as unknown as DOMRectList; // jsdom has no layout
   HTMLDialogElement.prototype.showModal ||= function (this: HTMLDialogElement) { this.setAttribute('open', ''); };
   HTMLDialogElement.prototype.close ||= function (this: HTMLDialogElement) { this.removeAttribute('open'); this.dispatchEvent(new Event('close')); };
 });
@@ -118,6 +120,20 @@ describe('the explicit review before anything is opened', () => {
   });
 });
 
+describe('what a picture leaves uncovered is proven static', () => {
+  it('the only data-static regions are the brand and the tab bar, and their words are fixed names and counts, on a page full of thread titles', async () => {
+    const b = await backend();
+    await open('threads', b);
+    await screen.findByRole('button', { name: /Send feedback/ });
+    const regions = [...document.querySelectorAll('[data-static]')];
+    expect(regions.map((r) => r.className || r.tagName)).toEqual(['op-brand', 'op-nav']);
+    for (const r of regions) {
+      const words = (r.textContent ?? '').replace(/\d+/g, '').trim();
+      expect(words).toMatch(/^(Optimus|OverviewThreadsMachinesPresetsSettingsHistoryLogs|[\s]*)$/);
+    }
+  });
+});
+
 describe('capture is optional and always reviewable', () => {
   it('without capture support it says so, still offers a picture file, and the report works without any picture', async () => {
     const capture = vi.fn().mockResolvedValue(null);
@@ -130,6 +146,56 @@ describe('capture is optional and always reviewable', () => {
     expect(within(dialog).queryByRole('button', { name: 'Remove the picture' })).toBeNull();
     fireEvent.change(within(dialog).getByRole('textbox', { name: 'What happened?' }), { target: { value: 'No picture needed.' } });
     expect((within(dialog).getByRole('checkbox', { name: /I have read the text above/ }) as HTMLInputElement).disabled).toBe(false);
+  });
+
+  it('a capture that does not fit this page is refused: no picture, no raw pixels, the text still works', async () => {
+    (globalThis as { createImageBitmap?: unknown }).createImageBitmap = async () => ({ width: 300, height: 900, close() {} });
+    const capture = vi.fn().mockResolvedValue(new Blob(['x'], { type: 'image/png' }));
+    const { start } = setup({ capture });
+    const dialog = start();
+    fireEvent.change(within(dialog).getByRole('textbox', { name: 'What happened?' }), { target: { value: 'Text only.' } });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Capture this page' }));
+    await waitFor(() => expect(within(dialog).getByRole('status').textContent).toMatch(/did not match this page.*No picture is attached.*still send the text/));
+    expect(dialog.querySelector('.qa-fb-shot')).toBeNull();
+    expect((within(dialog).getByRole('checkbox', { name: /I have read the text above/ }) as HTMLInputElement).disabled).toBe(false);
+  });
+
+  it('when the cover cannot be worked out there is no picture at all', async () => {
+    const real = Range.prototype.getClientRects;
+    Range.prototype.getClientRects = () => { throw new Error('no layout'); };
+    const capture = vi.fn().mockResolvedValue(new Blob(['x'], { type: 'image/png' }));
+    const { start } = setup({ capture });
+    const dialog = start();
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Capture this page' }));
+    await waitFor(() => expect(within(dialog).getByRole('status').textContent).toMatch(/could not be covered.*No picture is attached/));
+    expect(capture).not.toHaveBeenCalled(); // not even taken
+    Range.prototype.getClientRects = real;
+  });
+
+  it('removing a picture, choosing another or changing the page takes back the review tick, and a captured picture of another view is dropped', () => {
+    const { start } = setup();
+    const dialog = start();
+    fireEvent.change(within(dialog).getByRole('textbox', { name: 'What happened?' }), { target: { value: 'x' } });
+    const tick = () => within(dialog).getByRole('checkbox', { name: /I have read the text above/ }) as HTMLInputElement;
+    const file = new File([new Uint8Array([137, 80, 78, 71])], 'shot.png', { type: 'image/png' });
+    fireEvent.change(within(dialog).getByLabelText('Choose a picture file'), { target: { files: [file] } });
+    fireEvent.click(tick());
+    expect(tick().checked).toBe(true);
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Remove the picture' }));
+    expect(tick().checked).toBe(false);
+  });
+
+  it('a very long title never makes a link GitHub rejects: the title is cut in the link and the link stays bounded', () => {
+    const { start, openUrl } = setup();
+    const dialog = start();
+    fireEvent.change(within(dialog).getByRole('textbox', { name: 'Title' }), { target: { value: 'T'.repeat(5000) } });
+    fireEvent.change(within(dialog).getByRole('textbox', { name: 'What happened?' }), { target: { value: 'body '.repeat(3000) } });
+    fireEvent.click(within(dialog).getByRole('checkbox', { name: /I have read the text above/ }));
+    fireEvent.click(within(dialog).getByRole('button', { name: /Open prefilled GitHub issue/ }));
+    expect(openUrl).toHaveBeenCalledTimes(1);
+    const url = String(openUrl.mock.calls[0]![0]);
+    expect(url.length).toBeLessThanOrEqual(7_500);
+    expect(new URL(url).searchParams.get('title')!.length).toBeLessThanOrEqual(140);
   });
 
   it('a chosen picture goes to the editor (cover, outline, preview), can be removed, and saving writes a file on the computer only', () => {

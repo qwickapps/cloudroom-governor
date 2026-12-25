@@ -31,14 +31,43 @@ export function toFrame(r: Rect, page: { width: number; height: number }, frame:
   return { x: Math.round(r.x * sx), y: Math.round(r.y * sy), w: Math.round(r.w * sx), h: Math.round(r.h * sy) };
 }
 
-/** Which parts of the page are private by default: thread names and rows, live lines, anything marked data-redact. */
-export const PRIVATE_SELECTOR = '[data-redact], .op-thread-btn, .op-live-line, [data-thread-row], .op-family-name';
+/**
+ * A picture of this page is covered by default: every piece of text, every field and every image is hidden EXCEPT inside a region the page marked
+ * `data-static` (fixed words that never hold a person's data: the tab bar and the brand). Marking more is a decision made in code and proven by the
+ * canary e2e (test/e2e/mask.e2e.mjs). Nothing is hidden by looking at class names, so a new place that shows a name is covered without anyone remembering to mark it.
+ */
+export const STATIC_SELECTOR = '[data-static]';
+const MEDIA = 'input, textarea, select, img, canvas, video, svg, iframe, object, embed';
 
-export function privateRects(root: ParentNode = document): Rect[] {
-  return [...root.querySelectorAll(PRIVATE_SELECTOR)]
-    .map((el) => el.getBoundingClientRect())
-    .filter((r) => r.width > 0 && r.height > 0)
-    .map((r) => ({ x: r.left, y: r.top, w: r.width, h: r.height }));
+/** Rectangles of everything on the page that is not proven static, in viewport pixels. Throws when it cannot tell: the caller must then refuse the picture. */
+export function coverRects(root: HTMLElement = document.body, view: { width: number; height: number } = { width: window.innerWidth, height: window.innerHeight }): Rect[] {
+  const out: Rect[] = [];
+  const pad = 2;
+  const add = (r: DOMRect) => {
+    if (r.width <= 0 || r.height <= 0) return;
+    const x0 = Math.max(0, r.left - pad);
+    const y0 = Math.max(0, r.top - pad);
+    const x1 = Math.min(view.width, r.right + pad);
+    const y1 = Math.min(view.height, r.bottom + pad);
+    if (x1 > x0 && y1 > y0) out.push({ x: x0, y: y0, w: x1 - x0, h: y1 - y0 });
+  };
+  const isStatic = (el: Element | null) => !!el?.closest(STATIC_SELECTOR);
+  const skipTag = /^(SCRIPT|STYLE|NOSCRIPT|TEMPLATE|HEAD)$/;
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+    const parent = n.parentElement;
+    if (!parent || skipTag.test(parent.tagName) || !(n.nodeValue ?? '').trim() || isStatic(parent)) continue;
+    const range = document.createRange();
+    range.selectNodeContents(n);
+    for (const r of range.getClientRects()) add(r);
+  }
+  for (const el of root.querySelectorAll(MEDIA)) {
+    if (isStatic(el)) continue;
+    add(el.getBoundingClientRect());
+  }
+  // Belt and braces: anything marked private is covered whole, whatever its box holds.
+  for (const el of root.querySelectorAll('[data-redact]')) add(el.getBoundingClientRect());
+  return out;
 }
 
 /** Whether this browser can take a picture of the tab at all. */
@@ -46,17 +75,33 @@ export function canCapture(): boolean {
   return typeof navigator !== 'undefined' && !!navigator.mediaDevices && typeof navigator.mediaDevices.getDisplayMedia === 'function';
 }
 
-/** One frame of this tab as a PNG, or null when the person declines or the browser or host does not allow it. The stream is stopped at once. */
+/** Why the last picture was refused, in words for the person; empty when it was not. */
+export let lastCaptureProblem = '';
+
+/**
+ * One frame of THIS tab as a PNG, or null when the person declines, the browser or host does not allow it, or what was shared is not this tab
+ * (another window or screen would not line up with the cover). The stream is stopped at once.
+ */
 export async function captureTab(): Promise<Blob | null> {
+  lastCaptureProblem = '';
   if (!canCapture()) return null;
   let stream: MediaStream | null = null;
   try {
     stream = await navigator.mediaDevices.getDisplayMedia({ video: { displaySurface: 'browser' }, audio: false, preferCurrentTab: true, selfBrowserSurface: 'include' } as DisplayMediaStreamOptions);
+    const surface = (stream.getVideoTracks()[0]?.getSettings() as { displaySurface?: string } | undefined)?.displaySurface;
+    if (surface && surface !== 'browser') {
+      lastCaptureProblem = 'What was shared is not this browser tab, so the private parts could not be covered. Nothing was kept.';
+      return null;
+    }
     const video = document.createElement('video');
     video.muted = true;
     video.srcObject = stream;
     await video.play();
     await new Promise((r) => setTimeout(r, 120)); // the first frame
+    if (!video.videoWidth || !video.videoHeight) {
+      lastCaptureProblem = 'The picture came back empty. Nothing was kept.';
+      return null;
+    }
     const canvas = document.createElement('canvas');
     canvas.width = video.videoWidth;
     canvas.height = video.videoHeight;
@@ -69,30 +114,46 @@ export async function captureTab(): Promise<Blob | null> {
   }
 }
 
-/** Crop a picture of the viewport to a page rectangle (with a margin), cover the private parts, and outline the rectangle. All in pixels, locally. */
-export async function prepareShot(png: Blob, opts: { crop: Rect | null; cover: Rect[]; outline: Rect | null; page: { width: number; height: number } }): Promise<Blob | null> {
+/** How far a picture's shape may differ from the page's before it is refused as not being this page (a scaled tab is fine; another window is not). */
+const SHAPE_TOLERANCE = 0.03;
+
+/**
+ * Crop a picture of the viewport to a page rectangle (with a margin), cover what is private, and outline the rectangle. All in pixels, locally.
+ * It never hands back the original: when the picture does not match the page, there is nothing to cover with, or the result cannot be made, it throws.
+ */
+export async function prepareShot(png: Blob, opts: { crop: Rect | null; cover: Rect[]; outline: Rect | null; page: { width: number; height: number } }): Promise<Blob> {
   const bitmap = await createImageBitmap(png);
-  const frame = { width: bitmap.width, height: bitmap.height };
-  const canvas = document.createElement('canvas');
-  const margin = 24;
-  const src = opts.crop ? toFrame({ x: opts.crop.x - margin, y: opts.crop.y - margin, w: opts.crop.w + margin * 2, h: opts.crop.h + margin * 2 }, opts.page, frame) : { x: 0, y: 0, w: frame.width, h: frame.height };
-  const sx = Math.max(0, Math.min(src.x, frame.width - 1));
-  const sy = Math.max(0, Math.min(src.y, frame.height - 1));
-  const sw = Math.max(1, Math.min(src.w, frame.width - sx));
-  const sh = Math.max(1, Math.min(src.h, frame.height - sy));
-  canvas.width = sw;
-  canvas.height = sh;
-  const ctx = canvas.getContext('2d')!;
-  ctx.drawImage(bitmap, sx, sy, sw, sh, 0, 0, sw, sh);
-  ctx.fillStyle = '#000';
-  for (const c of opts.cover.map((r) => toFrame(r, opts.page, frame))) ctx.fillRect(c.x - sx, c.y - sy, c.w, c.h);
-  if (opts.outline) {
-    const o = toFrame(opts.outline, opts.page, frame);
-    ctx.lineWidth = 4;
-    ctx.strokeStyle = '#ff5a00';
-    ctx.strokeRect(o.x - sx, o.y - sy, o.w, o.h);
+  try {
+    const frame = { width: bitmap.width, height: bitmap.height };
+    if (frame.width < 50 || frame.height < 50 || opts.page.width <= 0 || opts.page.height <= 0) throw new Error('picture is empty');
+    const shape = Math.abs(frame.width / frame.height / (opts.page.width / opts.page.height) - 1);
+    if (shape > SHAPE_TOLERANCE) throw new Error('picture does not match this page');
+    const canvas = document.createElement('canvas');
+    const margin = 24;
+    const src = opts.crop ? toFrame({ x: opts.crop.x - margin, y: opts.crop.y - margin, w: opts.crop.w + margin * 2, h: opts.crop.h + margin * 2 }, opts.page, frame) : { x: 0, y: 0, w: frame.width, h: frame.height };
+    const sx = Math.max(0, Math.min(src.x, frame.width - 1));
+    const sy = Math.max(0, Math.min(src.y, frame.height - 1));
+    const sw = Math.max(1, Math.min(src.w, frame.width - sx));
+    const sh = Math.max(1, Math.min(src.h, frame.height - sy));
+    canvas.width = sw;
+    canvas.height = sh;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) throw new Error('no canvas');
+    ctx.drawImage(bitmap, sx, sy, sw, sh, 0, 0, sw, sh);
+    ctx.fillStyle = '#000';
+    for (const c of opts.cover.map((r) => toFrame(r, opts.page, frame))) ctx.fillRect(c.x - sx, c.y - sy, c.w, c.h);
+    if (opts.outline) {
+      const o = toFrame(opts.outline, opts.page, frame);
+      ctx.lineWidth = 4;
+      ctx.strokeStyle = '#ff5a00';
+      ctx.strokeRect(o.x - sx, o.y - sy, o.w, o.h);
+    }
+    const blob = await new Promise<Blob | null>((res) => canvas.toBlob((b) => res(b), 'image/png'));
+    if (!blob) throw new Error('could not make the picture');
+    return blob;
+  } finally {
+    bitmap.close?.();
   }
-  return await new Promise<Blob | null>((res) => canvas.toBlob((b) => res(b), 'image/png'));
 }
 
 /**
