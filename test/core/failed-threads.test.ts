@@ -222,11 +222,11 @@ describe('an empty monthly quota closes the lane, whatever the meter says', () =
     expect(toParent(w)).toHaveLength(2);
   });
 
-  it('with nowhere to move, retries at the reset and tells the parent', async () => {
+  it('with nowhere to move, queues no retry weeks ahead and tells the parent', async () => {
     const w = await fleet('acp-gh-copilot:gpt');
     await w.start('t1', 'acp-gh-copilot', 'gpt');
     await w.fails(empty);
-    expect(w.cloud.retries).toEqual([expect.objectContaining({ sendAt: Date.UTC(2027, 0, 1) })]); // no reading: the 1st
+    expect(w.cloud.retries).toEqual([]); // nothing may wake a thread that was replaced meanwhile
     expect(toParent(w)).toEqual([expect.stringMatching(/out of monthly quota until Jan 1/)]);
   });
 });
@@ -257,5 +257,46 @@ describe('(5) anything else, and Cloudroom\'s own retries', () => {
     w.cloud.failStatus = true;
     await w.fails(shaped(SHAPES.startTimeout));
     expect(w.cloud.retries).toHaveLength(1);
+  });
+});
+
+describe('real error texts and old threads (1.1.8)', () => {
+  it('reads the Codex sign-out as signed out', () => {
+    expect(classifyFailure(shaped(SHAPES.codexSignedOut)).cls).toBe('signed-out');
+  });
+
+  it('a Copilot quota reply closes the account, moves the thread and asks it to carry on, once', async () => {
+    const w = await fleet('acp-gh-copilot:gpt, pb:mb');
+    await w.start('t1', 'acp-gh-copilot', 'gpt');
+    w.cloud.status.set('t1', 'idle');
+    await w.core.threadEnded('t1', 'thread idle');
+    await w.core.quotaReply('t1', 'ev1');
+    await w.core.quotaReply('t1', 'ev1');
+    expect(w.cloud.moved).toEqual([{ threadId: 't1', providerId: 'pb', model: 'mb' }]);
+    expect(w.cloud.retries).toHaveLength(0);
+    expect(events(w.core, 'lane_closed')).toHaveLength(1);
+    expect((await w.agent('t2', 'acp-gh-copilot', 'gpt')).action).toBe('wait');
+  });
+
+  it('a used-up or gone model is never retried on the same model', async () => {
+    for (const bad of [fail({ text: COPILOT_EMPTY }), fail({ providerCode: 'model_not_found' })]) {
+      const w = await fleet('acp-gh-copilot:gpt');
+      await w.start('t1', 'acp-gh-copilot', 'gpt');
+      await w.fails(bad);
+      expect(w.cloud.retries).toHaveLength(0);
+      expect(w.cloud.moved).toEqual([]);
+      expect(attempt(w.core).action).toBe('escalated');
+    }
+  });
+
+  it('never wakes a thread that is archived or was stopped by a person', async () => {
+    const w = await fleet();
+    await w.start('t1');
+    w.cloud.status.delete('t1');
+    await w.fails(shaped(SHAPES.startTimeout));
+    await w.start('t2');
+    await w.fails(shaped(SHAPES.startTimeout, { threadId: 't2', requestId: 'req-2', interruptionReason: 'manual-stop' }));
+    expect(w.cloud.retries).toHaveLength(0);
+    expect(w.cloud.moved).toEqual([]);
   });
 });

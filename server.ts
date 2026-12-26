@@ -603,6 +603,26 @@ export async function failureText(bb: RoomPluginApi, threadId: string): Promise<
   }
 }
 
+/** The newest turn's reply, when all it says is the provider's quota error (GitHub Copilot ends such a turn as completed); else null. */
+export async function quotaReplyId(bb: RoomPluginApi, threadId: string): Promise<string | null> {
+  try {
+    const rows = (await bb.sdk.threads.events.list({ threadId, types: ['item/completed', 'client/turn/requested'], order: 'desc', limit: '20' })) as {
+      id?: string;
+      seq?: number;
+      type: string;
+      data?: { item?: { type?: string; text?: string } };
+    }[];
+    for (const e of rows) {
+      if (e.type === 'client/turn/requested') return null;
+      if (e.data?.item?.type !== 'agentMessage') continue;
+      return /^Error: You have exceeded your monthly quota( \(Request ID: [^)]*\))?\.?$/.test(e.data.item.text?.trim() ?? '') ? String(e.id ?? `${threadId}:${e.seq}`) : null;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 export function failedTurn(event: PluginTurnFailedEvent): FailedTurn {
   return {
     threadId: event.threadId,
@@ -994,7 +1014,20 @@ export function createPlugin(options: PluginOptions = {}) {
         bb.log.warn(`releasing ${thread.id} failed: ${msg(err)}`);
       }
     };
-    bb.events.on('thread.idle', ended('thread idle'));
+    const idle = ended('thread idle');
+    bb.events.on('thread.idle', async (event) => {
+      await idle(event);
+      // Only Copilot is known to answer an empty quota with a normal reply.
+      if ((event.thread as { providerId?: string }).providerId !== 'acp-gh-copilot') return;
+      const reply = await quotaReplyId(bb, event.thread.id);
+      if (!reply) return;
+      try {
+        await core.quotaReply(event.thread.id, reply);
+        changed();
+      } catch (err) {
+        bb.log.warn(`handling the quota reply on ${event.thread.id} failed: ${msg(err)}`);
+      }
+    });
     bb.events.on('thread.failed', ended('thread failed'));
     bb.events.on('thread.archived', ended('thread archived', true));
     bb.events.on('thread.deleted', ended('thread deleted', true, true));

@@ -1668,8 +1668,8 @@ export class GovernorCore {
     } else if (closed && lane) {
       moved = await this.moveOffFailed(f.threadId, lane, host, priority, now, s, closed.kind === 'quota-out', now + wait);
       if (closed.kind === 'quota-out' && !moved) {
-        wait = Math.max(0, closed.until - now);
-        await tell('Optimus runs it again then.');
+        // No retry weeks ahead: by then the thread may be finished or replaced, and nothing may wake it.
+        return escalate(`not retried: ${why}; no other model of its preset can take it`, 'Send it your message again after that, or start it on another model.');
       } else if (closed.kind === 'model-gone' && !moved) {
         return escalate(`not retried: ${why}; no other model of its preset can take it`, 'Start it again on another model.');
       } else if (closed.kind === 'model-gone' && moved && moved.provider === lane.provider) {
@@ -1706,6 +1706,43 @@ export class GovernorCore {
     const detail = `${why}; retry ${nth} of ${cap}${moved ? ` on ${laneName(moved)}` : ''}${v.compact ? ' after compacting' : ''} ${closed?.kind === 'quota-out' && !moved ? 'then' : `in ${duration(wait)}`}`;
     done('retry', detail, dueAt);
     this.event('retry_scheduled', { policy_id: policyId, thread_id: f.threadId, priority, detail });
+  }
+
+  /**
+   * A turn that ended "normally" with only the provider's quota error as its reply (GitHub Copilot does this). Cloudroom cannot retry a completed
+   * turn, so the lane closes and a thread Optimus can move is told to carry on. Once per reply.
+   */
+  async quotaReply(threadId: string, replyId: string): Promise<void> {
+    const now = this.clock.now();
+    const s = this.settings();
+    const lane = this.threadLane(threadId);
+    if (!lane) return;
+    const requestId = `quota:${replyId}`;
+    const policyId = this.threadPolicies(threadId)[0] ?? null;
+    const claimed = this.db
+      .prepare(
+        `INSERT OR IGNORE INTO recovery_attempts (request_id, thread_id, policy_id, attempt, failure, action, due_at, at, detail)
+         VALUES (?, ?, ?, 1, 'quota-out', 'pending', NULL, ?, 'the account is out of monthly quota')`,
+      )
+      .run(requestId, threadId, policyId, now);
+    if (claimed.changes === 0) return;
+    const done = (action: string, detail: string) => this.db.prepare(`UPDATE recovery_attempts SET action = ?, detail = ? WHERE request_id = ?`).run(action, detail, requestId);
+    const host = this.threadHost(threadId);
+    const closed = this.closeFailedLane('quota-out', lane, host, threadId, now, s, []);
+    const why = blockWords(closed, this.machines);
+    const priority = this.threadPriority(threadId);
+    if (!s.recovery_enabled || (priority === 1 && !s.recovery_retry_interactive)) return void done('left', `${why}; left for you`);
+    const moved = await this.moveOffFailed(threadId, lane, host, priority, now, s, true, now);
+    if (!moved) {
+      done('escalated', `${why}; no other model of its preset can take it`);
+      return this.tellParent(threadId, `${why}. Send it your message again after that, or start it on another model.`, now, `${closed.provider}:${closed.since}`);
+    }
+    try {
+      await this.port.sendMessage(threadId, `${REASON_PREFIX}: your last reply was only the provider's "monthly quota exceeded" error. You are now on ${laneName(moved)}: carry on with the last request.`);
+      done('retry', `${why}; moved to ${laneName(moved)} and asked to carry on`);
+    } catch (err) {
+      done('escalated', `${why}; moved to ${laneName(moved)} but could not ask it to carry on: ${msg(err)}`);
+    }
   }
 
   /** Close the lane a turn answered signed out, gone or out of quota on. */
