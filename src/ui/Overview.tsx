@@ -490,6 +490,7 @@ const EVENT_WORDS: Record<string, string> = {
   stall_escalated: 'Stall left for you',
   stall_left: 'Stall left for you',
   director_stalled: 'Director stalled',
+  lane_closed: 'Model closed',
   provider_down: 'Provider down',
   provider_up: 'Provider back',
   change_proposed: 'Change proposed',

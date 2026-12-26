@@ -402,6 +402,54 @@ describe('thread families (#19)', () => {
     expect(toggle.textContent).toContain('1 subagent, top thread waiting');
   });
 
+  it('failed, running, selected and nested threads fold away too, and live refreshes keep it folded', async () => {
+    const b = await fleet();
+    b.listed.push(
+      { ...makeThreadResponse({ id: 'broke', title: 'Broken helper', status: 'error' }), parentThreadId: 'p', lastActivityAt: 1 },
+      { ...makeThreadResponse({ id: 'busy', title: 'Busy grandchild', status: 'active' }), parentThreadId: 'broke', lastActivityAt: 1 },
+    );
+    await open('threads/busy', b);
+    const head = () => screen.getByRole('button', { name: /^Family: Main lead/ });
+    fireEvent.click(await screen.findByRole('button', { name: /^Family: Main lead/ }));
+    const onlyTheLine = () => {
+      expect(head().closest('li')!.children.length).toBe(1);
+      expect(head().closest('li')!.querySelectorAll('.op-thread-row').length).toBe(0);
+    };
+    onlyTheLine();
+    expect(head().querySelector('.op-family-state')!.textContent).toBe('Failed');
+    // The list is read again every few seconds: a new child arriving then must not open the family or add a line.
+    const before = head().querySelector('.op-family-full')!.textContent;
+    b.listed.push({ ...makeThreadResponse({ id: 'new', title: 'Newest helper', status: 'active' }), parentThreadId: 'p', lastActivityAt: Date.now() });
+    await waitFor(() => expect(head().querySelector('.op-family-full')!.textContent).not.toBe(before), { timeout: 12_000 });
+    onlyTheLine();
+  }, 20_000);
+
+  it('one button beside Group by parent collapses every family and opens them again, also after a reload', async () => {
+    const b = await fleet();
+    const view = await open('threads', b);
+    const both = async () => [await screen.findByRole('button', { name: /^Family: Main lead/ }), screen.getByRole('button', { name: /^Family: Second lead/ })];
+    await both();
+    const chips = screen.getByRole('group', { name: 'Filter threads' });
+    fireEvent.click(within(chips).getByRole('button', { name: 'Collapse all' }));
+    for (const t of await both()) expect(t.getAttribute('aria-expanded')).toBe('false');
+    expect(shownTitles()).toEqual([]);
+    view.unmount();
+    await open('threads', b);
+    for (const t of await both()) expect(t.getAttribute('aria-expanded')).toBe('false');
+    fireEvent.click(screen.getByRole('button', { name: 'Open all' }));
+    for (const t of await both()) expect(t.getAttribute('aria-expanded')).toBe('true');
+    expect(shownTitles()).toContain('Open Second helper');
+    // One family folded by hand is not "all": the button still offers to collapse the rest.
+    fireEvent.click(screen.getByRole('button', { name: /^Family: Second lead/ }));
+    expect(screen.getByRole('button', { name: 'Collapse all' })).toBeTruthy();
+    // No families on screen (searching, or grouping off): nothing to fold.
+    fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'Run tests' } });
+    expect((screen.getByRole('button', { name: 'Collapse all' }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.change(screen.getByRole('searchbox'), { target: { value: '' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Group by parent' }));
+    expect((screen.getByRole('button', { name: 'Collapse all' }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
   it('shows matches and their ancestors while searching, and clearing restores each family as it was', async () => {
     await open('threads', await fleet());
     fireEvent.click(await screen.findByRole('button', { name: /^Family: Main lead/ }));

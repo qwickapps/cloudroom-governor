@@ -298,6 +298,9 @@ export function sdkPort(bb: RoomPluginApi, clock: Clock = systemClock, readRoom:
         throw err;
       }
     },
+    async threadParent(threadId) {
+      return (await bb.sdk.threads.get({ threadId })).parentThreadId ?? null;
+    },
     async tokenCounters(threadId) {
       const rows = await bb.sdk.threads.events.list({ threadId, types: ['thread/tokenUsage/updated'], order: 'desc', limit: '1' });
       const data = (rows[0] as { data?: { tokenUsage?: { total?: Record<string, unknown> } } } | undefined)?.data;
@@ -618,6 +621,42 @@ export function goalFrom(row: unknown): string | null {
   return typeof o === 'string' && o.trim() !== '' ? o.trim() : null;
 }
 
+/** The error a failed thread shows, from its newest events (turn.failed carries no words), or null. */
+export async function failureText(bb: RoomPluginApi, threadId: string): Promise<string | null> {
+  try {
+    const [last] = (await bb.sdk.threads.events.list({ threadId, types: ['system/error', 'provider/error', 'client/turn/requested'], order: 'desc', limit: '1' })) as {
+      type: string;
+      data?: { message?: string; detail?: string };
+    }[];
+    if (!last || last.type === 'client/turn/requested') return null; // the newest turn left no error of its own
+    const { message, detail } = last.data ?? {};
+    if (last.type === 'provider/error') return detail || message || null;
+    return [message, detail].filter(Boolean).join(': ') || null;
+  } catch {
+    return null;
+  }
+}
+
+/** The newest turn's reply, when all it says is the provider's quota error (GitHub Copilot ends such a turn as completed); else null. */
+export async function quotaReplyId(bb: RoomPluginApi, threadId: string): Promise<string | null> {
+  try {
+    const rows = (await bb.sdk.threads.events.list({ threadId, types: ['item/completed', 'client/turn/requested'], order: 'desc', limit: '20' })) as {
+      id?: string;
+      seq?: number;
+      type: string;
+      data?: { item?: { type?: string; text?: string } };
+    }[];
+    for (const e of rows) {
+      if (e.type === 'client/turn/requested') return null;
+      if (e.data?.item?.type !== 'agentMessage') continue;
+      return /^Error: You have exceeded your monthly quota( \(Request ID: [^)]*\))?\.?$/.test(e.data.item.text?.trim() ?? '') ? String(e.id ?? `${threadId}:${e.seq}`) : null;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 /** Map Cloudroom's `turn.failed` event onto recovery's input. */
 export function failedTurn(event: PluginTurnFailedEvent): FailedTurn {
   return {
@@ -628,6 +667,7 @@ export function failedTurn(event: PluginTurnFailedEvent): FailedTurn {
     inputAccepted: event.inputAccepted === true,
     attemptNumber: typeof event.attemptNumber === 'number' && event.attemptNumber >= 1 ? event.attemptNumber : 1,
     interruptionReason: event.interruptionReason ?? null,
+    providerCode: event.errorInfo?.providerCode ?? null,
     turnStartedBeforeBoot: event.turnStartedBeforeBoot === true,
   };
 }
@@ -1035,7 +1075,20 @@ export function createPlugin(options: PluginOptions = {}) {
         bb.log.warn(`releasing ${thread.id} failed: ${msg(err)}`);
       }
     };
-    bb.events.on('thread.idle', ended('thread idle'));
+    const idle = ended('thread idle');
+    bb.events.on('thread.idle', async (event) => {
+      await idle(event);
+      // Only Copilot is known to answer an empty quota with a normal reply.
+      if ((event.thread as { providerId?: string }).providerId !== 'acp-gh-copilot') return;
+      const reply = await quotaReplyId(bb, event.thread.id);
+      if (!reply) return;
+      try {
+        await core.quotaReply(event.thread.id, reply);
+        changed();
+      } catch (err) {
+        bb.log.warn(`handling the quota reply on ${event.thread.id} failed: ${msg(err)}`);
+      }
+    });
     bb.events.on('thread.failed', ended('thread failed'));
     bb.events.on('thread.archived', ended('thread archived', true));
     bb.events.on('thread.deleted', ended('thread deleted', true, true));
@@ -1049,7 +1102,7 @@ export function createPlugin(options: PluginOptions = {}) {
     bb.events.on('turn.failed', async (event) => {
       const windows = (event.rateLimits?.windows ?? []).map((w) => ({ status: (w.status as string | undefined) ?? null, resetsAtMs: w.resetsAtMs ?? null }));
       try {
-        await core.turnFailed(failedTurn(event), windows);
+        await core.turnFailed({ ...failedTurn(event), text: await failureText(bb, event.threadId) }, windows);
       } catch (err) {
         bb.log.warn(`handling the failed turn on ${event.threadId} failed: ${msg(err)}`);
       }
@@ -1371,6 +1424,10 @@ export function createPlugin(options: PluginOptions = {}) {
           if (!held.has(w.thread_id)) held.set(w.thread_id, { governed: 'waiting', since: w.first_seen_at });
           waitReason.set(w.thread_id, w.reason);
         }
+        // What Optimus did about each thread's latest failed turn (a stall's record is not one).
+        const failures = new Map<string, string>();
+        for (const a of db.prepare(`SELECT thread_id, detail FROM recovery_attempts WHERE request_id NOT LIKE 'stall:%' ORDER BY at, rowid`).all() as { thread_id: string; detail: string | null }[])
+          if (a.detail) failures.set(a.thread_id, a.detail);
         type C = { title: string | null; provider: string | null; model: string | null; priority: number; preset: string | null; host_id: string | null };
         const row = (id: string, t: Partial<ListedThread> | null) => {
           core.listedThreads.add(id);
@@ -1406,6 +1463,7 @@ export function createPlugin(options: PluginOptions = {}) {
             ahead: h?.governed === 'waiting' && kinds.get(id)?.kind === 'capacity' ? kinds.get(id)!.ahead : null,
             ignored: h?.governed === 'waiting' && kinds.get(id)?.kind === 'capacity' ? kinds.get(id)!.ignored : null,
             permissionMode: core.threadPermissionMode(id),
+            failure: t?.status === 'error' ? (failures.get(id) ?? null) : null,
           };
         };
         const seen = new Set(listed.map((t) => t.id));
@@ -1425,7 +1483,7 @@ export function createPlugin(options: PluginOptions = {}) {
           }),
         );
         const extra = got.filter((x): x is NonNullable<typeof x> => x !== null);
-        return { threads: [...listed.map((t) => row(t.id, t)), ...extra], more };
+        return { threads: [...listed.map((t) => row(t.id, t)), ...extra], more, blocks: core.blockLines() };
       },
       'machines.catalog': ({ refresh }) => readMachines(refresh === true),
       'machines.names': () => ({ machines: core.machines }),

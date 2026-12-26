@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.1.7
+## 1.2.0
 
 - **A weekly or monthly window is no longer held by the burn-rate forecast while pace lines are on.** A short burst, stretched over days, held background work at half the allowed use. Its pace line guards it; the forecast still holds short windows and windows without a pace line. Hold messages name the date as well as the time, and `simulate` shows the effect of a changed forecast threshold.
 - **A preset never sends a thread to a lane that cannot take it.** Presets list every suitable model; Optimus picks by availability. A thread whose lane is not on its preset now takes the first listed lane that has room for it now: a lane that is rate limited, at its hard stop or past its pace line for the thread's tier is skipped, and an urgent (P0) thread may use a reserve but never a rate limited lane. Before, when no listed lane had room it was moved to the first one anyway (Dec 25: moves to a rate limited Antigravity and to a Codex past its line, every few seconds). With no lane free the thread is not moved and does not start off its preset: it waits, says which lane is closed and why, and is looked at again at every check and on a timer of 30 s to 5 minutes.
@@ -12,8 +12,22 @@
 - **Paid keys and project routes.** Set spending limits and choose which models a project can use. Automatic presets can rank available models using catalog data and local outcomes.
 - **Resuming after a hard stop.** A paused thread waits for budget and receives one resume message per pause. Stopping it by hand cancels the resume.
 
+## 1.1.9
+
+- A person's or lead's own thread whose agent did not start, or that ended in an empty internal error, is now run again after 2 and then 10 minutes. Other errors on your own threads are still left to you.
+
+## 1.1.8
+
+- **Failed threads are picked up.** A thread that fails to start is run again after 2 and then 10 minutes, the second time on another model of its preset. A prompt too big for its model, a sign-out, a model that is gone and an empty monthly quota are each handled by name: nothing is retried blindly, a closed model starts no new work until it works again or its quota resets, and the parent is told once. The Threads page shows a Failed count, why each thread failed and what happens next.
+
+## 1.1.7
+
+- **A folded family is one line.** A folded family now shows exactly one line with its state and counts, with no rows under it, even when threads in it are waiting, running, failed or selected. It stays folded after a reload, and one Collapse all / Open all button beside Group by parent does every family at once.
+
 ## 1.1.6
 
+- **A thread just moved keeps its place until it asks again.** It was skipped at once, so later work could jump ahead of a thread that was able to start.
+- **A weekly or monthly window is no longer held by the burn-rate forecast while pace lines are on.** A short burst, stretched over days, held background work at half the allowed use. Its pace line guards it; the forecast still holds short windows and windows without a pace line. Hold messages name the date as well as the time, and `simulate` shows the effect of a changed forecast threshold.
 - **Waiting agents are no longer stranded under load.** Decisions run one at a time and used to wait on unbounded Cloudroom calls, so a queue of starts behind one slow call failed with "did not decide within 10000ms" and no `sendAt`. Optimus now answers inside 6 s: a decision still running, or failing for a temporary reason (timeout, connection, HTTP 409/5xx), defers the message with a jittered `sendAt` backing off from 5 s to 60 s. An undecided check never becomes "proceed", however many deferrals. A repeat ask for the same thread joins the decision already running, so nothing starts twice, and a thread archived or deleted while a decision runs has what that decision took given back. Cloudroom reads on the decision path give up after 4 s, a decision running over 30 s is treated as hung and the next ask starts a fresh one, and changes (a thread move or stop) are never cut short. Held messages are re-asked once when Optimus starts. (Cloudroom never re-asks a row it already marked failed; those need their sender to queue them again.)
 - **A move Cloudroom refuses is asked again after a minute, not at every check.** A held thread that Optimus tried to move to another lane (a pending or running turn answers HTTP 409 "Wait until the agent finishes, then switch") was asked again at every re-ask: thousands of the same "Couldn't move" line, one wasted call each. Now a thread that can't be switched yet is asked again after a minute, then 5 and 15 minutes (other refusals 5 s, 15 s, 1 min, 5 min), a thread whose first turn hasn't run is refused without any call, and "Couldn't move" is logged once per run of refusals. A refused move never starts anything and costs nothing. The wait is kept in memory, so a reload starts the run over.
 - **A queued message with a model its preset dropped no longer loops or stalls a lane.** Optimus moved the thread to the preset's model, the queued message kept the old one (it cannot be rewritten), so the thread was moved again every few seconds and never started, and everything behind it on that account waited (Dec 25, over an hour). The thread is now moved once; that message then says "remove it and send it again" and is asked rarely, and a message held over its own model is never ahead of anyone.

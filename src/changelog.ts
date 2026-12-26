@@ -6,7 +6,7 @@ export const CHANGELOG: Changelog = {
   "plugin": "usage-governor",
   "entries": [
     {
-      "version": "1.1.7",
+      "version": "1.2.0",
       "date": "2026-12-26",
       "highlights": [
         {
@@ -32,9 +32,47 @@ export const CHANGELOG: Changelog = {
       ]
     },
     {
+      "version": "1.1.9",
+      "date": "2026-12-26",
+      "highlights": [
+        {
+          "kind": "fixed",
+          "title": "Your own threads are retried when they never start",
+          "body": "A person's or lead's own thread whose agent did not start, or that ended in an empty internal error, is now run again after 2 and then 10 minutes. Other errors on your own threads are still left to you."
+        }
+      ]
+    },
+    {
+      "version": "1.1.8",
+      "date": "2026-12-26",
+      "highlights": [
+        {
+          "kind": "fixed",
+          "title": "Failed threads are picked up",
+          "body": "A thread that fails to start is run again after 2 and then 10 minutes, the second time on another model of its preset. A prompt too big for its model, a sign-out, a model that is gone and an empty monthly quota are each handled by name: nothing is retried blindly, a closed model starts no new work until it works again or its quota resets, and the parent is told once. The Threads page shows a Failed count, why each thread failed and what happens next."
+        }
+      ]
+    },
+    {
+      "version": "1.1.7",
+      "date": "2026-12-26",
+      "highlights": [
+        {
+          "kind": "fixed",
+          "title": "A folded family is one line",
+          "body": "A folded family now shows exactly one line with its state and counts, with no rows under it, even when threads in it are waiting, running, failed or selected. It stays folded after a reload, and one Collapse all / Open all button beside Group by parent does every family at once."
+        }
+      ]
+    },
+    {
       "version": "1.1.6",
       "date": "2026-12-25",
       "highlights": [
+        {
+          "kind": "fixed",
+          "title": "A short burst no longer holds work for days",
+          "body": "On a weekly or monthly limit, a few busy hours were stretched over the remaining days and background work waited while the account was at half its allowed use. Those limits are now guarded by their pace line alone; the 5-hour session window keeps the early hold. Hold messages now name the date."
+        },
         {
           "kind": "fixed",
           "title": "Waiting agents no longer get stranded under load",
