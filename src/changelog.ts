@@ -6,6 +6,27 @@ export const CHANGELOG: Changelog = {
   "plugin": "usage-governor",
   "entries": [
     {
+      "version": "1.2.3",
+      "date": "2026-12-26",
+      "highlights": [
+        {
+          "kind": "fixed",
+          "title": "A failed thread gets a follow-up",
+          "body": "If a thread stays in error for ten minutes without a retry or a move, Optimus alerts its parent once, even when no failure event arrived. A stalled thread that exhausts its restarts gets one move to an eligible preset model or a parent alert."
+        },
+        {
+          "kind": "fixed",
+          "title": "Starts check the right computer",
+          "body": "When a fresh check says the harness is unavailable, the hold names a computer where it is ready. A missing ACP executable closes that harness on that computer. A locked ACP database gets retries after two and ten minutes, switching harnesses for the second when possible."
+        },
+        {
+          "kind": "fixed",
+          "title": "Recovery respects project routes and spending caps",
+          "body": "Moves skip barred lanes and record the model actually set. Copilot monthly quota errors no longer count as completed work."
+        }
+      ]
+    },
+    {
       "version": "1.2.2",
       "date": "2026-12-26",
       "highlights": [

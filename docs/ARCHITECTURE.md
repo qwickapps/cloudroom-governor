@@ -292,12 +292,18 @@ A held message is not lost: Cloudroom keeps it queued and asks again on `recheck
 
 ## Recovery from failed turns
 
+Before a start, a fresh provider list from the thread's computer can rule out its harness.
+Optimus holds the start, names computers where the harness is ready and tells the parent once.
+A missing list or one at least `quota_stale_ms` old cannot block a start on that basis.
+
 On `turn.failed`, after a rate limit has held its policies, `GovernorCore.turnFailed` classifies
 the failure (`src/core/recovery.ts`) from Cloudroom's `errorInfo.category`, else its HTTP status,
 and from `interruptionReason` / `turnStartedBeforeBoot`:
 
 | Kind | Categories | What happens |
 |---|---|---|
+| missing | ACP launch failed with `spawn ... ENOENT` | close that harness on that computer, move an established thread or ask the parent to start elsewhere |
+| start | ACP exited with `database is locked`, start timeout | retry after 2 and 10 minutes, using another eligible harness for the second retry when possible |
 | transient | `connection-failed`, `stream-disconnected`, `overloaded`, `internal`, `max-output-tokens`, HTTP 5xx and 408 | retried |
 | restart | the app restarted mid-turn | retried, unless the turn began before the machine last booted (then left for a person) |
 | stall | Cloudroom stopped an idle turn (`provider-turn-idle`) | retried, unless the governor restarted that thread's stall in the last 5 minutes |
@@ -321,6 +327,12 @@ event. The Director is P0 and is retried like other agent work.
 
 A turn stopped on purpose (`interruptionReason: 'manual-stop'`: a person, a preemption or a stall
 restart) is not retried, whoever stopped it decides what comes next.
+
+The control loop also checks unarchived children in `error`. It uses last activity time,
+falling back to the update time, and ignores failures from before startup or over 24 hours
+old. Reloading the same version preserves the cutoff. After ten minutes without a move, queued retry or parent alert it tells the parent
+once. This check never restarts the child. Recovery moves check the project route and paid
+key for the concrete destination and record the thread's new model after a successful switch.
 
 ### Provider outages
 
@@ -406,15 +418,16 @@ left alone):
   comes first because `threads.stop` cancels retries already queued. If Cloudroom won't queue the
   stopped turn again, the thread is sent a message to carry on (with its goal), which also goes
   through the checkpoint. A `stall_restarted` event records it.
-- **Caps.** At most `stall_max_restarts` (2) restarts per thread in 24 hours; the storm guard
-  counts retries and restarts together per policy per hour against `recovery_storm_limit`. A stop
-  that fails is asked again on the next check; if it fails twice, a restart past either cap, or a
-  restart that can't be queued at all, gets a `stall_escalated` event and the turn is left running
-  for a person. `stall_max_restarts` 0 only detects.
+- **Caps.** After `stall_max_restarts` (2) restarts in 24 hours, Optimus can move the thread
+  once to another eligible preset model and restart it there. On the same harness a fresh
+  continuation message avoids replaying the stalled model. Zero only detects stalls.
+  The hourly `recovery_storm_limit` covers retries and restarts together. Two failed stops,
+  an exhausted limit without a move or a failed restart trigger `stall_escalated` and a
+  message to the parent.
 - **Who.** P2, P3 and P0 work. A person's own (P1) thread is left for them unless
   `recovery_retry_interactive` is on, with a `stall_left` event so the dashboard shows it. The Director (role `director`, from `p0_origin_plugins` or
   trusted metadata) is always restarted, and each of its stalls also gets a `director_stalled`
-  event for the dashboard. No notification leaves the plugin.
+  event for the dashboard.
 
 Each stalled turn is a row in `recovery_attempts` with `failure` `stall`, keyed
 `stall:<thread>:<lease start>`, so a turn is handled once; `action` is `restart`, `escalated`,

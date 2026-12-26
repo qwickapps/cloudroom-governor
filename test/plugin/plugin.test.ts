@@ -1,4 +1,4 @@
-import { createFakePluginHost, makeMessageDispatchHookContext, makeThreadResponse, makeTurnFailedEvent } from '@cloudroom-dev/plugin-sdk/testing';
+import { createFakePluginHost, makeHostResponse, makeMessageDispatchHookContext, makeThreadResponse, makeTurnFailedEvent } from '@cloudroom-dev/plugin-sdk/testing';
 import { afterEach, describe, expect, it } from 'vitest';
 import { createPlugin, goalFrom, openItemFrom, turnActivityFrom, turnRequestIdFrom, waitingOnFrom } from '../../server.js';
 import type { StatusSnapshot } from '../../src/core/stats.js';
@@ -15,7 +15,7 @@ async function load() {
   const clock = new FakeClock();
   const threads = new Map<
     string,
-    { status: Status; queued?: number; dispatching?: number; tokens: number | null; cached: number; metadata: Record<string, unknown>; goal?: string; requestId?: string; openItem?: { id: string; type: string } }
+    { status: Status; parent?: string; error?: string; reply?: string; queued?: number; dispatching?: number; tokens: number | null; cached: number; metadata: Record<string, unknown>; goal?: string; requestId?: string; openItem?: { id: string; type: string } }
   >();
   const reads: string[] = [];
   const sent: { threadId: string; text: string }[] = [];
@@ -33,7 +33,7 @@ async function load() {
         get: ({ threadId }) => {
           reads.push(threadId);
           const t = thread(threadId);
-          return makeThreadResponse({ id: threadId, status: t.status, queuedMessageCount: t.queued ?? 0, dispatchingMessageCount: t.dispatching ?? 0 });
+          return makeThreadResponse({ id: threadId, status: t.status, parentThreadId: t.parent ?? null, updatedAt: clock.t, lastActivityAt: clock.t, queuedMessageCount: t.queued ?? 0, dispatchingMessageCount: t.dispatching ?? 0 });
         },
         stop: ({ threadId }) => {
           thread(threadId).status = 'idle';
@@ -48,6 +48,8 @@ async function load() {
         events: {
           list: ({ threadId, types }) => {
             const t = thread(threadId);
+            if (types?.includes('system/error') && t.error) return [{ type: 'system/error', createdAt: clock.t, data: { message: 'Command thread.start failed', detail: t.error } }];
+            if (types?.includes('item/completed') && t.reply) return [{ type: 'item/completed', id: 'answer', createdAt: clock.t, data: { item: { type: 'agentMessage', text: t.reply } } }];
             if (types?.includes('thread/goal/updated')) {
               return t.goal ? [{ type: 'thread/goal/updated', seq: 3, createdAt: 0, data: { objective: t.goal, status: 'active' } }] : [];
             }
@@ -81,11 +83,12 @@ async function load() {
   await createPlugin({ clock, seedPolicies: TEST_POLICIES, hostRoom: null })(host.bb);
   const hook = host.harness.registrations.hooks['message.dispatch'];
   if (!hook) throw new Error('dispatch hook not registered');
-  const dispatch = async (id: string, over: { parent?: string; origin?: string; provider?: string; model?: string; join?: boolean } = {}) =>
+  const dispatch = async (id: string, over: { host?: string; parent?: string; origin?: string; provider?: string; model?: string; join?: boolean } = {}) =>
     hook(
       makeMessageDispatchHookContext({
         attempt: over.join ? 'join-turn' : 'start-turn',
         thread: { id, title: id, parentThreadId: over.parent ?? null, originPluginId: over.origin ?? null },
+        ...(over.host ? { host: makeHostResponse({ id: over.host }) } : {}),
         requestedExecution: { providerId: over.provider ?? 'opencode', model: over.model ?? 'qwen3-coder-30b' },
         parentThreadId: over.parent ?? null,
         originPluginId: over.origin ?? null,
@@ -217,6 +220,62 @@ describe('checkpoint details', () => {
     clock.advance(5000);
     const d = await dispatch('boss', { origin: 'director' });
     expect(d).toMatchObject({ action: 'wait', reason: expect.stringContaining('rate limited'), sendAt: clock.t + 595_000 });
+  });
+
+  it.each([['Error: You have exceeded your monthly quota (Request ID: abc)', 0], ['Done', 1]] as const)('scores Copilot reply %s correctly (#96)', async (reply, completed) => {
+    const { dispatch, harness, host, thread, clock } = await plugin();
+    const providerId = 'acp-gh-copilot';
+    await harness.callRpc('policies.upsert', { id: 'cp', provider: providerId, model_pattern: '*' });
+    expect(await dispatch('cp1', { parent: 'lead', provider: providerId, model: 'auto' })).toEqual({ action: 'proceed' });
+    thread('cp1').reply = reply;
+    thread('cp1').status = 'idle';
+    await harness.emitThreadEvent('thread.idle', { thread: makeThreadResponse({ id: 'cp1', providerId, status: 'idle', updatedAt: clock.t }), lastAssistantText: reply } as never);
+    const db = host.bb.storage.database();
+    expect(db.prepare('SELECT COALESCE(SUM(completed),0) AS n FROM model_outcomes WHERE provider = ?').get(providerId)).toEqual({ n: completed });
+    expect(db.prepare('SELECT COUNT(*) AS n FROM lane_blocks WHERE provider = ?').get(providerId)).toEqual({ n: 1 - completed });
+  });
+
+  it('finds silent errors through the SDK and distinguishes a retry from an unrelated queued message', async () => {
+    const clock = new FakeClock();
+    const at = clock.t;
+    const children = ['silent', 'retry', 'stopped', 'old', 'archived'];
+    const get = (id: string) => makeThreadResponse({ id, parentThreadId: id === 'lead' ? null : 'lead',
+      status: id === 'lead' ? 'idle' : 'error', lastActivityAt: id === 'old' ? at - 1 : at, updatedAt: clock.t,
+      archivedAt: id === 'archived' ? at : null, queuedMessageCount: 1 });
+    const messages: string[] = [];
+    const host = createFakePluginHost({ pluginId: 'usage-governor', sdk: { threads: {
+      list: ({ status }: { status?: string }) => status === 'error' ? children.map(get) : [],
+      get: ({ threadId }: { threadId: string }) => get(threadId),
+      queuedMessages: { list: ({ threadId }: { threadId: string }) => [{ payload: { kind: threadId === 'retry' ? 'retry' : 'inline' } }] },
+      events: { list: ({ threadId }: { threadId: string }) => threadId === 'stopped' ? [{ type: 'system/thread/interrupted', data: { reason: 'manual-stop' } }] : [] },
+      send: ({ input }: { input: { text: string }[] }) => { messages.push(input[0]!.text); return { ok: true }; },
+    } as never, system: { providerStates: () => ({ providers: [] }), usageLimits: () => ({}) } as never } });
+    await createPlugin({ clock, hostRoom: null })(host.bb);
+    clock.advance(600000);
+    await loop(host.harness);
+    await loop(host.harness);
+    expect(messages).toEqual([expect.stringContaining('@thread:silent')]);
+  });
+
+  it('handles an ENOENT reported only by thread.failed and closes every model there', async () => {
+    const { dispatch, harness, host, thread, sent, retries, clock } = await plugin();
+    await dispatch('enoent', { parent: 'lead', host: 'host-rupa' });
+    thread('enoent').parent = 'lead';
+    thread('enoent').status = 'error';
+    const error = 'Command thread.start failed: Failed to launch ACP agent opencode mac: spawn opencode ENOENT';
+    await harness.emitThreadEvent('thread.failed', { error, thread: makeThreadResponse({ id: 'enoent', status: 'error', providerId: 'opencode', lastActivityAt: clock.t, updatedAt: clock.t }) } as never);
+    expect(host.bb.storage.database().prepare("SELECT model, kind FROM lane_blocks WHERE provider = 'opencode'").get()).toEqual({ model: '', kind: 'missing' });
+    expect(sent).toEqual([{ threadId: 'lead', text: expect.stringContaining('another lane') }]);
+    expect(retries).toEqual([]);
+  });
+
+  it('reads a locked database from the ACP exit detail on the failed turn', async () => {
+    const { dispatch, harness, clock, thread, retries } = await plugin();
+    await dispatch('t1', { parent: 'lead' });
+    thread('t1').status = 'error';
+    thread('t1').error = 'ACP agent exited with code 1: database is locked';
+    await harness.emitThreadEvent('turn.failed', makeTurnFailedEvent({ threadId: 't1', requestId: 'req-1' }));
+    expect(retries).toEqual([expect.objectContaining({ turnRequestId: 'req-1', sendAt: clock.t + 120000 })]);
   });
 
   it('queues a retry of a turn that failed on the network', async () => {
