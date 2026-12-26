@@ -21,6 +21,7 @@ import {
   levelFloor,
   quotaView,
   recordQuota,
+  type FellWindow,
   stepBudgetLevel,
   threadDayBurn,
   THROTTLED,
@@ -1916,6 +1917,55 @@ export class GovernorCore {
 
   // ---------------------------------------------------------------- recovery
 
+  /** When the person last marked this account's usage reset used on the page (this process). A reset noticed in the readings is not that. */
+  private resetDeclaredAt = new Map<string, number>();
+
+  /** The person marked the account's usage reset used: a fall in its windows over the next 15 minutes is expected, not noise. */
+  noteResetDeclared(account: string, now = this.clock.now()): void {
+    this.resetDeclaredAt.set(account, now);
+  }
+
+  private resetDeclaredUsed(account: string, now: number): boolean {
+    if (account.includes('@')) return false; // an account read per machine is judged by its own readings
+    const at = this.resetDeclaredAt.get(account);
+    return at !== undefined && at <= now && now - at <= 15 * 60_000;
+  }
+
+  /**
+   * A fresh reading of the account shows a window fell by more than the confirm points from near its limit (a usage reset, or the window
+   * turning over), so a provider rate-limit hold that was made for THAT window (its end is the hold's end) is obsolete: lift it, and ask
+   * Cloudroom again about the messages it held; the budget level latched by the old reading is released with it. A hold is kept when no window fell from near the limit, when a window of the account is
+   * still at the limit, when its end is not a window that fell (a burst throttle, or a fallback hold with no reset time), or when the
+   * account is read per machine. Daily caps, the pace line, slots and the budget are not touched.
+   */
+  private async liftObsoleteHolds(account: string, fell: FellWindow[], now: number): Promise<void> {
+    if (account.includes('@')) return;
+    // A reset-sized fall: from near the limit, by at least 30 points, to no more than 70%. A one-reading dip of a few points is noise, not a reset.
+    const nearLimit = fell.filter((w) => w.from >= 90 && w.from - w.to >= 30 && w.to <= 70);
+    if (!nearLimit.length) return;
+    // No window of the account is still at its limit.
+    if ([...this.windowSnapshot(account).values()].some((w) => w.pct >= 99.5)) return;
+    let lifted = 0;
+    for (const p of listPolicies(this.db, { enabledOnly: true })) {
+      if (this.quotaProviderFor(p) !== account) continue;
+      // The budget level steps down only after a few readings in a row (hysteresis against a flickering reading). A confirmed reset is not
+      // flicker: drop the latch so the next step takes the level the new reading gives, instead of holding the old one for another few polls.
+      // Only for a window that is this policy's: an account-wide one, or a model's own window the policy's models match.
+      // The same rule quotaView reads windows by: an account-wide window is every policy's, a model's own window only a policy that names those models (not '*').
+      const follows = nearLimit.filter((w) => w.model === null || (p.model_pattern !== '*' && globMatch(p.model_pattern, w.model)));
+      if (follows.length && this.db.prepare(`DELETE FROM budget_levels WHERE policy_id = ? AND level > 0`).run(p.id).changes > 0) lifted++;
+      const st = this.db.prepare(`SELECT provider_hold_until, provider_hold_reason FROM model_state WHERE policy_id = ?`).get(p.id) as { provider_hold_until: number; provider_hold_reason: string | null } | undefined;
+      if (!st || st.provider_hold_until <= now || st.provider_hold_reason !== 'rate limited') continue;
+      // The hold ends when the window that blocked ended, so that window's old reset time is the hold's end (a minute of slack).
+      const matched = follows.find((w) => w.prevResetsAt !== null && Math.abs(w.prevResetsAt - st.provider_hold_until) <= 60_000);
+      if (!matched) continue;
+      this.db.prepare(`UPDATE model_state SET provider_hold_until = 0, provider_hold_reason = NULL WHERE policy_id = ?`).run(p.id);
+      this.event('provider_hold_lifted', { policy_id: p.id, detail: `the ${account} ${matched.label} window fell from ${Math.round(matched.from)}% to ${Math.round(matched.to)}% (a reset); the rate limit held until ${new Date(st.provider_hold_until).toISOString()} is over` });
+      lifted++;
+    }
+    if (lifted) await this.recheck();
+  }
+
   /**
    * A turn failed. A rate limit first holds its policies (as before). Then, if recovery is on,
    * the failure is classified and the turn is queued to run again after a backoff, through the
@@ -2540,6 +2590,15 @@ export class GovernorCore {
    * and step each policy's budget level.
    */
   async pollQuotas(now = this.clock.now(), s = this.settings(), force = false): Promise<void> {
+    // One poll at a time: the control loop and a person marking a reset used (which reads at once) must not both be mid-way through the same reading.
+    const run = this.pollChain.then(() => this.pollQuotasNow(Math.max(now, this.lastQuotaPoll), s, force));
+    this.pollChain = run.catch(() => undefined);
+    return run;
+  }
+
+  private pollChain: Promise<void> = Promise.resolve();
+
+  private async pollQuotasNow(now: number, s: GovernorSettings, force: boolean): Promise<void> {
     if (!force && !this.pollSoon && now - this.lastQuotaPoll < s.quota_poll_ms) return;
     this.pollSoon = false;
     const since = this.lastQuotaPoll;
@@ -2629,13 +2688,18 @@ export class GovernorCore {
       const known = this.db.prepare(`SELECT status FROM quota_state WHERE provider = ?`).get(account) as { status: string } | undefined;
       if (reading.status !== 'ok' && !bound.has(provider) && !known) continue;
       const before = this.windowSnapshot(account);
-      const { burn, dropped } = recordQuota(this.db, account, reading, now, s);
+      const declared = this.resetDeclaredUsed(account, now);
+      const { burn, dropped, fell } = recordQuota(this.db, account, reading, now, s, declared);
+      // The person's word covers the first fall it explains. Later readings (a stale snapshot, a flap) are judged by the usual three reads.
+      if (declared && fell.length) this.resetDeclaredAt.delete(account);
       // Its usage fell within the same window: the account's available reset was used.
       const reset = dropped.length ? openReset(s, account, now) : null;
       if (reset) {
         updateSettings(this.db, { usage_resets: markUsed(s.usage_resets, reset.id, now) });
         this.event('settings_updated', { detail: `the ${account} usage reset was used (${dropped.join(', ')} fell); pacing is back on for ${account}` });
       }
+      // A fresh reading of this account shows its window fell from near the limit: a rate-limit hold made for that window is over.
+      if (reading.status === 'ok' && fell.length) await this.liftObsoleteHolds(account, fell, now);
       // Cloudroom's usage store hands back the same reading until it reads the provider again, so
       // a reading is only news when it changed: pace and spend are worked out over the time since
       // the last change, not since the last read.

@@ -108,6 +108,7 @@ export type EventKind =
   | 'resumed'
   | 'released'
   | 'rate_limited'
+  | 'provider_hold_lifted'
   | 'policy_updated'
   | 'policy_deleted'
   | 'settings_updated'
