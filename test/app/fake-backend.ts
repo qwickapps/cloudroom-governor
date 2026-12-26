@@ -58,13 +58,16 @@ async function backend(opts: BackendOptions = {}) {
   const clock = new FakeClock(Date.now());
   // Cloudroom's GET /threads: ThreadResponse-shaped entries plus the picked model (domain/thread.ts threadListEntrySchema).
   const listed: Record<string, unknown>[] = [...(opts.listed ?? [])];
+  const queued = new Set<string>();
   const host = createFakePluginHost({
     pluginId: 'usage-governor',
     sdk: {
       threads: {
         get: ({ threadId }) => {
           if (opts.removed?.has(threadId)) throw new Error('404 thread not found');
-          return { ...makeThreadResponse({ id: threadId, status: (opts.threadStatus ?? 'active') as 'active' }), ...(opts.machine ? { environmentId: 'env-worker', projectId: 'project-worker' } : {}) };
+          const waiting = queued.has(threadId);
+          const status = opts.threadStatus ?? (waiting ? 'idle' : 'active');
+          return { ...makeThreadResponse({ id: threadId, status: status as 'idle' | 'active', queuedMessageCount: waiting ? 1 : 0, dispatchingMessageCount: 0 }), ...(opts.machine ? { environmentId: 'env-worker', projectId: 'project-worker' } : {}) };
         },
         experimental_listDescendants: ({threadIds}) => ({threads: threadIds.map(threadId => ({threadId, descendantIds: [...listed.filter(t => t.parentThreadId === threadId).map(t => String(t.id)), ...(opts.hiddenDescendants?.[threadId] ?? [])]}))}),
         archive: async (args) => { if (opts.actionDelayMs) await new Promise((r) => setTimeout(r, opts.actionDelayMs)); opts.actions?.push(['archive', args]); if (opts.keptLive) return { ok: true, archivedThreadIds: [], keptLiveThreadIds: [args.threadId] }; return { ok: true, archivedThreadIds: [args.threadId] }; },
@@ -161,10 +164,10 @@ async function backend(opts: BackendOptions = {}) {
   });
   await createPlugin({ clock, complete: opts.complete ?? null, seedPolicies: TEST_POLICIES, ...(opts.keySecret ? { keySecret: opts.keySecret } : {}), ...(opts.seed ? { seed: opts.seed } : {}), ...(opts.keyFetch ? { keyFetch: opts.keyFetch } : {}) })(host.bb);
   const hook = host.harness.registrations.hooks['message.dispatch']!;
-  const dispatch = (id: string, over: { parent?: string; origin?: string; title?: string; permissionMode?: 'accept-edits' | 'auto' | 'full'; host?: string } = {}) => {
+  const dispatch = async (id: string, over: { parent?: string; origin?: string; title?: string; permissionMode?: 'accept-edits' | 'auto' | 'full'; host?: string } = {}) => {
     if (!listed.some((t) => t.id === id))
       listed.push({ ...makeThreadResponse({ id, title: over.title ?? `Thread ${id}`, status: 'active', providerId: 'opencode' }), parentThreadId: over.parent ?? null, model: 'qwen3-coder-30b' });
-    return hook(
+    const decision = await hook(
       makeMessageDispatchHookContext({
         thread: { id, title: over.title ?? `Thread ${id}`, parentThreadId: over.parent ?? null, originPluginId: over.origin ?? null },
         requestedExecution: { providerId: 'opencode', model: 'qwen3-coder-30b', ...(over.permissionMode ? { permissionMode: over.permissionMode } : {}) },
@@ -173,6 +176,9 @@ async function backend(opts: BackendOptions = {}) {
         ...(over.host ? { host: makeHostResponse({ id: over.host }) } : {}),
       } as never),
     );
+    if (decision.action === 'wait') queued.add(id);
+    else queued.delete(id);
+    return decision;
   };
   const methods = host.harness.registrations.rpcMethods;
   const rpc = Object.fromEntries(methods.map((m) => [m, (input: unknown) => host.harness.callRpc(m, input)])) as unknown as PluginRpcTestHandlers<typeof rpcContract>;
