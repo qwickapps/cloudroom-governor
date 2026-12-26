@@ -16,12 +16,25 @@ describe('room on a machine', () => {
     const t = judgeRoom(OVERLOADED, false);
     expect(t.tight).toBe(true);
     expect(t.why).toBe('only 4% of its memory is free, its swap is 100% full and it has 7.5 times more work waiting than CPU cores');
-    expect(judgeRoom({ memAvailFrac: 0.5, swapUsedFrac: 0.81, loadPerCpu: 0.5 }, false).tight).toBe(true); // full swap alone is a shortage
-    expect(judgeRoom({ memAvailFrac: 0.5, swapUsedFrac: 0.75, loadPerCpu: 0.5 }, true).tight).toBe(true); // not yet eased
+    expect(judgeRoom({ memAvailFrac: 0.5, swapUsedFrac: 0.81, loadPerCpu: 0.5 }, false)).toMatchObject({ tight: false, slow: 'its swap is 81% full' });
+    expect(judgeRoom({ memAvailFrac: 0.5, swapUsedFrac: 0.9, loadPerCpu: 0.5 }, false).tight).toBe(true); // full swap alone is a shortage
+    expect(judgeRoom({ memAvailFrac: 0.5, swapUsedFrac: 0.86, loadPerCpu: 0.5 }, true).tight).toBe(true); // not yet eased
     expect(judgeRoom({ memAvailFrac: 0.15, swapUsedFrac: 0, loadPerCpu: 0.5 }, false).tight).toBe(false);
     expect(judgeRoom({ memAvailFrac: 0.15, swapUsedFrac: 0, loadPerCpu: 0.5 }, true).tight).toBe(true); // not yet eased
     expect(judgeRoom(RECOVERED, true).tight).toBe(false);
     expect(judgeRoom({ memAvailFrac: null, swapUsedFrac: null, loadPerCpu: null }, true).tight).toBe(false);
+  });
+
+  it('replays the server’s own record of Dec 26: a healthy day never stops, the bad minutes do', () => {
+    const at = (availMb: number, swap: number, load5 = 0.5) => ({ memAvailFrac: availMb / 3868, memAvailBytes: availMb * 1024 ** 2, swapUsedFrac: swap / 100, loadPerCpu: load5 / 2 });
+    // 06:00 to 15:00: 1000 to 1450 MB free, swap 63 to 80%, load 0.5 to 3.5, in every combination.
+    for (const mb of [1000, 1200, 1450]) for (const swap of [63, 72, 80]) for (const load of [0.5, 2, 3.5]) expect(judgeRoom(at(mb, swap, load), false).tight).toBe(false);
+    expect(judgeRoom(at(1200, 75), false)).toMatchObject({ tight: false, slow: null });
+    for (const [mb, swap, load] of [[595, 91, 0.5], [841, 100, 0.5], [556, 99, 15]] as const) expect(judgeRoom(at(mb, swap, load), false).tight).toBe(true); // 16:30, 16:40, 18:30
+    expect(judgeRoom(at(728, 70, 12.5), false).tight).toBe(true); // 16:50, on load
+    expect(judgeRoom(at(1333, 86), false)).toMatchObject({ tight: false, slow: 'its swap is 86% full' }); // 18:20
+    expect(judgeRoom(at(1351, 57, 11.4), true)).toEqual({ tight: true, slow: null, why: 'it has 5.7 times more work waiting than CPU cores' }); // 18:40
+    expect(judgeRoom(at(900, 85), true).tight).toBe(false); // clears here
   });
 
   it('reads /proc/meminfo', () => {
@@ -85,6 +98,19 @@ describe('room on a machine', () => {
     expect(await core.decide(input('b', { parentThreadId: 'lead' }))).toMatchObject({ action: 'wait', reason: expect.stringContaining('a minute apart') });
     clock.advance(60_000);
     for (const done of ['u1', 'u2']) await core.threadEnded(done, 'thread idle'); // free slots: only the pacing is under test
+    expect(await core.decide(input('b', { parentThreadId: 'lead' }))).toEqual({ action: 'proceed' });
+  });
+
+  it('getting short of room only spaces the starts, and ends as soon as both measures are fine', async () => {
+    let now: HostPressure = { memAvailFrac: 0.34, memAvailBytes: 1333 * 1024 ** 2, swapUsedFrac: 0.86, loadPerCpu: 0.5 };
+    const { core, clock } = await ctx(() => now);
+    expect(await core.decide(input('a', { parentThreadId: 'lead' }))).toEqual({ action: 'proceed' });
+    clock.advance(6000);
+    expect(await core.decide(input('b', { parentThreadId: 'lead' }))).toMatchObject({ action: 'wait', reason: expect.stringContaining('getting short of room (its swap is 86% full)') });
+    expect(snapshot(core).busyHosts).toEqual([]); // nothing is held for good
+    now = { ...now, swapUsedFrac: 0.7 };
+    clock.advance(ROOM_CHECK_MS);
+    await core.tick();
     expect(await core.decide(input('b', { parentThreadId: 'lead' }))).toEqual({ action: 'proceed' });
   });
 

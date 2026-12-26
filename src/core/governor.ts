@@ -303,6 +303,7 @@ export class GovernorCore {
   /** Machines whose room has been read since this start; when each last got room back; when each last started a turn while pacing. */
   private roomRead = new Set<string>();
   private roomBackAt = new Map<string, number>();
+  private slowHosts = new Map<string, string>();
   private pacedStartAt = new Map<string, number>();
   private lastRoomCheck = 0;
 
@@ -468,11 +469,13 @@ export class GovernorCore {
       const waiter = this.touchWaiter(input.threadId, primary.id, priority, cls.role, now);
       return this.hold(waiter, `${this.roomName(host ?? '')} is short of room (${busy.why}); new work there starts once it has room`, now + ROOM_CHECK_MS, now);
     }
-    const paced = settings.room_guard && (!!busy || now - (this.roomBackAt.get(host ?? '') ?? -Infinity) < ROOM_DRAIN_MS);
+    const slow = this.slowHosts.get(host ?? '');
+    const paced = settings.room_guard && (!!busy || !!slow || now - (this.roomBackAt.get(host ?? '') ?? -Infinity) < ROOM_DRAIN_MS);
     const lastPaced = this.pacedStartAt.get(host ?? '') ?? -Infinity;
     if (paced && !input.fromComposer && now - lastPaced < ROOM_PACE_MS) {
       const waiter = this.touchWaiter(input.threadId, primary.id, priority, cls.role, now);
-      return this.hold(waiter, `${this.roomName(host ?? '')} was short of room: threads there start one at a time, a minute apart`, lastPaced + ROOM_PACE_MS, now);
+      const short = slow ? `is getting short of room (${slow})` : 'was short of room';
+      return this.hold(waiter, `${this.roomName(host ?? '')} ${short}: threads there start one at a time, a minute apart`, lastPaced + ROOM_PACE_MS, now);
     }
     const checks = policies.map((policy) => {
       const load = this.load(policy, now, settings, host);
@@ -2333,7 +2336,9 @@ export class GovernorCore {
       return; // a machine too busy to answer stays as it was
     }
     const was = this.busyHosts.get(key);
-    const room = p ? judgeRoom(p, !!was) : { tight: false, why: null };
+    const room = p ? judgeRoom(p, !!was) : { tight: false, why: null, slow: null };
+    if (room.slow) this.slowHosts.set(key, room.slow);
+    else this.slowHosts.delete(key);
     const name = this.roomName(key);
     if (room.tight && !was) {
       this.busyHosts.set(key, { why: room.why!, since: now });

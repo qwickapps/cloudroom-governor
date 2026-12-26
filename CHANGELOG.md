@@ -2,7 +2,7 @@
 
 ## 1.1.10
 
-- A computer with less than 1 GB of memory free, or swap over 80% full, now starts only urgent threads and what you type, one at a time a minute apart, and for a while after it recovers the held threads also start one a minute. Messages sent from other threads no longer count as yours. A failed turn that still has no outcome after 3 minutes is reported to the parent.
+- A computer with less than 1 GB of memory free, or swap over 80% full, now starts agent threads one at a time, a minute apart. Under 700 MB, or with swap 90% full, only urgent threads and what you type start, and for a while after it recovers the held ones start one a minute. Messages sent from other threads no longer count as yours. A failed turn that still has no outcome after 3 minutes is reported to the parent.
 
 ## 1.1.9
 

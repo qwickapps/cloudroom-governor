@@ -20,16 +20,22 @@ export interface HostRoom {
   tight: boolean;
   /** Why it is short of room, in plain words; null when it has room. */
   why: string | null;
+  /** Not short enough to hold work, but starts should go one at a time: why, else null. Never set when tight. */
+  slow: string | null;
 }
 
 // Short of room when any is true; room again only when all clear (so it doesn't flap).
 const MEM_LOW = 0.1;
 const MEM_OK = 0.2;
-// Each is enough on its own: a 4 GB server with full swap stopped answering while neither a memory share nor the load average had moved (Dec 26).
-const AVAIL_LOW = 1024 ** 3;
-const AVAIL_OK = 1.5 * 1024 ** 3;
-const SWAP_HIGH = 0.8;
-const SWAP_OK = 0.7;
+// Two steps, set from a day of a 4 GB server's own record (Dec 26): healthy it sat at 1000 to 1450 MB free and 63 to 80% swap, and it failed
+// at 556 MB with swap 99%. Each measure is enough on its own.
+const MB = 1024 ** 2;
+const SLOW_AVAIL = 1024 * MB;
+const SLOW_SWAP = 0.8;
+const STOP_AVAIL = 700 * MB;
+const STOP_AVAIL_OK = 900 * MB; // above MEM_OK's share of 4 GB, so the two never disagree about clearing
+const STOP_SWAP = 0.9;
+const STOP_SWAP_OK = 0.85;
 const LOAD_HIGH = 2.5;
 const LOAD_OK = 1.5;
 
@@ -42,13 +48,19 @@ export function judgeRoom(p: HostPressure, wasTight: boolean): HostRoom {
   const load = p.loadPerCpu;
   const reasons: string[] = [];
   const bytes = p.memAvailBytes ?? null;
-  if (bytes !== null && bytes < (wasTight ? AVAIL_OK : AVAIL_LOW)) reasons.push(`only ${Math.round(bytes / 1024 ** 2)} MB of memory is free`);
+  if (bytes !== null && bytes < (wasTight ? STOP_AVAIL_OK : STOP_AVAIL)) reasons.push(`only ${Math.round(bytes / MB)} MB of memory is free`);
   else if (mem !== null && mem < (wasTight ? MEM_OK : MEM_LOW)) reasons.push(`only ${pct(mem)} of its memory is free`);
-  if (swap !== null && swap > (wasTight ? SWAP_OK : SWAP_HIGH)) reasons.push(`its swap is ${pct(swap)} full`);
+  if (swap !== null && (wasTight ? swap > STOP_SWAP_OK : swap >= STOP_SWAP)) reasons.push(`its swap is ${pct(swap)} full`);
   if (load !== null && load >= (wasTight ? LOAD_OK : LOAD_HIGH)) reasons.push(`it has ${load.toFixed(1)} times more work waiting than CPU cores`);
-  if (!reasons.length) return { tight: false, why: null };
+  if (!reasons.length) {
+    const slow = [
+      ...(bytes !== null && bytes < SLOW_AVAIL ? [`only ${Math.round(bytes / MB)} MB of memory is free`] : []),
+      ...(swap !== null && swap > SLOW_SWAP ? [`its swap is ${pct(swap)} full`] : []),
+    ];
+    return { tight: false, why: null, slow: slow.length ? slow.join(' and ') : null };
+  }
   const why = reasons.length > 1 ? `${reasons.slice(0, -1).join(', ')} and ${reasons[reasons.length - 1]}` : reasons[0]!;
-  return { tight: true, why };
+  return { tight: true, why, slow: null };
 }
 
 /** Parse Linux's /proc/meminfo into the two shares, or nulls where a field is missing. */
