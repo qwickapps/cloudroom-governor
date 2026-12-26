@@ -373,10 +373,12 @@ export class GovernorCore {
     return this.hold(waiter, `remove it and send it again: ${laneName({ provider: input.providerId, model: input.model })} is not on its ${preset.name} preset and Cloudroom will not switch the thread now`, next, now);
   }
 
-  /** The thread was just moved: its queued message is not ahead of anyone while it may still ask for its old model. */
+  /**
+   * The thread was just moved. It is asked again in about a second, and only then is it known whether its message can start: one that cannot is
+   * put off the queue there. Skipping every moved thread before that let later work jump ahead of ones that could start.
+   */
   private noteMoved(threadId: string, target: Lane, now: number): void {
     this.movedTo.set(threadId, { target: `${target.provider}:${target.model}`, count: 1, lastAt: now });
-    this.offQueue.add(threadId);
   }
 
   // ---------------------------------------------------------------- dispatch checkpoint
