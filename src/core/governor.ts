@@ -1613,7 +1613,8 @@ export class GovernorCore {
       if (!cloudroomRetries) await tell(next ?? 'Look at the thread and decide what to do.');
     };
 
-    if (priority === 1 && !s.recovery_retry_interactive) {
+    // A person's or lead's own thread is left to them, except when its agent never started: nothing was done, so running it again is safe.
+    if (priority === 1 && !s.recovery_retry_interactive && v.cls !== 'start') {
       done('left', `${why}; a person's thread, left for them`);
       return;
     }

@@ -300,3 +300,16 @@ describe('real error texts and old threads (1.1.8)', () => {
     expect(w.cloud.moved).toEqual([]);
   });
 });
+
+describe('a person\'s or lead\'s own thread (1.1.9)', () => {
+  it('is run again when its agent never started, and left to them for any other error', async () => {
+    const w = await fleet();
+    for (const [id, f] of [['t1', shaped(SHAPES.startTimeout)], ['t2', fail({ threadId: 't2', requestId: 'req-2', text: 'Command thread.start failed: something odd' })]] as const) {
+      await w.start(id);
+      w.core.setThreadPriority(id, 1);
+      await w.fails(f);
+    }
+    expect(w.cloud.retries.map((r) => r.threadId)).toEqual(['t1']);
+    expect(attempt(w.core, 'req-2').action).toBe('left');
+  });
+});

@@ -6,6 +6,17 @@ export const CHANGELOG: Changelog = {
   "plugin": "usage-governor",
   "entries": [
     {
+      "version": "1.1.9",
+      "date": "2026-12-26",
+      "highlights": [
+        {
+          "kind": "fixed",
+          "title": "Your own threads are retried when they never start",
+          "body": "A person's or lead's own thread whose agent did not start, or that ended in an empty internal error, is now run again after 2 and then 10 minutes. Other errors on your own threads are still left to you."
+        }
+      ]
+    },
+    {
       "version": "1.1.8",
       "date": "2026-12-26",
       "highlights": [

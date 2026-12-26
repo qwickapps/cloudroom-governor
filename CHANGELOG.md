@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.1.9
+
+- A person's or lead's own thread whose agent did not start, or that ended in an empty internal error, is now run again after 2 and then 10 minutes. Other errors on your own threads are still left to you.
+
 ## 1.1.8
 
 - **Failed threads are picked up.** A thread that fails to start is run again after 2 and then 10 minutes, the second time on another model of its preset. A prompt too big for its model, a sign-out, a model that is gone and an empty monthly quota are each handled by name: nothing is retried blindly, a closed model starts no new work until it works again or its quota resets, and the parent is told once. The Threads page shows a Failed count, why each thread failed and what happens next.

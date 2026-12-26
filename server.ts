@@ -586,7 +586,6 @@ export function goalFrom(row: unknown): string | null {
   return typeof o === 'string' && o.trim() !== '' ? o.trim() : null;
 }
 
-/** Map Cloudroom's `turn.failed` event onto recovery's input. */
 /** The error a failed thread shows, from its newest events (turn.failed carries no words), or null. */
 export async function failureText(bb: RoomPluginApi, threadId: string): Promise<string | null> {
   try {
@@ -623,6 +622,7 @@ export async function quotaReplyId(bb: RoomPluginApi, threadId: string): Promise
   }
 }
 
+/** Map Cloudroom's `turn.failed` event onto recovery's input. */
 export function failedTurn(event: PluginTurnFailedEvent): FailedTurn {
   return {
     threadId: event.threadId,
