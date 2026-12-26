@@ -528,6 +528,8 @@ export const MIGRATIONS: string[] = [
   // The ask (provider|model) a held queued message carries, and when it was first seen: it outlives the waiter row (swept after minutes unasked), so a message queued before a pick is still recognised after a long gap.
   `ALTER TABLE thread_class ADD COLUMN queued_ask TEXT`,
   `ALTER TABLE thread_class ADD COLUMN queued_at INTEGER`,
+  // The [account, subscription window] a rate-limit hold is for, or NULL when that isn't certain: only such a hold ends early.
+  `ALTER TABLE model_state ADD COLUMN provider_hold_window TEXT`,
 ];
 
 /** One policy as seeded. */

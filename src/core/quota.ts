@@ -164,27 +164,11 @@ export function settleLatches(db: DB, s: GovernorSettings): void {
  * same window is held back until it repeats (within a point) on three reads in a row; a new
  * window (later reset time) is accepted at once. Then the pace projection and its latches are
  * updated from the accepted samples.
+ * `declared`: the person just marked this account's usage reset used, so such a drop is accepted at once.
  */
-/** A window whose use fell by more than the confirm points between two accepted readings (a window that reset, or a reset that was used). */
-export interface FellWindow {
-  label: string;
-  from: number;
-  to: number;
-  /** The reset time of the window before, and of the reading now. */
-  prevResetsAt: number | null;
-  resetsAt: number | null;
-  /** The model the window is for (a model-only window), or null for an account-wide one. */
-  model: string | null;
-}
-
-/**
- * `declared`: the person has said this account's usage reset was used a moment ago, so a fall inside a window is accepted at once instead of
- * waiting for three matching reads.
- */
-export function recordQuota(db: DB, provider: string, reading: QuotaReading, now: number, s: GovernorSettings, declared = false, held = false): { burn: number; day: AccountDay | null; dropped: string[]; fell: FellWindow[] } {
+export function recordQuota(db: DB, provider: string, reading: QuotaReading, now: number, s: GovernorSettings, declared = false): { burn: number; day: AccountDay | null; dropped: string[] } {
   // Windows whose use fell within the same window, confirmed: a usage reset was used.
   const dropped: string[] = [];
-  const fell: FellWindow[] = [];
   // One definition of a usable window (pacing.py `_reading`): a finite percentage in 0..100 and a
   // reset time in the future, but not further than the window can reach (MAX_RESET_*). A window
   // that fails is dropped, never coerced, so a bad number can't look like an unspent budget. A
@@ -231,30 +215,18 @@ export function recordQuota(db: DB, provider: string, reading: QuotaReading, now
         latch_p2_count: 0,
         model: null,
       };
-      // Only a known later deadline proves a rollover. Losing the deadline proves nothing.
-      const rollover = st.accepted_resets_at !== null && w.resetsAt !== null && w.resetsAt > st.accepted_resets_at;
+      const sameWindow = st.accepted_resets_at === w.resetsAt || (st.accepted_resets_at !== null && w.resetsAt !== null && w.resetsAt <= st.accepted_resets_at);
       let accept = true;
-      if (st.accepted_pct !== null && !rollover && w.usedPercent < st.accepted_pct - s.drop_confirm_points) {
+      if (st.accepted_pct !== null && sameWindow && w.usedPercent < st.accepted_pct - s.drop_confirm_points) {
         const matches = st.pending_pct !== null && Math.abs(st.pending_pct - w.usedPercent) <= 1;
-        // While rate limited, polls of the same cached percentage are one observation.
-        if (held && w.resetsAt === null) {
-          st.pending_count = 0;
-          st.pending_pct = null;
-          accept = false;
-        } else {
-          if (!matches) st.pending_count = 1;
-          else if (!held || st.pending_pct !== w.usedPercent) st.pending_count++;
-          st.pending_pct = w.usedPercent;
-          accept = declared || st.pending_count >= 3;
-        }
+        st.pending_count = matches ? st.pending_count + 1 : 1;
+        st.pending_pct = w.usedPercent;
+        accept = declared || st.pending_count >= 3;
         if (accept) dropped.push(w.label);
       }
       if (accept) {
-        if (st.accepted_pct !== null && w.usedPercent < st.accepted_pct - s.drop_confirm_points) {
-          fell.push({ label: w.label, from: st.accepted_pct, to: w.usedPercent, prevResetsAt: st.accepted_resets_at, resetsAt: w.resetsAt, model: w.model ?? null });
-        }
         // A new window (later reset) starts with no pace hold.
-        if (rollover) {
+        if (st.accepted_resets_at !== null && w.resetsAt !== null && w.resetsAt > st.accepted_resets_at) {
           st.latch_p3 = st.latch_p3_count = st.latch_p2 = st.latch_p2_count = 0;
         }
         st.accepted_pct = w.usedPercent;
@@ -318,7 +290,7 @@ export function recordQuota(db: DB, provider: string, reading: QuotaReading, now
       }
     }
   })();
-  return { burn, day: reading.status === 'ok' ? accountDay(db, provider, now) : null, dropped, fell };
+  return { burn, day: reading.status === 'ok' ? accountDay(db, provider, now) : null, dropped };
 }
 
 /** A window of known length may reset at most its length and a day away, and never less than this. */
