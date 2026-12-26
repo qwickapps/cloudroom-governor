@@ -78,10 +78,13 @@ describe('room on a machine', () => {
     clock.advance(6000);
     expect(await core.decide(input('u2'))).toEqual({ action: 'proceed' }); // the urgent one that waited goes first
     clock.advance(60_000);
+    expect(await core.decide(input('relayed', { initiator: 'user', parentThreadId: null }))).toEqual({ action: 'proceed' }); // then the lead's message
+    clock.advance(60_000);
     expect(await core.decide(input('a', { parentThreadId: 'lead' }))).toEqual({ action: 'proceed' });
     clock.advance(6000);
     expect(await core.decide(input('b', { parentThreadId: 'lead' }))).toMatchObject({ action: 'wait', reason: expect.stringContaining('a minute apart') });
     clock.advance(60_000);
+    for (const done of ['u1', 'u2']) await core.threadEnded(done, 'thread idle'); // free slots: only the pacing is under test
     expect(await core.decide(input('b', { parentThreadId: 'lead' }))).toEqual({ action: 'proceed' });
   });
 
