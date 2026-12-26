@@ -51,6 +51,8 @@ type BackendOptions = {
   seed?: (db: import('../../src/core/schema.js').DB) => void;
   /** Claude Code lists a replacement of Sonnet 5.5 (5.6) in its catalog. */
   claudeModels?: boolean;
+  /** The server's own machine's room (none read by default). */
+  room?: { memAvailFrac: number | null; swapUsedFrac: number | null; loadPerCpu: number | null };
 };
 
 /** A real plugin backend in the SDK's fake host; the pages talk to it through rpc. */
@@ -159,7 +161,7 @@ async function backend(opts: BackendOptions = {}) {
       } as never,
     },
   });
-  await createPlugin({ clock, complete: opts.complete ?? null, seedPolicies: TEST_POLICIES, ...(opts.keySecret ? { keySecret: opts.keySecret } : {}), ...(opts.seed ? { seed: opts.seed } : {}), ...(opts.keyFetch ? { keyFetch: opts.keyFetch } : {}) })(host.bb);
+  await createPlugin({ clock, complete: opts.complete ?? null, seedPolicies: TEST_POLICIES, hostRoom: opts.room ? async () => opts.room! : null, ...(opts.keySecret ? { keySecret: opts.keySecret } : {}), ...(opts.seed ? { seed: opts.seed } : {}), ...(opts.keyFetch ? { keyFetch: opts.keyFetch } : {}) })(host.bb);
   const hook = host.harness.registrations.hooks['message.dispatch']!;
   const dispatch = (id: string, over: { parent?: string; origin?: string; title?: string; permissionMode?: 'accept-edits' | 'auto' | 'full'; host?: string } = {}) => {
     if (!listed.some((t) => t.id === id))

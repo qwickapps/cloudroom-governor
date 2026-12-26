@@ -173,6 +173,32 @@ describe('lanes: held work keeps moving on an eligible alternative', () => {
     expect(cloud.moved).toEqual([{ threadId: 'w', providerId: 'codex', model: 'gpt-6-astra' }]);
   });
 
+  it('the waits after a refused move grow: a minute, then 5, then 15 minutes, and never shrink back to every check', async () => {
+    const { core, cloud, clock, start } = day3();
+    cloud.quota.set('claude-code', week(40, start + 7 * DAY));
+    cloud.quota.set('codex', week(10, start + 7 * DAY));
+    await core.pollQuotas(clock.t, undefined, true);
+    cloud.failUpdate = true;
+    cloud.failWith = 'HTTP 409: Wait until the agent finishes, then switch.';
+    const tries: number[] = [];
+    let last = 0;
+    for (let sec = 0; sec <= 3 * 3600; sec += 5) {
+      if (sec % 60 === 0) {
+        cloud.quota.set('claude-code', week(40, start + 7 * DAY));
+        cloud.quota.set('codex', week(10, start + 7 * DAY));
+        await core.pollQuotas(clock.t, undefined, true); // readings stay fresh, as the control loop keeps them
+      }
+      await core.decide(cl('w', P2));
+      if (cloud.tried > last) { tries.push(sec); last = cloud.tried; }
+      clock.advance(5_000);
+    }
+    const gaps = tries.slice(1).map((t, i) => t - tries[i]!);
+    expect(gaps.slice(0, 3)).toEqual([60, 300, 900]);
+    expect(gaps.slice(2).every((g) => g >= 900)).toBe(true);
+    expect(tries.length).toBeLessThanOrEqual(14); // three hours: about one try a quarter hour, not 2,160
+    expect(events(core, 'reroute_failed')).toHaveLength(1);
+  });
+
   it('moves agent work off a lane over its pace line to the fallback, and runs it there', async () => {
     const { core, cloud, clock, start } = day3();
     cloud.quota.set('claude-code', week(40, start + 7 * DAY));

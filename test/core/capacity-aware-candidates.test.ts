@@ -15,21 +15,21 @@ const rateLimit = (w: ReturnType<typeof setup>, policy: string, ms = 3 * 86_400_
   w.db.prepare(`INSERT INTO model_state (policy_id, provider_hold_until, provider_hold_reason) VALUES (?, ?, 'rate limited') ON CONFLICT(policy_id) DO UPDATE SET provider_hold_until = excluded.provider_hold_until, provider_hold_reason = 'rate limited'`).run(policy, w.clock.t + ms);
 
 /** Four lanes: a (first in the preset), b, c, and 'home' which the preset does not list. */
-async function fleet() {
+async function fleet(mode: 'manual' | 'auto') {
   const w = setup();
   w.cloud.ready = ['pa', 'pb', 'pc', 'home'];
   for (const [p, m] of [['pa', 'ma'], ['pb', 'mb'], ['pc', 'mc'], ['home', 'mh']] as const) w.cloud.catalog.set(p, [{ model: m }]);
   await w.core.syncProviders();
   for (const p of ['pa', 'pb', 'pc', 'home']) upsertPolicy(w.db, { id: p, provider: p, model_pattern: '*', max_concurrent: 4, min_launch_interval_ms: 0 }, w.clock.t);
-  upsertPreset(w.db, { id: 'build', lanes: 'pa:ma, pb:mb, pc:mc', mode: 'auto' }, w.clock.t);
+  upsertPreset(w.db, { id: 'build', lanes: 'pa:ma, pb:mb, pc:mc', mode }, w.clock.t);
   return w;
 }
 const agent = (id: string) => input(id, { providerId: 'home', model: 'mh', initiator: 'agent', parentThreadId: 'lead' });
 const pastLine = (w: ReturnType<typeof setup>, policy: string) => upsertPolicy(w.db, { id: policy, p2_pause_pct: 0, p3_pause_pct: 0 }, w.clock.t); // P2 and P3 are held at any use
 
-describe('a thread whose lane is not on its preset takes the first listed lane that has room', () => {
+describe.each(['auto', 'manual'] as const)('%s preset takes the first listed lane that has room', (mode) => {
   it('skips a rate limited lane and a lane past its line, and moves to the next one that can take it, once', async () => {
-    const w = await fleet();
+    const w = await fleet(mode);
     rateLimit(w, 'pa');
     pastLine(w, 'pb');
     w.core.setThreadPreset('t', 'build');
@@ -38,8 +38,27 @@ describe('a thread whose lane is not on its preset takes the first listed lane t
     expect(w.cloud.tried).toBe(1);
   });
 
+  it('keeps the 409 retry deadline when every lane fills and frees up again', async () => {
+    const w = await fleet(mode);
+    w.core.setThreadPreset('t', 'build');
+    w.cloud.failUpdate = true;
+    w.cloud.failWith = 'HTTP 409: Wait until the agent finishes, then switch.';
+    const retryAt = w.clock.t + 60_000;
+    expect(await w.core.decide(agent('t'))).toMatchObject({ action: 'wait', sendAt: retryAt });
+    for (const p of ['pa', 'pb', 'pc']) rateLimit(w, p, 10_000);
+    for (const gap of [5_000, 10_000]) {
+      w.clock.advance(gap);
+      expect(await w.core.decide(agent('t'))).toMatchObject({ action: 'wait', sendAt: retryAt });
+    }
+    expect(w.cloud.tried).toBe(1);
+    w.clock.t = retryAt;
+    expect(await w.core.decide(agent('t'))).toMatchObject({ action: 'wait', sendAt: retryAt + 300_000 });
+    expect(w.cloud.tried).toBe(2);
+    expect(count(w, 'reroute_failed')).toBe(1);
+  });
+
   it('with no lane free it moves nothing, starts nothing, says why, and is asked again on a timer', async () => {
-    const w = await fleet();
+    const w = await fleet(mode);
     for (const p of ['pa', 'pb', 'pc']) rateLimit(w, p);
     w.core.setThreadPreset('t', 'build');
     const first = await w.core.decide(agent('t'));
@@ -65,7 +84,7 @@ describe('a thread whose lane is not on its preset takes the first listed lane t
   });
 
   it('Explain and the Threads page call it a capacity wait that starts by itself, not a stuck message to resend', async () => {
-    const w = await fleet();
+    const w = await fleet(mode);
     for (const p of ['pa', 'pb', 'pc']) rateLimit(w, p);
     w.core.setThreadPreset('t', 'build');
     await w.core.decide(agent('t'));
@@ -76,7 +95,7 @@ describe('a thread whose lane is not on its preset takes the first listed lane t
   });
 
   it('a thread with no lane free holds nobody up: later work on its current lane still starts', async () => {
-    const w = await fleet();
+    const w = await fleet(mode);
     for (const p of ['pa', 'pb', 'pc']) rateLimit(w, p);
     upsertPolicy(w.db, { id: 'home', max_concurrent: 2 }, w.clock.t); // one shared slot and one for P0: a queue matters
     w.core.setThreadPreset('blocked', 'build');
@@ -87,7 +106,7 @@ describe('a thread whose lane is not on its preset takes the first listed lane t
   });
 
   it('moves as soon as one lane has room again, and the waiting record goes', async () => {
-    const w = await fleet();
+    const w = await fleet(mode);
     for (const p of ['pa', 'pb', 'pc']) rateLimit(w, p);
     w.core.setThreadPreset('t', 'build');
     await w.core.decide(agent('t'));
@@ -99,7 +118,7 @@ describe('a thread whose lane is not on its preset takes the first listed lane t
   });
 
   it('an urgent (P0) start may use the reserve of a lane that only takes P0 now, but never a rate limited lane (the words and the rule)', async () => {
-    const w = await fleet();
+    const w = await fleet(mode);
     rateLimit(w, 'pa');
     expect(w.core.laneWhyNot({ provider: 'pa', model: null }, 't', 2, w.clock.t, w.core.settings(), null, true)).toMatch(/rate limited/);
     expect(w.core.laneWhyNot({ provider: 'pb', model: null }, 't', 2, w.clock.t, w.core.settings(), null, true)).toBeNull();
@@ -114,7 +133,7 @@ describe('a thread whose lane is not on its preset takes the first listed lane t
   });
 
   it('a thread already on a lane of its preset is not moved by this check (it waits for room on its own lane)', async () => {
-    const w = await fleet();
+    const w = await fleet(mode);
     w.core.setThreadPreset('t', 'build');
     rateLimit(w, 'pa');
     const d = await w.core.decide(input('t', { providerId: 'pa', model: 'ma', initiator: 'agent', parentThreadId: 'lead' }));

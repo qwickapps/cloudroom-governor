@@ -47,13 +47,8 @@ describe('the original queued request after the model lists recover', () => {
     // Asked again, unchanged, over minutes (and after a long gap): stuck, with the blocker and the supported action.
     for (const gap of [6_000, 6_000, 6_000, 15 * 60_000, 6_000]) {
       w.clock.advance(gap);
-      let d = await w.core.decide(asks('wi', 'claude-opus-5-6'));
-      if (gap > 600_000) {
-        // After a long gap the guard has expired: Optimus checks the move again (the thread is already there), then the same message is stuck again.
-        expect(reasonOf(d)).toMatch(/moved to claude-code/);
-        w.clock.advance(6_000);
-        d = await w.core.decide(asks('wi', 'claude-opus-5-6'));
-      }
+      const d = await w.core.decide(asks('wi', 'claude-opus-5-6'));
+      expect(w.cloud.tried).toBe(1); // a delay does not change the queued message
       expect(d.action).toBe('wait');
       expect(reasonOf(d)).toMatch(/remove it and send it again: the thread is set to claude-code \(claude-haiku-5-5\), this queued message asks for claude-code \(claude-opus-5-6\) and Cloudroom cannot change it/);
       // A bystander on the preset starts at once, exactly once, and is never held up behind it.

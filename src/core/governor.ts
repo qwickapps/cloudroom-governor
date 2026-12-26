@@ -38,6 +38,7 @@ import { repointRemovedHarnesses } from './repoint.js';
 import { getSource, isAcpProvider, noteSource, noteSourcesFor, sourceOf } from './upstreams.js';
 import { effectiveReading, endKeyTurn, expireKeyTurns, getKey, keyStatus, keyTurns, listKeys, recordEstimatedSpend, startKeyTurn, type PaidKey } from './keys.js';
 import { evaluateRoute, listRoutes, routeFor, stepMatches, type LaneRef, type Route, type RouteStep } from './routes.js';
+import { judgeRoom, type HostPressure } from './hostload.js';
 import type { EventKind, GovernorEvent, LeaseRow, ModelPolicy, Priority, Role, ThreadClassRow, WaiterRow } from './types.js';
 
 export interface Clock {
@@ -127,6 +128,11 @@ export interface CloudroomPort {
    * completing (a tool call or command still running).
    */
   turnActivity(threadId: string): Promise<TurnActivity>;
+  /**
+   * How much room a machine has (memory, swap, load), or null when it can't be read. Null host:
+   * the server's own machine. Optional: without it, no machine is ever held for room.
+   */
+  hostPressure?(hostId: string | null): Promise<HostPressure | null>;
   /** Tokens of context the thread's newest turn used (from Cloudroom's context-window usage events), or null when unknown. */
   contextUsage?(threadId: string): Promise<number | null>;
   /**
@@ -279,7 +285,14 @@ export function isAcp(provider: string): boolean {
 /** A running turn's reservation never drops below this share of a turn: turns often run long. */
 export const RESERVATION_FLOOR = 0.25;
 
+/** How often a machine's room is read, and when a held thread asks again. */
+export const ROOM_CHECK_MS = 30_000;
+const ROOM_WAIT = 'new work there starts once it has room';
+
 export class GovernorCore {
+  /** Machines short of room, by host id ('' for the server's own), and since when. */
+  readonly busyHosts = new Map<string, { why: string; since: number }>();
+  private lastRoomCheck = 0;
   private lastPrune = 0;
 
   constructor(
@@ -637,6 +650,13 @@ export class GovernorCore {
 
     const host = input.hostId ?? null;
     if (host && !this.knownHosts.has(host)) this.pollSoon = true; // read this machine's accounts on the next tick
+    // A machine short of memory or CPU takes no new agent work, whatever the account or a usage
+    // reset allows. A person's own message and urgent work still start; nothing running stops.
+    const busy = settings.room_guard ? this.busyHosts.get(host ?? '') : undefined;
+    if (busy && priority > 0 && !input.fromComposer && input.initiator !== 'user') {
+      const waiter = this.touchWaiter(input.threadId, primary.id, priority, cls.role, now);
+      return this.hold(waiter, `${this.roomName(host ?? '')} is short of room (${busy.why}); ${ROOM_WAIT}`, now + ROOM_CHECK_MS, now);
+    }
     const checks = policies.map((policy) => {
       const load = this.load(policy, now, settings, host);
       return { policy, load, adm: admit(policy, load, now) };
@@ -922,6 +942,8 @@ export class GovernorCore {
     const enabled = listPolicies(this.db, { enabledOnly: true });
     for (const w of candidates) {
       if (!w.c_provider) continue;
+      // A machine hold must not reserve the same account's next slot on another machine.
+      if (settings.room_guard && this.busyHosts.has(w.c_host ?? '') && w.reason.endsWith(ROOM_WAIT)) continue;
       const theirs = this.policiesFor(w.c_provider, w.c_model, enabled);
       if (!theirs.some((p) => p.id === policy.id)) continue;
       if (theirs.every((p) => allows(admit(p, this.load(p, now, settings, w.c_host), now), w.priority))) return w;
@@ -1054,6 +1076,8 @@ export class GovernorCore {
   ): Promise<Decision | null> {
     const current: Lane = { provider: input.providerId, model: input.model };
     const row = this.laneRow(input.threadId);
+    const guard = this.db.prepare(`SELECT target, count, reason, next_at FROM reroute_guard WHERE thread_id = ?`).get(input.threadId) as { target: string; count: number; reason: string | null; next_at: number | null } | undefined;
+    if (guard?.reason === 'moved') return null;
     const home: Lane = row ? { provider: row.home_provider, model: row.home_model } : current;
     // A hold from a budget that fell back to tokens (account usage unreadable) is not a reason to
     // move: work waits by the token budget until the account can be read again.
@@ -1083,12 +1107,7 @@ export class GovernorCore {
       target = home;
       why = 'its home lane has budget again';
     }
-    if (!target || covers(target, current)) {
-      // Nothing to move: any earlier reroute loop is over (being on a listed lane is not enough: a message that keeps asking for a
-      // second lane while the first has room is exactly the loop).
-      if (!target) this.db.prepare(`DELETE FROM reroute_guard WHERE thread_id = ?`).run(input.threadId);
-      return null;
-    }
+    if (!target || covers(target, current)) return null;
     const pick = await this.concreteLane(target);
     if (!pick) {
       this.event('reroute_failed', { thread_id: input.threadId, priority, detail: `to ${laneName(target)}: its model list hasn't been read yet, so there is no model to pick` });
@@ -1097,7 +1116,6 @@ export class GovernorCore {
     target = pick;
     // a move Cloudroom refused is not asked again before its time (it ran every tick before, Dec 24)
     const targetKey = `${target.provider}:${target.model}`;
-    const guard = this.db.prepare(`SELECT target, count, reason, next_at FROM reroute_guard WHERE thread_id = ?`).get(input.threadId) as { target: string; count: number; reason: string | null; next_at: number | null } | undefined;
     if (guard && guard.target === targetKey && guard.reason === 'refused' && guard.next_at !== null && now < guard.next_at) return null;
     try {
       await this.port.updateThread(input.threadId, target.provider, target.model);
@@ -1114,6 +1132,7 @@ export class GovernorCore {
     }
     // Its next start comes on the new lane: until then it must not hold up work on the old one.
     this.db.prepare(`UPDATE thread_class SET provider = ?, model = ?, set_provider = ?, set_model = ? WHERE thread_id = ?`).run(target.provider, target.model, target.provider, target.model, input.threadId);
+    this.noteMoved(input.threadId, targetKey, now);
     const back = sameLane(target, home);
     if (back) {
       this.db.prepare(`DELETE FROM thread_lanes WHERE thread_id = ?`).run(input.threadId);
@@ -1132,7 +1151,15 @@ export class GovernorCore {
     // Moving onto a provider back from a pause makes this thread its one try, so no other thread
     // moves there before it has run.
     this.claimTrial(target.provider, input.threadId, now, s);
-    return this.hold(waiter, back ? `going back to ${laneName(home)}` : `moved to ${laneName(target)} because ${why}`, now + 1000, now);
+    return this.hold(waiter, back ? `going back to ${laneName(home)}` : `moved to ${laneName(target)} because ${why}`, now + 1000, now, true);
+  }
+
+  /** Keep the original destination until admission, a hand pick or archive, even if another lane opens. */
+  private noteMoved(threadId: string, targetKey: string, now: number): void {
+    this.db
+      .prepare(`INSERT INTO reroute_guard (thread_id, target, count, first_at, last_at, stuck, reason, next_at) VALUES (?, ?, 1, ?, ?, 0, 'moved', NULL)
+                ON CONFLICT(thread_id) DO UPDATE SET target = excluded.target, count = 1, first_at = excluded.first_at, last_at = excluded.last_at, stuck = 0, reason = 'moved', next_at = NULL`)
+      .run(threadId, targetKey, now, now);
   }
 
   /**
@@ -1212,8 +1239,8 @@ export class GovernorCore {
    * take its tier now, in the preset's order, and stays there while it can; it goes back to the
    * first lane once that has had room for return_ticks checks and min_dwell_ms. It steps down to
    * another preset only when this one says it may and none of its own lanes has room. A thread
-   * on a lane its preset doesn't list is moved onto the preset. When no lane of the preset can be
-   * used at all (none in the catalogs, none ready), it runs where it is.
+   * on an unlisted lane waits outside the queue until it can be moved to a verified lane.
+   * A queued message that cannot follow that move needs a resend.
    */
   private async routePreset(
     input: DispatchInput,
@@ -1236,9 +1263,31 @@ export class GovernorCore {
     // it is held outside the queue (nobody waits behind it) and asked again, with the reason and the time. (A live thread that started
     // on its requested lane with no refusal on record is consistent with this path; its cause is unconfirmed.)
     const offPreset = !candidates.some((c) => covers(c.lane, current));
+    const guard = this.db.prepare(`SELECT * FROM reroute_guard WHERE thread_id = ?`).get(input.threadId) as { target: string; count: number; stuck: number; reason: string | null; next_at: number | null } | undefined;
+    // Check before an outage or a no-room wait can overwrite the move.
+    // A listed request still takes its usual capacity, route and key checks.
+    if (guard?.reason === 'moved') {
+      if (!offPreset) return null;
+      const count = guard.count + 1;
+      const delay = [5_000, 15_000, 60_000, 300_000][Math.min(count - 2, 3)]!;
+      const [provider, ...model] = guard.target.split(':');
+      const set = laneName({ provider: provider!, model: model.join(':') || null });
+      const stale = current.model !== null && catalogKnown(this.db, current.provider) && !this.db.prepare(`SELECT 1 FROM model_caps WHERE provider = ? AND model = ? AND in_catalog = 1`).get(current.provider, current.model);
+      const reason = `remove it and send it again: the thread is set to ${set}, this queued message asks for ${laneName(current)}${stale ? ' (not listed)' : ''} and Cloudroom cannot change it`;
+      this.db.prepare(`UPDATE reroute_guard SET count = ?, last_at = ?, stuck = ? WHERE thread_id = ?`).run(count, now, count >= 3 ? 1 : guard.stuck, input.threadId);
+      if (count >= 3 && !guard.stuck) this.event('reroute_stuck', { thread_id: input.threadId, priority, detail: reason });
+      return this.hold(waiter, reason, now + delay, now, true);
+    }
+    const busyReason = (retryAt: number) =>
+      `remove it and send it again: ${laneName(current)} is not on its ${preset.name} preset. Cloudroom will not switch a thread while its turn is pending or running. Retry at ${new Date(retryAt).toISOString().slice(11, 19)} UTC`;
+    const waitOutside = (reason: string, sendAt: number): Decision => this.hold(waiter, reason, sendAt, now, true);
+    // Do not replace an active refusal with a shorter catalog or capacity timer.
+    // A 409 applies to the pending turn even when a different destination opens.
+    if (offPreset && guard?.reason === 'refused' && guard.next_at !== null && now < guard.next_at) {
+      return waitOutside(busyReason(guard.next_at), guard.next_at);
+    }
     const holdUnverified = (detail: string): Decision => {
-      const g = this.db.prepare(`SELECT reason, count FROM reroute_guard WHERE thread_id = ?`).get(input.threadId) as { reason: string | null; count: number } | undefined;
-      const count = g?.reason === 'unverified' ? g.count + 1 : 1;
+      const count = guard?.reason === 'unverified' ? guard.count + 1 : 1;
       const delay = [15_000, 30_000, 60_000][Math.min(count - 1, 2)]!;
       this.db
         .prepare(`INSERT INTO reroute_guard (thread_id, target, count, first_at, last_at, stuck, reason, next_at) VALUES (?, '', ?, ?, ?, 0, 'unverified', ?)
@@ -1271,7 +1320,7 @@ export class GovernorCore {
       const room = (l: Lane) => has(l) || (priority === 0 && this.laneOpensP0(l, input.threadId, now, s, host, !!catalog));
       const pick = own.find((c) => room(c.lane)) ?? cands.find((c) => room(c.lane));
       if (!pick) {
-        const g = this.db.prepare(`SELECT reason, count, next_at FROM reroute_guard WHERE thread_id = ?`).get(input.threadId) as { reason: string | null; count: number; next_at: number | null } | undefined;
+        const g = guard;
         const waits = [30_000, 60_000, 120_000, 300_000];
         // Looked at again at every check (a lane may free up), but the timer grows only when it runs out, and the same words are said until then.
         const running = g?.reason === 'noroom' && g.next_at !== null && now < g.next_at;
@@ -1319,33 +1368,11 @@ export class GovernorCore {
       return null;
     }
     target = pick;
-    // Moves that cannot work are never retried in a loop and never let the message start off its preset:
-    // - a move already made, while the (queued) message still asks for another model: the hook cannot rewrite a message's model and
-    //   Cloudroom cannot change a queued message's model, so asking again changes nothing;
-    // - a move Cloudroom refuses (HTTP 409: the thread's turn is pending or running): ask again after a growing delay.
-    // Both hold, say why, ask for a pick once, and leave the queue so they never hold up other work.
+    // A refusal keeps its retry deadline. A message outside the preset waits outside the queue.
     const targetKey = `${target.provider}:${target.model}`;
-    const guard = this.db.prepare(`SELECT * FROM reroute_guard WHERE thread_id = ?`).get(input.threadId) as { target: string; count: number; last_at: number; stuck: number; reason: string | null; next_at: number | null } | undefined;
-    // Not waiting for capacity: it stays visible as stuck, and never counts as earlier work for anyone else.
-    const waitOutside = (reason: string, sendAt: number): Decision => this.hold(waiter, reason, sendAt, now, true);
-    if (guard && guard.target === targetKey && guard.reason === 'refused' && guard.next_at !== null && now < guard.next_at) {
-      // A lane the preset lists is allowed: during the backoff the message just takes its normal checks where it is.
+    if (guard?.target === targetKey && guard.reason === 'refused' && guard.next_at !== null && now < guard.next_at) {
       if (here) return null;
-      return waitOutside(`${preset.name} is its preset, but Cloudroom will not switch a thread while its turn is pending or running; asking again in ${Math.ceil((guard.next_at - now) / 1000)} s. It will not start on ${laneName(current)}, which ${preset.name} does not list`, guard.next_at);
-    }
-    if (guard && guard.target === targetKey && guard.reason === 'moved' && here) {
-      // The message asks for a lane the preset lists (its first lane had no room, so the thread was moved on): it is not stuck. It takes
-      // its normal checks on its own lane and starts there when it has room; the thread is not moved again for it.
-      return null;
-    }
-    if (guard && guard.target === targetKey && guard.reason !== 'refused' && now - guard.last_at < 10 * 60_000) {
-      const count = guard.count + 1;
-      const delay = [5_000, 15_000, 60_000, 300_000][Math.min(count - 2, 3)]!;
-      const stale = current.model !== null && catalogKnown(this.db, current.provider) && !this.db.prepare(`SELECT 1 FROM model_caps WHERE provider = ? AND model = ? AND in_catalog = 1`).get(current.provider, current.model);
-      const reason = `remove it and send it again: the thread is set to ${laneName(target)}, this queued message asks for ${laneName(current)}${stale ? ' (not listed)' : ''} and Cloudroom cannot change it`;
-      this.db.prepare(`UPDATE reroute_guard SET count = ?, last_at = ?, stuck = ? WHERE thread_id = ?`).run(count, now, count >= 3 ? 1 : guard.stuck, input.threadId);
-      if (count >= 3 && !guard.stuck) this.event('reroute_stuck', { thread_id: input.threadId, priority, detail: reason });
-      return waitOutside(reason, now + delay);
+      return waitOutside(busyReason(guard.next_at), guard.next_at);
     }
     try {
       await this.port.updateThread(input.threadId, target.provider, target.model, preset.effort);
@@ -1363,7 +1390,7 @@ export class GovernorCore {
       // On a lane its preset lists, the move can wait: it runs where it is. Off the preset it must not run at all.
       if (here) return null;
       const why = busy
-        ? `${preset.name} is its preset, but Cloudroom will not switch a thread while its turn is pending or running; asking again in ${Math.round(delay / 1000)} s. It will not start on ${laneName(current)}, which ${preset.name} does not list`
+        ? busyReason(now + delay)
         : `${preset.name} is its preset, but moving it to ${laneName(target)} failed (${msg(err).slice(0, 80)}); asking again in ${Math.round(delay / 1000)} s. It will not start on ${laneName(current)}, which ${preset.name} does not list`;
       if (count >= 3 && !(guard && guard.stuck)) {
         this.db.prepare(`UPDATE reroute_guard SET stuck = 1 WHERE thread_id = ?`).run(input.threadId);
@@ -1385,7 +1412,7 @@ export class GovernorCore {
         )
         .run(input.threadId, first.provider, first.model, target.provider, target.model, now);
     }
-    this.db.prepare(`INSERT INTO reroute_guard (thread_id, target, count, first_at, last_at, stuck, reason, next_at) VALUES (?, ?, 1, ?, ?, 0, 'moved', NULL) ON CONFLICT(thread_id) DO UPDATE SET target = excluded.target, count = 1, first_at = excluded.first_at, last_at = excluded.last_at, stuck = 0, reason = 'moved', next_at = NULL`).run(input.threadId, targetKey, now, now);
+    this.noteMoved(input.threadId, targetKey, now);
     const why2 = cands.find((c) => sameLane(c.lane, target))?.auto;
     const moreWhy = why2 && (why2.origin !== 'base' || why2.rank) ? ` (${[why2.origin !== 'base' ? why2.note : '', why2.rank].filter(Boolean).join('; ')})` : '';
     this.event('rerouted', { thread_id: input.threadId, priority, detail: `${laneName(current)} → ${laneName(target)}: ${why}${moreWhy}` });
@@ -1807,6 +1834,7 @@ export class GovernorCore {
       this.db.prepare(`UPDATE provider_health SET trial_thread = NULL, trial_until = 0 WHERE trial_thread = ?`).run(threadId);
       this.db.transaction(() => {
         this.removeWaiter(threadId);
+        this.db.prepare(`DELETE FROM reroute_guard WHERE thread_id = ?`).run(threadId);
         this.db.prepare(`DELETE FROM resume_pending WHERE thread_id = ?`).run(threadId);
         if (opts.deleted) this.db.prepare(`DELETE FROM thread_seen WHERE thread_id = ?`).run(threadId);
         else this.keepClass('thread_id = ?', threadId);
@@ -2412,6 +2440,10 @@ export class GovernorCore {
       await this.syncProviders(now, s);
     }
     await this.pollQuotas(now, s);
+    if (now - this.lastRoomCheck >= ROOM_CHECK_MS) {
+      this.lastRoomCheck = now;
+      await this.checkRoom(now, s);
+    }
     expireKeyTurns(this.db, now, 6 * 3_600_000);
     for (const r of this.db.prepare(`SELECT thread_id FROM key_turns WHERE thread_id LIKE 'ext:%'`).all() as { thread_id: string }[]) {
       const base = r.thread_id.split('#')[0]!;
@@ -2499,6 +2531,56 @@ export class GovernorCore {
       this.lastPrune = now;
     }
     return { released, tokens, waiting };
+  }
+
+  /**
+   * Read each machine's room and hold new agent work on one that is short of it. The machines are
+   * the server's own and every machine a running or waiting thread is on. One that can't be read
+   * keeps today's behaviour. Each change is recorded in History and the log.
+   */
+  private async checkRoom(now: number, s: GovernorSettings): Promise<void> {
+    if (!this.port.hostPressure) return;
+    const hosts = new Set<string>(['']);
+    for (const r of this.db
+      .prepare(`SELECT DISTINCT c.host_id FROM thread_class c WHERE c.host_id IS NOT NULL AND (c.thread_id IN (SELECT thread_id FROM leases) OR c.thread_id IN (SELECT thread_id FROM waiters))`)
+      .all() as { host_id: string }[])
+      hosts.add(r.host_id);
+    for (const key of this.busyHosts.keys()) hosts.add(key);
+    for (const key of hosts) {
+      let p: HostPressure | null = null;
+      try {
+        p = s.room_guard ? await this.port.hostPressure(key || null) : null;
+      } catch (err) {
+        this.log('warn', `reading the room on ${key || 'the server'} failed: ${msg(err)}`);
+      }
+      const was = this.busyHosts.get(key);
+      const room = p ? judgeRoom(p, !!was) : { tight: false, why: null };
+      const name = this.roomName(key);
+      if (room.tight && !was) {
+        this.busyHosts.set(key, { why: room.why!, since: now });
+        this.event('host_busy', { detail: `${name}: ${room.why}; new agent work there waits` });
+        this.noteDecision(`Held new agent work on ${name}: it is short of room`, `${name}: ${room.why}. Running threads carry on; new agent work there waits until it has room, then starts on its own.`, now);
+      } else if (room.tight && was) {
+        this.busyHosts.set(key, { why: room.why!, since: was.since });
+      } else if (!room.tight && was) {
+        this.busyHosts.delete(key);
+        const mins = Math.max(1, Math.round((now - was.since) / 60_000));
+        this.event('host_ok', { detail: `${name} has room again after ${mins} min; held work starts` });
+        this.noteDecision(`Let new work start on ${name} again`, p ? `${name} has room again after ${mins} min, so the work that waited starts.` : `Optimus can no longer read ${name}'s room, so it holds nothing there.`, now);
+      }
+    }
+  }
+
+  /** A machine by name, for the room hold ('' is the server's own). */
+  roomName(key: string): string {
+    return (key ? this.machineName(key) : '') || (key ? 'This machine' : 'The Cloudroom server');
+  }
+
+  /** A decision Optimus made on its own, recorded in History (nothing to undo: it eases by itself). */
+  private noteDecision(title: string, note: string, now: number): void {
+    this.db
+      .prepare(`INSERT INTO changes (at, title, detail, note, who, source, thread_id, status, ops, undo_ops, decided_at) VALUES (?, ?, '[]', ?, 'optimus', 'Optimus', NULL, 'applied', '[]', NULL, ?)`)
+      .run(now, title.slice(0, 200), note.slice(0, 500), now);
   }
 
   /**

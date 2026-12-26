@@ -1241,6 +1241,19 @@ describe('usage resets on the overview (Dec 24)', () => {
   }, 30_000);
 });
 
+describe('a machine short of room (Dec 25)', () => {
+  it('says on Overview why new work waits there, and History records it as Optimus’s', async () => {
+    const b = await backend({ room: { memAvailFrac: 0.04, swapUsedFrac: 1, loadPerCpu: 7.5 } });
+    await readQuota(b.host);
+    await open('', b);
+    const note = await screen.findByTestId('host-busy');
+    expect(note.textContent).toBe('The Cloudroom server is short of room: only 4% of its memory is free, its swap is 100% full and it has 7.5 times more work waiting than CPU cores. New agent work there waits and starts on its own once it has room; running threads carry on.');
+    cleanup();
+    await open('history', b);
+    expect(await screen.findByText('Held new agent work on The Cloudroom server: it is short of room')).toBeTruthy();
+  });
+});
+
 describe('accessibility (axe, WCAG 2.1 AA)', () => {
   const PAGES: [string, string, ((b: Awaited<ReturnType<typeof backend>>) => Promise<void>)?][] = [
     ['overview', ''],
@@ -1304,6 +1317,7 @@ describe('accessibility (axe, WCAG 2.1 AA)', () => {
     ['logs', 'logs'],
     ['terms', 'terms'],
     // A reopened page: the last view at once, the bar while it refreshes, and the note when that fails.
+    ['host-busy', ''],
     ['refreshing', ''],
     ['stale-view', '', async () => {
       await screen.findByText(/^Showing the view from/);
@@ -1332,6 +1346,7 @@ describe('accessibility (axe, WCAG 2.1 AA)', () => {
           machine: name === 'machine-preset',
           ...(['machines', 'machines-offline', 'preset-machine'].includes(name) ? machineFleet() : {}),
           ...(name === 'family-collapsed' ? { listed: [makeThreadResponse({ id: 'lead', title: 'Lead', status: 'idle' })] } : {}),
+          ...(name === 'host-busy' ? { room: { memAvailFrac: 0.04, swapUsedFrac: 1, loadPerCpu: 7.5 } } : {}),
         });
         for (const id of ['a', 'b', 'c', 'd']) await b.dispatch(id, { parent: 'lead' });
         await readQuota(b.host);

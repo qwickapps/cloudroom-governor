@@ -6,6 +6,69 @@ export const CHANGELOG: Changelog = {
   "plugin": "usage-governor",
   "entries": [
     {
+      "version": "1.1.7",
+      "date": "2026-12-26",
+      "highlights": [
+        {
+          "kind": "fixed",
+          "title": "One move per queued message",
+          "body": "A stale message stays out of the queue even when another lane opens. If it still asks for a model outside its preset, remove it and send it again on a listed model. Refused switches keep their retry time across restarts."
+        },
+        {
+          "kind": "new",
+          "title": "Paid keys, project routes and automatic presets",
+          "body": "Set key budgets, choose the models a project can use and rank preset lanes using the catalog and local outcomes."
+        },
+        {
+          "kind": "fixed",
+          "title": "Pacing and resumes",
+          "body": "Weekly and monthly windows with pace lines ignore short bursts in the forecast. A thread paused at a hard stop waits for budget before resuming once."
+        },
+        {
+          "kind": "improved",
+          "title": "Compact families and feedback",
+          "body": "Fold a family to one line. Review feedback and optional pictures before sharing. You can dismiss the one-time GitHub star invitation."
+        }
+      ]
+    },
+    {
+      "version": "1.1.6",
+      "date": "2026-12-25",
+      "highlights": [
+        {
+          "kind": "fixed",
+          "title": "Waiting agents no longer get stranded under load",
+          "body": "Under load, several waiting agents could fail with “did not decide within 10000ms” and no time to try again, leaving their work stranded. Optimus now always answers inside six seconds. If its decision isn’t ready, or Cloudroom is slow, the message waits and is asked again after a short, growing, randomised pause (5 to 60 seconds). It never starts on an undecided check, however many times it waits, and a repeat ask never starts the work twice."
+        },
+        {
+          "kind": "fixed",
+          "title": "A refused move is no longer asked again at every check",
+          "body": "When Cloudroom would not switch a waiting thread to another lane (its turn was pending or running), Optimus asked again every few seconds and filled the log. It now asks again after a minute, then 5 and 15 minutes, says so once, and never starts anything off the lane meanwhile."
+        },
+        {
+          "kind": "fixed",
+          "title": "A message with a dropped model no longer stalls a lane",
+          "body": "After a preset changed, a waiting message that still named the old model made Optimus move its thread every few seconds without ever starting it, and everything behind it on that account waited. The thread is now moved once, the message asks you to send it again, and it holds nobody else up."
+        },
+        {
+          "kind": "fixed",
+          "title": "A preset skips a lane that cannot take the thread",
+          "body": "Presets list every suitable model, never the current limits, and Optimus picks by availability. A thread whose lane is not on its preset used to be moved to the first listed lane even when that lane was rate limited, at its hard stop or past its pace line. It now takes the first listed lane that has room for it now, an urgent thread may use a reserve but never a rate limited lane, and with no lane free it waits where it is, says which lane is closed and why, and does not start off its preset."
+        }
+      ]
+    },
+    {
+      "version": "1.1.4",
+      "date": "2026-12-25",
+      "highlights": [
+        {
+          "kind": "new",
+          "title": "Work waits for room on a busy machine",
+          "body": "Optimus reads the memory, swap and load of the machine it runs on. When that machine is short of room, new agent work there waits, even while a usage reset lets the account run fully, and starts on its own once the machine has room again. Running threads are never stopped for this, and your own messages and urgent work still start. Overview says why, and History records each hold and release. Turn it off with Wait for room on a busy machine in Settings."
+        }
+      ]
+    },
+    {
       "version": "1.1.3",
       "date": "2026-12-24",
       "highlights": [

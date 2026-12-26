@@ -28,6 +28,8 @@ export class FakeCloudroom implements CloudroomPort {
   quota = new Map<string, QuotaReading>();
   quotaReads: string[] = [];
   stopped: string[] = [];
+  /** A machine's room; none by default, as on a host that can't be read. */
+  hostPressure?: CloudroomPort['hostPressure'];
   sent: { threadId: string; text: string }[] = [];
   rechecks = 0;
   failStop = false;
