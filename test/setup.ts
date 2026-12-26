@@ -4,14 +4,15 @@ import { afterEach, beforeEach, vi } from 'vitest';
 const hosts = vi.hoisted(() => [] as { harness: { dispose(): Promise<void> } }[]);
 vi.mock('@cloudroom-dev/plugin-sdk/testing', async (original) => {
   const sdk = await original<typeof import('@cloudroom-dev/plugin-sdk/testing')>();
-  return {
-    ...sdk,
-    createFakePluginHost: (...args: Parameters<typeof sdk.createFakePluginHost>) => {
-      const host = sdk.createFakePluginHost(...args);
-      hosts.push(host);
-      return host;
-    },
+  type Host = ReturnType<typeof sdk.createFakePluginHost>;
+  // A reload hands the folder on to a new host, which then has to be disposed too.
+  const track = (host: Host): Host => {
+    hosts.push(host);
+    const reload = host.harness.reload.bind(host.harness);
+    host.harness.reload = async (...args: Parameters<typeof reload>) => track((await reload(...args)) as Host);
+    return host;
   };
+  return { ...sdk, createFakePluginHost: (...args: Parameters<typeof sdk.createFakePluginHost>) => track(sdk.createFakePluginHost(...args)) };
 });
 afterEach(async () => {
   for (const host of hosts.splice(0)) await host.harness.dispose();
