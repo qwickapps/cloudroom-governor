@@ -1,4 +1,5 @@
 import { admit, allows, CAPACITY_HOLDS, holdKindFor, type Admission, type ModelLoad } from './admission.js';
+import { laneOpen } from './insight.js';
 import { classify, type ClassifyInput, ORIGIN_PRESETS } from './classify.js';
 import { launchIntervalFactor } from './pace.js';
 import { backoffMs, classifyFailure, countsAsOutage, type FailedTurn } from './recovery.js';
@@ -670,6 +671,8 @@ export class GovernorCore {
     // and may move to an alternative lane when its own can't take it. A thread whose provider
     // or model was picked is never moved.
     const pinned = this.notePin(input, now);
+    const presetId = this.threadPreset(input.threadId);
+    const preset = presetId ? (getPreset(this.db, presetId) ?? null) : null;
     // A thread set by a pick (here by hand or an explicit pick) follows its pick. A queued message that is not itself an explicit pick keeps
     // the model it was queued with and cannot follow: it must not run on a third model that is neither the pick nor the preset.
     // Only the message that was already queued when the pick was made is held (recognised by its ask, which outlives the waiter row); a
@@ -677,15 +680,17 @@ export class GovernorCore {
     if (pinned && !input.pinned && input.model) {
       const set = this.db.prepare(`SELECT set_provider, set_model, set_at FROM thread_class WHERE thread_id = ?`).get(input.threadId) as { set_provider: string | null; set_model: string | null; set_at: number | null } | undefined;
       if (set?.set_provider && set.set_at != null && queued?.queued_ask === askKey && queued.queued_at != null && queued.queued_at <= set.set_at && !covers({ provider: set.set_provider, model: set.set_model }, { provider: input.providerId, model: input.model })) {
-        return this.hold(waiter, `remove it and send it again: the thread was set to ${laneName({ provider: set.set_provider, model: set.set_model })} by a pick, and this queued message asks for ${laneName({ provider: input.providerId, model: input.model })}, which Cloudroom cannot change`, now + 60_000, now, true);
+        const picked = { provider: set.set_provider, model: set.set_model };
+        const alternatives = preset ? this.presetCandidates(preset, host).filter((c) => c.usable).map((c) => c.lane) : [];
+        const eligible = [picked, ...alternatives].filter((l) => this.routeAllows(input, l) && this.keyAllows(input, l, now, settings));
+        const advice = this.startAdvice(input, priority, eligible, false);
+        return this.hold(waiter, `Stays held. ${advice} or remove it and send it again. Queued ${laneName({ provider: input.providerId, model: input.model })} cannot follow the pick of ${laneName(picked)}`, now + 60_000, now, true);
       }
     }
     const agentWork = !input.fromComposer && input.initiator !== 'user';
     const overCap = agentWork ? this.threadOverDayCap(input.threadId, policies, now, settings, host) : null;
     // A thread with a preset has handed the choice of model to the governor, whoever sends the
     // message; without one, only agent work is moved, and only to its policy's fallbacks.
-    const presetId = this.threadPreset(input.threadId);
-    const preset = presetId ? (getPreset(this.db, presetId) ?? null) : null;
     if (settings.reroute_enabled && !pinned && (agentWork || preset)) {
       const moved = preset
         ? await this.routePreset(input, priority, preset, checks, overCap !== null, waiter, now, settings)
@@ -908,6 +913,13 @@ export class GovernorCore {
       )
       .run(threadId, policyId, priority, role, now, now);
     return this.db.prepare(`SELECT * FROM waiters WHERE thread_id = ?`).get(threadId) as WaiterRow;
+  }
+
+  private startAdvice(input: DispatchInput, priority: Priority, lanes: Lane[], scoped: boolean): string {
+    const now = this.clock.now();
+    const settings = this.settings();
+    const open = lanes.find((lane) => laneOpen(this, lane, input.threadId, priority, input.hostId ?? null, now, settings, scoped).ok);
+    return open ? `Start a new thread on ${laneName(open)}` : 'No lane has room now. Start a new thread when one opens';
   }
 
   private hold(waiter: WaiterRow, reason: string, sendAt: number | null, now: number, stuck = false): Decision {
@@ -1257,6 +1269,7 @@ export class GovernorCore {
     const catalog = await this.catalogForPreset(input.threadId, preset, host);
     const candidates = this.presetCandidates(preset, host, catalog, current, input.permissionMode ?? null, input.threadId);
     const cands = candidates.filter(c => c.usable && this.routeAllows(input, c.lane) && this.keyAllows(input, c.lane, now, s));
+    const advice = () => this.startAdvice(input, priority, cands.map((c) => c.lane), !!catalog);
     // An unpinned message asking for a lane the preset does not list may only start once a verified, eligible preset lane exists to
     // move its thread to. A failed, empty or partial model list is missing data, never permission to run on the lane it asked for:
     // it is held outside the queue (nobody waits behind it) and asked again, with the reason and the time. (A live thread that started
@@ -1273,7 +1286,7 @@ export class GovernorCore {
       const [provider, ...model] = guard.target.split(':');
       const set = laneName({ provider: provider!, model: model.join(':') || null });
       const stale = current.model !== null && catalogKnown(this.db, current.provider) && !this.db.prepare(`SELECT 1 FROM model_caps WHERE provider = ? AND model = ? AND in_catalog = 1`).get(current.provider, current.model);
-      const reason = `remove it and send it again: the thread is set to ${set}, this queued message asks for ${laneName(current)}${stale ? ' (not listed)' : ''} and Cloudroom cannot change it`;
+      const reason = `Stays held. ${advice()} or remove it and send it again. Queued ${laneName(current)}${stale ? ' (not listed)' : ''} cannot switch to ${set}`;
       this.db.prepare(`UPDATE reroute_guard SET count = ?, last_at = ?, stuck = ? WHERE thread_id = ?`).run(count, now, count >= 3 ? 1 : guard.stuck, input.threadId);
       if (count >= 3 && !guard.stuck) this.event('reroute_stuck', { thread_id: input.threadId, priority, detail: reason });
       return this.hold(waiter, reason, now + delay, now, true);
@@ -1281,7 +1294,7 @@ export class GovernorCore {
     if (!offPreset && catalog && !catalog.get(current.provider)?.length) return null;
     const blockedModel = offPreset ? `${laneName(current)} is not on its ${preset.name} preset` : `${laneName(current)} cannot be used here`;
     const busyReason = (at: number) =>
-      `remove it and send it again: ${blockedModel}. Cloudroom will not switch a thread while its turn is pending or running. Retry at ${new Date(at).toISOString().slice(11, 19)} UTC`;
+      `${advice()}. Cloudroom cannot switch a pending first turn. Recheck at ${new Date(at).toISOString().slice(11, 19)} UTC. ${blockedModel}`;
     const waitOutside = (reason: string, sendAt: number): Decision => this.hold(waiter, reason, sendAt, now, true);
     // A capacity or catalog timer has its own count. Keep the previous refusal streak
     // until a move is attempted, even if the timer spans the retry deadline or a restart.
@@ -1393,7 +1406,7 @@ export class GovernorCore {
         ? busyReason(now + delay)
         : `Moving to ${laneName(target)} failed (${msg(err).slice(0, 80)}). Retry in ${Math.round(delay / 1000)} s. ${blockedModel}`;
       if (count === 3) {
-        this.event('reroute_stuck', { thread_id: input.threadId, priority, detail: busy ? `${why}. If this is the thread's first message, the message itself is the pending turn: remove it and send it again` : why });
+        this.event('reroute_stuck', { thread_id: input.threadId, priority, detail: why });
       }
       return waitOutside(why, now + delay);
     }

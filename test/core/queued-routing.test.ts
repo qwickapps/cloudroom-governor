@@ -47,7 +47,7 @@ describe('queued work after routing changes', () => {
     await w.core.moveThread('t', { provider, model: 'b' }, 'you');
     w.core.busyHosts.clear();
     w.clock.advance(30_000);
-    expect(await w.core.decide(ask('a'))).toMatchObject({ action: 'wait', reason: expect.stringContaining('by a pick') });
+    expect(await w.core.decide(ask('a'))).toMatchObject({ action: 'wait', reason: expect.stringContaining('the pick of') });
     expect(await w.core.decide(ask('b'))).toEqual({ action: 'proceed' });
   });
 

@@ -97,18 +97,35 @@ describe('a queued message whose model its preset no longer lists', () => {
     const d = await w.core.decide(msg('lead', 'claude-sonnet-5-5'));
     limit('codex', 60_000); // neither lane has room now
     w.clock.advance(6_000);
-    expect(await w.core.decide(msg('lead', 'claude-sonnet-5-5'))).toMatchObject({ action: 'wait', reason: expect.stringContaining('remove it and send it again') });
+    expect(await w.core.decide(msg('lead', 'claude-sonnet-5-5'))).toMatchObject({ action: 'wait', reason: expect.stringContaining('No lane has room now. Start a new thread when one opens') });
     limit('claude-code', 0);
     w.clock.advance(6_000);
     await w.core.decide(msg('lead', 'claude-sonnet-5-5'));
     expect(w.cloud.tried).toBe(1);
-    expect(d.action === 'wait' && d.reason).toMatch(/remove it and send it again/);
+    expect(d.action === 'wait' && d.reason).toMatch(/new thread on codex/);
   });
 
   it('stays put for an hour of asking: still one move, never moved again while it is being asked', async () => {
     const w = await fleet();
     w.core.setThreadPreset('lead', 'leader');
     await askForAWhile(w, 'lead', 720);
+    expect(w.cloud.tried).toBe(1);
+  });
+
+  it('names an open lane when a new preset thread on a full account cannot switch its first turn', async () => {
+    const w = await fleet();
+    w.cloud.ready = ['claude-code', 'codex'];
+    w.cloud.catalog.set('codex', [{ model: 'gpt-x' }]);
+    await w.core.syncProviders();
+    upsertPolicy(w.db, { id: 'claude-code', max_concurrent: 1, reserved_slots: 0 }, w.clock.t);
+    upsertPreset(w.db, { id: 'leader', lanes: 'claude-code:claude-sonnet-5-6, codex:gpt-x' }, w.clock.t);
+    expect((await w.core.decide(msg('busy', 'claude-sonnet-5-6'))).action).toBe('proceed');
+    w.core.setThreadPreset('lead', 'leader');
+    w.cloud.failUpdate = true;
+    w.cloud.failWith = "the thread hasn't started its first turn";
+    for (const d of await askForAWhile(w, 'lead', 2)) {
+      expect(d).toMatchObject({ action: 'wait', reason: expect.stringMatching(/new thread on codex \(gpt-x\).*first turn.*recheck/i) });
+    }
     expect(w.cloud.tried).toBe(1);
   });
 
@@ -121,7 +138,7 @@ describe('a queued message whose model its preset no longer lists', () => {
     const out = await askForAWhile(w, 'lead', 30);
     expect(out.every((d) => d.action === 'wait')).toBe(true);
     const last = out.at(-1)!;
-    if (last.action === 'wait') expect(last.reason).toMatch(/remove it and send it again.*is not on its .* preset/);
+    if (last.action === 'wait') expect(last.reason).toMatch(/new thread on .*sonnet-5-6.*is not on its .* preset/);
     expect(count(w, 'held', 'lead')).toBe(2); // once per deadline, never a new log for every countdown tick
     expect(w.cloud.tried).toBe(2); // asked again after 1 and 5 minutes, not at every check
     const later = await w.core.decide(msg('later', 'claude-sonnet-5-6'));

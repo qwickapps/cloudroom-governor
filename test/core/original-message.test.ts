@@ -50,7 +50,7 @@ describe('the original queued request after the model lists recover', () => {
       const d = await w.core.decide(asks('wi', 'claude-opus-5-6'));
       expect(w.cloud.tried).toBe(1); // a delay does not change the queued message
       expect(d.action).toBe('wait');
-      expect(reasonOf(d)).toMatch(/remove it and send it again: the thread is set to claude-code \(claude-haiku-5-5\), this queued message asks for claude-code \(claude-opus-5-6\) and Cloudroom cannot change it/);
+      expect(reasonOf(d)).toMatch(/Stays held.*new thread on claude-code \(claude-haiku-5-5\).*Queued claude-code \(claude-opus-5-6\) cannot switch to .*haiku-5-5/);
       // A bystander on the preset starts at once, exactly once, and is never held up behind it.
       w.clock.advance(1_000);
       const by = await w.core.decide(asks('bystander', 'claude-haiku-5-5'));
@@ -109,7 +109,7 @@ describe('a hand pick after the original message is stuck', () => {
       w.clock.advance(gap);
       const d = await w.core.decide(asks('wi', 'claude-opus-5-6')); // the ORIGINAL message, unchanged, asked again
       expect(d.action).toBe('wait');
-      expect(reasonOf(d)).toMatch(/remove it and send it again: the thread was set to claude-code \(claude-haiku-5-5\) by a pick, and this queued message asks for claude-code \(claude-opus-5-6\), which Cloudroom cannot change/);
+      expect(reasonOf(d)).toMatch(/Stays held.*new thread on claude-code \(claude-haiku-5-5\).*Queued claude-code \(claude-opus-5-6\) cannot follow the pick of .*haiku-5-5/);
     }
     expect(leased(w)).toEqual([]);
     expect(w.db.prepare(`SELECT COUNT(*) AS n FROM governor_events WHERE kind = 'admitted'`).get()).toMatchObject({ n: 0 });
@@ -140,7 +140,7 @@ describe('a hand pick after the original message is stuck', () => {
         w.db.prepare('DELETE FROM waiters WHERE thread_id = ?').run('wi');
         w.clock.advance(6_000);
         const d = await w.core.decide(asks('wi', model as string));
-        expect(reasonOf(d), `${how} ${model}`).not.toMatch(/by a pick/);
+        expect(reasonOf(d), `${how} ${model}`).not.toMatch(/cannot follow the pick/);
       }
     }
   });
@@ -154,7 +154,7 @@ describe('a hand pick after the original message is stuck', () => {
     expect(w.db.prepare('SELECT COUNT(*) AS n FROM reroute_guard WHERE thread_id = ?').get('wi')).toMatchObject({ n: 0 });
     w.clock.advance(25 * 3_600_000);
     const d = await w.core.decide(asks('wi', 'claude-opus-5-6'));
-    expect(reasonOf(d)).toMatch(/remove it and send it again: the thread was set to/);
+    expect(reasonOf(d)).toMatch(/Stays held.*new thread.*cannot follow the pick/);
     const info = waitInfo(w.db, 60_000, w.clock.now()).get('wi');
     expect(info?.kind).not.toBe('moving');
     expect(explain(w.core, 'wi').summary).not.toMatch(/has just switched/);
