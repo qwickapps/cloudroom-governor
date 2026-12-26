@@ -56,6 +56,17 @@ describe('a queued message whose model its preset no longer lists', () => {
     expect(first.action).toBe('proceed');
   });
 
+  it('a moved thread Cloudroom never asks about again stops holding the lane after a few minutes', async () => {
+    const w = await fleet();
+    upsertPolicy(w.db, { id: 'claude-code', max_concurrent: 2 }, w.clock.t);
+    w.core.setThreadPreset('lead', 'leader');
+    await w.core.decide(msg('lead', 'claude-sonnet-5-5'));
+    w.clock.advance(1_000);
+    expect((await w.core.decide(msg('later', 'claude-sonnet-5-6'))).action).toBe('wait');
+    w.clock.advance(6 * 60_000);
+    expect((await w.core.decide(msg('later', 'claude-sonnet-5-6'))).action).toBe('proceed');
+  });
+
   it('a message sent again with the listed model starts', async () => {
     const w = await fleet();
     w.core.setThreadPreset('lead', 'leader');
