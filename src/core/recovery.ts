@@ -8,6 +8,8 @@
 
 /** A failed turn, as Cloudroom's `turn.failed` event reports it. */
 export interface FailedTurn {
+  /** Timestamp of the failure when the host exposes it. */
+  failedAt?: number;
   threadId: string;
   /** The failed turn's request id (a retry's own id when a retry failed). What `threads.retry` takes. */
   requestId: string;
@@ -16,6 +18,10 @@ export interface FailedTurn {
   httpStatus: number | null;
   /** True: the provider took the input before failing, so a retry continues the turn instead of re-sending it. */
   inputAccepted: boolean;
+  /** The thread has run before, even if this particular input never reached the agent. */
+  threadStarted?: boolean;
+  /** A thread.failed launch with no matching request. Its synthetic id is only for deduplication. */
+  noRequest?: boolean;
   /** 1 is the original dispatch, 2 the first retry, and so on. */
   attemptNumber: number;
   /** Why Cloudroom itself ended the turn (`host-daemon-restarted`), or null for provider failures. */
@@ -38,6 +44,7 @@ export type FailureClass =
   | 'unknown'
   /** The turn never started: a start timeout or an empty internal error. */
   | 'start'
+  | 'missing'
   | 'too-big'
   | 'signed-out'
   | 'model-gone'
@@ -78,6 +85,8 @@ export function countsAsOutage(f: FailedTurn): boolean {
 
 /** Errors known by their words; Cloudroom reports most of them with no category. */
 const NOT_STARTED = /agent didn't start in time|Timed out preparing the selected|^(Command [\w.]+ failed: )?Internal error(: (timed out|\{"details":""\}))?$/i;
+export const MISSING_ACP = /Failed to launch ACP agent\b.*?:\s*spawn\s+.+?\s+ENOENT\b/is;
+const LOCKED_ACP = /\bACP agent exited\b.*?\bdatabase is locked\b/is;
 const QUOTA_EMPTY = /exceeded your monthly quota/i;
 const PROMPT_TOO_BIG = /admitted_turn_failed|prompt is too long/i;
 const SIGNED_OUT = /authentication_error|not (signed|logged) in|please (run \/login|(sign|log) ?in)/i;
@@ -113,6 +122,8 @@ export function classifyFailure(f: FailedTurn): FailureVerdict {
   const c = f.category;
   const text = f.text ?? '';
   const stop = (cls: FailureClass, why: string): FailureVerdict => ({ cls, retry: false, maxRetries: 0, compact: false, why });
+  if (MISSING_ACP.test(text)) return stop('missing', 'the ACP harness could not launch (ENOENT)');
+  if (LOCKED_ACP.test(text)) return { cls: 'start', retry: true, maxRetries: 2, compact: false, why: 'the ACP database is locked', delays: [120_000, 600_000] };
   if (QUOTA_EMPTY.test(text)) return stop('quota-out', 'the account is out of monthly quota');
   if (PROMPT_TOO_BIG.test(text)) return stop('too-big', 'its prompt is too big for the model');
   if (c === 'unauthorized' || f.httpStatus === 401 || SIGNED_OUT.test(text)) return stop('signed-out', 'it is signed out');
