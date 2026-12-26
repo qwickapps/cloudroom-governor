@@ -203,10 +203,9 @@ describe('stall restart', () => {
     expect(cloud.restarts).toHaveLength(1);
   });
 
-  it('tells the parent once at the restart limit when there is no preset to move to', async () => {
+  it('restarts a thread at most stall_max_restarts times in 24 hours, then leaves it for a person', async () => {
     const ctx = await running();
     const { core, cloud, clock } = ctx;
-    cloud.parents.set('t1', 'lead');
     clock.advance(10 * MIN);
     await core.tick();
     await restarted(ctx);
@@ -224,7 +223,6 @@ describe('stall restart', () => {
     clock.advance(5 * MIN);
     await core.tick();
     expect(events(core, 'stall_escalated')).toHaveLength(1); // once per turn
-    expect(cloud.sent).toEqual([{ threadId: 'lead', text: expect.stringContaining('2 restarts') }]);
     expect(attempts(core).map((a) => a.action)).toEqual(['restart', 'restart', 'escalated']);
   });
 

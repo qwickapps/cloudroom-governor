@@ -27,7 +27,7 @@ async function migrationsFrom(source, label) {
   }).outputText;
   const mod = await import(`data:text/javascript;base64,${Buffer.from(js).toString('base64')}`);
   if (!Array.isArray(mod.MIGRATIONS)) throw new Error(`${label}: ${SCHEMA} exports no MIGRATIONS array`);
-  return [mod.MIGRATIONS, ...(Array.isArray(mod.MAIN_ORDER) ? [mod.MAIN_ORDER] : [])];
+  return mod.MIGRATIONS;
 }
 
 function showAtRef(ref) {
@@ -41,8 +41,7 @@ function showAtRef(ref) {
 const refs = process.argv.slice(2);
 if (refs.length === 0) refs.push('origin/main');
 
-// A build may carry its steps in two orders and picks the one the database recorded (src/core/migration-order.ts).
-const orders = await migrationsFrom(readFileSync(SCHEMA, 'utf8'), 'this build');
+const current = await migrationsFrom(readFileSync(SCHEMA, 'utf8'), 'this build');
 let failed = false;
 
 for (const arg of refs) {
@@ -53,14 +52,12 @@ for (const arg of refs) {
     console.log(`${ref}: not found, skipped`);
     continue;
   }
-  const [installed] = await migrationsFrom(source, ref);
-  const against = (current) =>
-    installed.flatMap((sql, i) => {
-      if (i >= current.length) return [`migration ${i} exists on ${ref} but this build has only ${current.length}`];
-      return current[i] === sql ? [] : [`migration ${i} differs from ${ref}`];
-    });
-  const current = orders.find((o) => against(o).length === 0) ?? orders[0];
-  const problems = against(current);
+  const installed = await migrationsFrom(source, ref);
+  const problems = [];
+  installed.forEach((sql, i) => {
+    if (i >= current.length) problems.push(`migration ${i} exists on ${ref} but this build has only ${current.length}`);
+    else if (current[i] !== sql) problems.push(`migration ${i} differs from ${ref}`);
+  });
   if (problems.length === 0) {
     console.log(`${ref}: ok, this build keeps its ${installed.length} migrations and adds ${current.length - installed.length}`);
     continue;

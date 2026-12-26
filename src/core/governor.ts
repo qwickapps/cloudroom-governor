@@ -1,4 +1,3 @@
-import { VERSION } from '../version.js';
 import { admit, allows, CAPACITY_HOLDS, holdKindFor, type Admission, type ModelLoad } from './admission.js';
 import { laneOpen } from './insight.js';
 import { classify, type ClassifyInput, ORIGIN_PRESETS } from './classify.js';
@@ -62,10 +61,6 @@ export interface ListedThread {
   projectId?: string | null;
   parentThreadId?: string | null;
   updatedAt?: number;
-  archivedAt?: number | null;
-  deletedAt?: number | null;
-  queuedMessageCount?: number;
-  dispatchingMessageCount?: number;
   lastActivityAt?: number | null;
   /** The machine its environment is on (Cloudroom's threads.list). */
   environmentHostId?: string | null;
@@ -124,9 +119,7 @@ export interface CloudroomPort {
   threadCatalog?(threadId: string, providers: string[], hostId?: string | null): Promise<Map<string, CatalogModel[]>>;
   models?(providerId: string): Promise<CatalogModel[]>;
   /** Every thread that isn't archived, newest activity first (Cloudroom's `threads.list`). */
-  listThreads?(status?: 'error'): Promise<ListedThread[]>;
-  /** Re-read the thread and check for a live retry (by any plugin), a manual stop or a changed status. */
-  recoveryPending?(threadId: string): Promise<boolean>;
+  listThreads?(): Promise<ListedThread[]>;
   /** Ask Cloudroom to re-ask the dispatch checkpoint about every held message. */
   recheck(): Promise<void>;
   /**
@@ -331,8 +324,6 @@ export class GovernorCore {
   private lastRoomCheck = 0;
   private lastPrune = 0;
   private waiterCursor = 0;
-  private readonly startedAt: number;
-  private readonly manualStops = new Set<string>();
 
   constructor(
     readonly db: DB,
@@ -342,10 +333,6 @@ export class GovernorCore {
     /** Jitter source for retry waits (tests pass a fixed one). */
     private readonly rand: () => number = Math.random,
   ) {
-    // A reload of this same build must not strand errors that were waiting for the ten-minute check.
-    const key = `recovery_since:${VERSION}`;
-    db.prepare('INSERT OR IGNORE INTO governor_settings (key, value) VALUES (?, ?)').run(key, String(clock.now()));
-    this.startedAt = Number((db.prepare('SELECT value FROM governor_settings WHERE key = ?').get(key) as { value: string }).value);
     this.restoreProviders();
   }
 
@@ -411,7 +398,6 @@ export class GovernorCore {
 
   /** Whether a route or a paid key can decide this message: when that cannot be checked, the message must wait. */
   eligibilityGoverned(input: DispatchInput): boolean {
-    if (this.harnessHold(input.providerId, input.hostId ?? null, this.clock.now(), this.settings())) return true;
     if (this.routeOf(input)) return true;
     if (this.modelUnknown(input)) return true;
     const src = this.laneSource(input.providerId, input.model);
@@ -437,7 +423,7 @@ export class GovernorCore {
     // provider named) is "unknown": it never blocks a normal step, but a paid or urgent-only step waits behind it.
     let room = provider !== null;
     const unknown = provider === null;
-    if (provider && ((this.readyProviders && !this.readyProviders.has(provider)) || this.providerBlock({ provider, model: modelBase }, host, input.threadId, now, settings))) room = false;
+    if (provider && this.readyProviders && !this.readyProviders.has(provider)) room = false;
     if (provider && room) {
       const policies = this.policiesFor(provider, modelBase && modelBase.length ? modelBase : null);
       // Launch pacing is a pause between starts, not a lack of room: the work still waits for this lane.
@@ -605,7 +591,6 @@ export class GovernorCore {
 
   /** A message was admitted on a keyed lane: its turn holds a reserve on the key until it ends. */
   private noteKeyTurn(input: DispatchInput, measured: boolean, now: number): void {
-    this.manualStops.delete(input.threadId);
     // An admission ends any reroute loop (the thread ran), and a run on another model ends its run of completed turns on this one.
     this.db.prepare(`DELETE FROM reroute_guard WHERE thread_id = ?`).run(input.threadId);
     this.db.prepare(`DELETE FROM thread_streaks WHERE thread_id = ? AND NOT (provider = ? AND model IS ?)`).run(input.threadId, input.providerId, input.model);
@@ -653,14 +638,6 @@ export class GovernorCore {
     const policies = this.policiesFor(input.providerId, input.model);
     const primary = policies[0];
     const cls = this.classifyThread(input, primary?.id ?? null, settings, now);
-    const host = input.hostId ?? null;
-    const harness = this.harnessHold(input.providerId, host, now, settings);
-    if (harness) {
-      this.removeWaiter(input.threadId);
-      // Sending to an idle parent can itself re-enter the serialized dispatch checkpoint.
-      void this.tellParent(input.threadId, `${harness} Start it on another lane.`, now).catch(err => this.log('warn', msg(err)));
-      return this.routeHold(input, cls.priority, harness, now);
-    }
     if (!primary) {
       const veto = this.gate(input, cls.priority, now, settings);
       if (veto) return this.routeHold(input, cls.priority, veto, now);
@@ -703,6 +680,7 @@ export class GovernorCore {
       return { action: 'proceed' };
     }
 
+    const host = input.hostId ?? null;
     if (host && !this.knownHosts.has(host)) this.pollSoon = true; // read this machine's accounts on the next tick
     const askKey = `${input.providerId}|${input.model ?? ''}`;
     const queued = this.db.prepare(`SELECT queued_ask, queued_at FROM thread_class WHERE thread_id = ?`).get(input.threadId) as { queued_ask: string | null; queued_at: number | null } | undefined;
@@ -847,8 +825,8 @@ export class GovernorCore {
       return c;
     }
     if (row) {
-      // A thread can change project. Recovery must use the latest dispatch's route and key scope.
-      if (input.projectId && row.project_id !== input.projectId) this.db.prepare(`UPDATE thread_class SET project_id = ? WHERE thread_id = ?`).run(input.projectId, input.threadId);
+      // A row made by setting a priority by hand has no project yet: a project key's scope needs it.
+      if (row.project_id == null && input.projectId) this.db.prepare(`UPDATE thread_class SET project_id = ? WHERE thread_id = ?`).run(input.projectId, input.threadId);
       if (row.policy_id !== policyId || row.model !== input.model || row.provider !== input.providerId || (input.hostId != null && row.host_id !== input.hostId)) {
         this.db.prepare(`UPDATE thread_class SET policy_id = ?, provider = ?, model = ?, title = COALESCE(?, title), host_id = COALESCE(?, host_id) WHERE thread_id = ?`)
           .run(policyId, input.providerId, input.model, input.title, input.hostId ?? null, input.threadId);
@@ -1284,7 +1262,6 @@ export class GovernorCore {
    */
   presetCandidates(preset: Preset, host: string | null = null, catalog?: Map<string, CatalogModel[]>, current?: Lane | null, mode?: string | null, threadId?: string | null): { lane: Lane; preset: string; stepDown: boolean; usable: boolean; why: string | null; auto?: AutoLane }[] {
     const out: { lane: Lane; preset: string; stepDown: boolean; usable: boolean; why: string | null; auto?: AutoLane }[] = [];
-    const settings = this.settings();
     const task = threadId ? this.taskOf(threadId) : null;
     const visit = (p: Preset, stepDown: boolean) => {
       const needs = presetNeeds(p);
@@ -1308,7 +1285,6 @@ export class GovernorCore {
         else if (this.readyProviders && !this.readyProviders.has(lane.provider)) why = `${lane.provider} is not ready`;
         else if (this.laneKind(lane, host) === 'unverified') why = 'its account is unknown';
         else why = laneFits(this.db, lane, needs).why;
-        why ??= this.harnessHold(lane.provider, host, this.clock.now(), settings);
         out.push({ lane, preset: p.id, stepDown, usable: why === null, why, auto });
       }
     };
@@ -1794,25 +1770,7 @@ export class GovernorCore {
    * given one only once: a policy the operator deletes is not added again.
    */
   /** The last good read of each machine's ready providers, and whether the latest refresh missed any. */
-  private providerReads = new Map<string, { at: number; ready: string[]; name?: string }>();
-
-  /** Only a recent answer from this machine can rule out a start. The fleet union is for discovery. */
-  private harnessHold(provider: string, host: string | null, now: number, s: GovernorSettings): string | null {
-    if (!host) return null;
-    const local = this.providerReads.get(host);
-    const fresh = (at: number) => at <= now && now - at < s.quota_stale_ms;
-    if (!local || !fresh(local.at) || local.ready.includes(provider)) {
-      // A launch error is direct evidence even when the provider list is absent or misleading.
-      const missing = this.db.prepare(`SELECT * FROM lane_blocks WHERE provider = ? AND host_id = ? AND model = ''
-        AND kind = 'missing' AND until > ?`).get(provider, host, now) as LaneBlock | undefined;
-      return missing ? blockWords(missing, this.machines) : null;
-    }
-    const elsewhere = [...this.providerReads].filter(([id, r]) => id && fresh(r.at) && r.ready.includes(provider))
-      .map(([id, r]) => r.name || this.machineName(id));
-    const name = this.providerInfoList?.find(p => p.id === provider)?.name || providerLabel(provider);
-    return `${name} is not ready on ${local.name || this.machineName(host)}. ${elsewhere.length ? 'Ready on ' + elsewhere.join(', ') + '.' : 'Choose another harness.'}`;
-  }
-
+  private providerReads = new Map<string, { at: number; ready: string[] }>();
   private providersMissed: string[] = [];
   private providerSync: Promise<string[]> | null = null;
 
@@ -1845,7 +1803,7 @@ export class GovernorCore {
       asked.map(async (h) => {
         try {
           const ready = await this.port.providers(h.id || undefined);
-          this.providerReads.set(h.id, { at: now, ready, name: h.name });
+          this.providerReads.set(h.id, { at: now, ready });
           good++;
         } catch (err) {
           missed.push(h.name);
@@ -2011,7 +1969,6 @@ export class GovernorCore {
       }
     }
     if (opts.gone) {
-      this.manualStops.delete(threadId);
       // A thread that is gone can't finish a provider's try; let another turn try it.
       this.db.prepare(`UPDATE provider_health SET trial_thread = NULL, trial_until = 0 WHERE trial_thread = ?`).run(threadId);
       this.db.transaction(() => {
@@ -2165,18 +2122,12 @@ export class GovernorCore {
   }
 
   async turnFailed(f: FailedTurn, rateLimitWindows: RateLimitWindow[] = []): Promise<void> {
-    const now = this.clock.now();
-    if (f.failedAt !== undefined && !this.recentFailure(f.failedAt, now)) return;
     if (f.category === 'rate-limit') this.rateLimited(f.threadId, rateLimitWindows);
     const s = this.settings();
     // A turn someone stopped on purpose (a person, a preemption, a stall restart) is not a failure
     // to retry: whoever stopped it decides what comes next.
-    if (f.interruptionReason === 'manual-stop') {
-      // Our own stall stop is also reported as manual by Cloudroom.
-      if (!this.stallStopRequests.has(f.requestId)) this.manualStops.add(f.threadId);
-      return;
-    }
-    if (this.manualStops.has(f.threadId)) return;
+    if (f.interruptionReason === 'manual-stop') return;
+    const now = this.clock.now();
     // Cloudroom's own idle stop of a turn the governor is already restarting: one restart is enough.
     if (f.interruptionReason === 'provider-turn-idle' && this.stalledLately(f.threadId, now)) return;
     const policyId = this.threadPolicies(f.threadId)[0] ?? null;
@@ -2191,7 +2142,7 @@ export class GovernorCore {
     this.noteOutcomeFailure(f, now);
     const done = (action: string, detail: string, dueAt: number | null = null) =>
       this.db.prepare(`UPDATE recovery_attempts SET action = ?, detail = ?, due_at = ? WHERE request_id = ?`).run(action, detail, dueAt, f.requestId);
-    if (v.cls !== 'missing' && v.cls !== 'start' && countsAsOutage(f)) {
+    if (countsAsOutage(f)) {
       const provider = (this.db.prepare(`SELECT provider FROM thread_class WHERE thread_id = ?`).get(f.threadId) as { provider: string | null } | undefined)?.provider;
       if (provider) this.providerFailed(provider, f.threadId, f.category ?? `HTTP ${f.httpStatus}`, now, s);
     }
@@ -2204,12 +2155,12 @@ export class GovernorCore {
     const host = this.threadHost(f.threadId);
     // Signed out, gone or out of quota is about the account or the model, not this turn: the lane closes whoever's thread it was.
     const closed =
-      lane && ((v.cls === 'missing' && host) || v.cls === 'signed-out' || v.cls === 'model-gone' || v.cls === 'quota-out') ? this.closeFailedLane(v.cls, lane, host, f.threadId, now, s, rateLimitWindows) : null;
+      lane && (v.cls === 'signed-out' || v.cls === 'model-gone' || v.cls === 'quota-out') ? this.closeFailedLane(v.cls, lane, host, f.threadId, now, s, rateLimitWindows) : null;
     // Cloudroom's provider-retry plugin retries these itself, up to four times; the parent hears of it only after that.
-    const cloudroomRetries = v.cls !== 'missing' && f.attemptNumber < 5 && (f.category === 'overloaded' || (f.interruptionReason === 'host-daemon-restarted' && !f.turnStartedBeforeBoot));
+    const cloudroomRetries = f.attemptNumber < 5 && (f.category === 'overloaded' || (f.interruptionReason === 'host-daemon-restarted' && !f.turnStartedBeforeBoot));
     // A closed account is told of once however many of the parent's threads it stops; a gone model, per thread left behind.
     const why = closed ? blockWords(closed, this.machines) : v.why;
-    const key = closed && closed.kind !== 'model-gone' && closed.kind !== 'missing' ? `${closed.provider}:${closed.model}:${closed.host_id}:${closed.since}` : f.threadId;
+    const key = closed && closed.kind !== 'model-gone' ? `${closed.provider}:${closed.model}:${closed.host_id}:${closed.since}` : f.threadId;
     const tell = (next: string) => this.tellParent(f.threadId, `${why}. ${next}`, now, key);
     const escalate = async (detail: string, next?: string) => {
       done('escalated', next ? detail : `${detail}; left for you`);
@@ -2217,11 +2168,8 @@ export class GovernorCore {
       if (!cloudroomRetries) await tell(next ?? 'Look at the thread and decide what to do.');
     };
 
-    if (v.cls === 'missing' && (!closed || (!f.inputAccepted && !f.threadStarted))) {
-      return escalate(`not retried: ${why}`, 'Start it on another lane.');
-    }
-    // Never replay interactive work already accepted by the provider without opting in.
-    if (priority === 1 && !s.recovery_retry_interactive && (v.cls !== 'start' || f.inputAccepted)) {
+    // A person's or lead's own thread is left to them, except when its agent never started: nothing was done, so running it again is safe.
+    if (priority === 1 && !s.recovery_retry_interactive && v.cls !== 'start') {
       done('left', `${why}; a person's thread, left for them`);
       return;
     }
@@ -2252,7 +2200,7 @@ export class GovernorCore {
       done('gone', 'the thread no longer exists');
       return;
     }
-    if (status !== 'error') {
+    if (status === 'active') {
       // Something newer is already running on the thread: replaying the old turn would repeat work.
       done('superseded', `the thread is running again; ${v.why}`);
       return;
@@ -2274,13 +2222,7 @@ export class GovernorCore {
       wait = Math.max(0, closed.until - now);
       await tell('Optimus runs it again once someone signs in.');
     } else if (closed && lane) {
-      moved = await this.moveOffFailed(f.threadId, lane, host, priority, now, s, closed.kind !== 'model-gone', now + wait);
-      if (closed.kind === 'missing' && moved && f.noRequest) {
-        done('moved', `${why}; moved to ${laneName(moved)} with no request to retry`);
-        await tell(`Moved it to ${laneName(moved)}. Check the thread before sending the message again.`);
-        return;
-      }
-      if (closed.kind === 'missing' && !moved) return escalate(`not retried: ${why}`, 'Start it on another lane.');
+      moved = await this.moveOffFailed(f.threadId, lane, host, priority, now, s, closed.kind === 'quota-out', now + wait);
       if (closed.kind === 'quota-out' && !moved) {
         // No retry weeks ahead: by then the thread may be finished or replaced, and nothing may wake it.
         return escalate(`not retried: ${why}; no other model of its preset can take it`, 'Send it your message again after that, or start it on another model.');
@@ -2292,6 +2234,14 @@ export class GovernorCore {
         return;
       }
     }
+    // A Cloud thread whose start failed sends its own first message again once moved.
+    if (moved) {
+      const after = await readStatus();
+      if (after !== null && after !== 'error') {
+        done('superseded', `moved to ${laneName(moved)} and running again; ${v.why}`);
+        return;
+      }
+    }
     if (v.compact) {
       try {
         await this.port.compactThread(f.threadId);
@@ -2300,8 +2250,6 @@ export class GovernorCore {
       }
     }
     const dueAt = now + wait;
-    if (dueAt - (f.failedAt ?? now) > 86_400_000) return escalate('not retried: the retry would be more than a day after the failure');
-    if ((await readStatus()) !== 'error' || this.manualStops.has(f.threadId)) return void done('superseded', 'the thread moved on');
     const nth = retriesSoFar + 1;
     try {
       await this.port.retryTurn(f.threadId, f.requestId, dueAt, `${REASON_PREFIX}: retry ${nth} after ${v.why}`);
@@ -2320,9 +2268,8 @@ export class GovernorCore {
    * A turn that ended "normally" with only the provider's quota error as its reply (GitHub Copilot does this). Cloudroom cannot retry a completed
    * turn, so the lane closes and a thread Optimus can move is told to carry on. Once per reply.
    */
-  async quotaReply(threadId: string, replyId: string, failedAt = this.clock.now()): Promise<void> {
+  async quotaReply(threadId: string, replyId: string): Promise<void> {
     const now = this.clock.now();
-    if (!this.recentFailure(failedAt, now) || this.manualStops.has(threadId)) return;
     const s = this.settings();
     const lane = this.threadLane(threadId);
     if (!lane) return;
@@ -2336,27 +2283,21 @@ export class GovernorCore {
       .run(requestId, threadId, policyId, now);
     if (claimed.changes === 0) return;
     const done = (action: string, detail: string) => this.db.prepare(`UPDATE recovery_attempts SET action = ?, detail = ? WHERE request_id = ?`).run(action, detail, requestId);
-    const outcome = this.outcomeLane(threadId);
-    if (outcome?.provider && outcome.model) recordFailure(this.db, outcome.provider, outcome.model, outcome.role, 'other', now, threadId);
     const host = this.threadHost(threadId);
     const closed = this.closeFailedLane('quota-out', lane, host, threadId, now, s, []);
     const why = blockWords(closed, this.machines);
     const priority = this.threadPriority(threadId);
     if (!s.recovery_enabled || (priority === 1 && !s.recovery_retry_interactive)) return void done('left', `${why}; left for you`);
-    const idle = async () => (await this.port.threadStatus(threadId).catch(() => null)) === 'idle' && !this.manualStops.has(threadId);
-    if (!(await idle())) return void done('superseded', 'the thread moved on');
     const moved = await this.moveOffFailed(threadId, lane, host, priority, now, s, true, now);
     if (!moved) {
       done('escalated', `${why}; no other model of its preset can take it`);
       return this.tellParent(threadId, `${why}. Send it your message again after that, or start it on another model.`, now, `${closed.provider}:${closed.since}`);
     }
     try {
-      if (!(await idle())) return void done('superseded', 'the thread moved on');
       await this.port.sendMessage(threadId, `${REASON_PREFIX}: your last reply was only the provider's "monthly quota exceeded" error. You are now on ${laneName(moved)}: carry on with the last request.`);
       done('retry', `${why}; moved to ${laneName(moved)} and asked to carry on`);
     } catch (err) {
       done('escalated', `${why}; moved to ${laneName(moved)} but could not ask it to carry on: ${msg(err)}`);
-      await this.tellParent(threadId, `${why}. Moved to ${laneName(moved)}. Send it your message again.`, now);
     }
   }
 
@@ -2364,7 +2305,7 @@ export class GovernorCore {
   private async finishUnhandled(now: number): Promise<void> {
     const rows = this.db
       .prepare(`SELECT request_id, thread_id, policy_id, detail FROM recovery_attempts WHERE action = 'pending' AND failure != 'stall' AND at <= ? AND at >= ?`)
-      .all(now - UNFINISHED_MS, Math.max(this.startedAt, now - 86_400_000)) as { request_id: string; thread_id: string; policy_id: string | null; detail: string | null }[];
+      .all(now - UNFINISHED_MS, now - 86_400_000) as { request_id: string; thread_id: string; policy_id: string | null; detail: string | null }[];
     for (const r of rows) {
       let status: string | null;
       try {
@@ -2374,43 +2315,14 @@ export class GovernorCore {
       }
       const set = (action: string, detail: string) =>
         this.db.prepare(`UPDATE recovery_attempts SET action = ?, detail = ? WHERE request_id = ? AND action = 'pending'`).run(action, detail, r.request_id).changes;
-      if (status !== 'error' || this.manualStops.has(r.thread_id)) {
+      if (status !== 'error') {
         set('superseded', `the thread moved on; ${r.detail}`);
         continue;
       }
-      if (await this.port.recoveryPending?.(r.thread_id).catch(() => true)) continue;
       const detail = `${r.detail}; Optimus did not finish handling it, left for you`;
       if (!set('escalated', detail)) continue; // its handler finished meanwhile
       this.event('recovery_escalated', { policy_id: r.policy_id, thread_id: r.thread_id, detail });
       await this.tellParent(r.thread_id, `${r.detail}. Optimus did not finish handling it: look at the thread, then run it again or archive it.`, now);
-    }
-  }
-
-  private recentFailure(at: number, now: number): boolean {
-    return at >= Math.max(this.startedAt, now - 86_400_000) && at <= now;
-  }
-
-  /** Also catch failures that never emitted turn.failed. This path only contacts the parent. */
-  private async reportSilentErrors(now: number): Promise<void> {
-    if (!this.port.listThreads) return;
-    const threads = await this.port.listThreads('error').catch(err => {
-      this.log('warn', `listing failed threads failed: ${msg(err)}`);
-      return [];
-    });
-    for (const t of threads) {
-      const at = t.lastActivityAt ?? t.updatedAt;
-      if (t.status !== 'error' || t.archivedAt != null || t.deletedAt != null || this.manualStops.has(t.id)) continue;
-      if (at == null || !this.recentFailure(at, now) || now - at < 600_000) continue;
-      if (t.parentThreadId && this.db.prepare('SELECT 1 FROM parent_told WHERE key = ?').get(`${t.parentThreadId}|${t.id}`)) continue;
-      if (this.db.prepare("SELECT 1 FROM recovery_attempts WHERE thread_id = ? AND at >= ? AND action = 'moved'").get(t.id, at)) continue;
-      if (this.db.prepare("SELECT 1 FROM governor_events WHERE thread_id = ? AND at >= ? AND kind = 'rerouted'").get(t.id, at)) continue;
-      if (this.port.recoveryPending) {
-        if (await this.port.recoveryPending(t.id).catch(() => true)) continue;
-      } else {
-        if (t.queuedMessageCount || t.dispatchingMessageCount || await this.port.threadStatus(t.id).catch(() => null) !== 'error') continue;
-        if (this.db.prepare("SELECT 1 FROM recovery_attempts WHERE thread_id = ? AND at >= ? AND action = 'retry' AND due_at >= ?").get(t.id, at, now)) continue;
-      }
-      await this.tellParent(t.id, 'It has been in error for at least 10 minutes with no retry queued. Check it and start it on another lane or archive it.', now);
     }
   }
 
@@ -2431,48 +2343,23 @@ export class GovernorCore {
    * `otherHarness`: only another harness. Null: it stays where it is.
    */
   private async moveOffFailed(threadId: string, from: Lane, host: string | null, priority: Priority | null, now: number, s: GovernorSettings, otherHarness: boolean, since: number): Promise<Lane | null> {
-    const move = await this.recoveryTarget(threadId, from, host, priority, now, s, otherHarness);
-    if (!move || this.manualStops.has(threadId)) return null;
-    const status = await this.port.threadStatus(threadId).catch(() => null);
-    if (status !== 'error' && status !== 'idle') return null;
-    return this.applyRecoveryMove(threadId, from, priority, move, since);
-  }
-
-  /** Check the concrete model against the same route and budget as dispatch, before changing the thread. */
-  private async recoveryTarget(threadId: string, from: Lane, host: string | null, priority: Priority | null, now: number, s: GovernorSettings, otherHarness: boolean) {
     const presetId = this.threadPreset(threadId);
     const preset = presetId ? getPreset(this.db, presetId) : undefined;
     if (!s.reroute_enabled || !preset || this.handState(threadId).pinned) return null;
     const catalog = await this.catalogForPreset(threadId, preset, host);
-    const usable = this.presetCandidates(preset, host, catalog, from, this.threadPermissionMode(threadId), threadId).filter(c => c.usable);
-    const tier = priority ?? (s.default_priority as Priority);
-    const row = this.db.prepare('SELECT project_id FROM thread_class WHERE thread_id = ?').get(threadId) as { project_id: string | null } | undefined;
-    if (!row) return null;
-    const candidates = usable.filter(c => c.lane.provider !== from.provider);
-    if (!otherHarness) candidates.push(...usable.filter(c => c.lane.provider === from.provider));
-    for (const c of candidates) {
-      const target = await this.concreteLane(c.lane);
-      if (!target || covers(target, from) || !this.laneCapacity(target, threadId, tier, now, s, host, !!catalog).ok) continue;
-      const input: DispatchInput = {
-        threadId, providerId: target.provider, model: target.model, hostId: host, projectId: row.project_id,
-        attempt: 'start-turn', fromComposer: false, title: null, metadata: null, originPluginId: null, parentThreadId: null,
-      };
-      if (!this.gate(input, tier, now, s)) return { target, home: usable[0]!.lane, effort: preset.effort };
-    }
-    return null;
-  }
-
-  private async applyRecoveryMove(threadId: string, from: Lane, priority: Priority | null, move: { target: Lane; home: Lane; effort: Preset['effort'] }, since: number): Promise<Lane | null> {
-    const { target, home, effort } = move;
+    const usable = this.presetCandidates(preset, host, catalog, from, this.threadPermissionMode(threadId)).filter((c) => c.usable);
+    const others = usable.filter((c) => !covers(c.lane, from) && this.laneCapacity(c.lane, threadId, priority ?? (s.default_priority as Priority), now, s, host, !!catalog).ok);
+    const pick = others.find((c) => c.lane.provider !== from.provider) ?? (otherHarness ? undefined : others[0]);
+    const target = pick ? await this.concreteLane(pick.lane) : null;
+    if (!target) return null;
     try {
-      await this.port.updateThread(threadId, target.provider, target.model, effort);
+      await this.port.updateThread(threadId, target.provider, target.model, preset.effort);
     } catch (err) {
       this.event('reroute_failed', { thread_id: threadId, priority: priority ?? undefined, detail: `to ${laneName(target)}: ${msg(err)}` });
       return null;
     }
-    this.db.prepare(`UPDATE thread_class SET provider = ?, model = ?, set_provider = ?, set_model = ? WHERE thread_id = ?`)
-      .run(target.provider, target.model, target.provider, target.model, threadId);
-    this.keepHome(threadId, home, target, since);
+    this.db.prepare(`UPDATE thread_class SET provider = ?, model = ? WHERE thread_id = ?`).run(target.provider, target.model, threadId);
+    this.keepHome(threadId, usable[0]!.lane, target, since);
     this.event('rerouted', { thread_id: threadId, priority: priority ?? undefined, detail: `${laneName(from)} → ${laneName(target)}: its turn failed on ${laneName(from)}` });
     return target;
   }
@@ -2480,15 +2367,11 @@ export class GovernorCore {
   /** Tell a failed subagent's parent, once per `key` (the thread until it works again, or a closed lane). */
   private async tellParent(threadId: string, words: string, now: number, key = threadId): Promise<void> {
     const parent = await this.port.threadParent?.(threadId).catch(() => null);
-    if (!parent || parent === threadId || this.manualStops.has(parent)) return;
-    const status = await this.port.threadStatus(parent).catch(() => null);
-    if (status !== 'active' && status !== 'idle') return;
+    if (!parent) return;
     const told = `${parent}|${key}`;
-    const mark = this.db.prepare('INSERT OR IGNORE INTO parent_told (key, at) VALUES (?, ?)');
-    if (!mark.run(told, now).changes) return;
+    if (!this.db.prepare(`INSERT OR IGNORE INTO parent_told (key, at) VALUES (?, ?)`).run(told, now).changes) return;
     try {
       await this.port.sendMessage(parent, `${REASON_PREFIX}: your subagent @thread:${threadId} failed: ${words}`);
-      if (key !== threadId) mark.run(`${parent}|${threadId}`, now);
     } catch (err) {
       this.db.prepare(`DELETE FROM parent_told WHERE key = ?`).run(told);
       this.log('warn', `telling ${parent} about the failed ${threadId} failed: ${msg(err)}`);
@@ -2512,8 +2395,6 @@ export class GovernorCore {
    * of the thread's status frees what an event would have.
    */
   private stalledStops = new Map<string, number>();
-  /** Only our own stop of this request may be followed by an automatic restart. */
-  private stallStopRequests = new Map<string, number>();
 
   /**
    * True when this idle or error ends the turn the governor stopped as stalled and the restarted
@@ -2544,7 +2425,6 @@ export class GovernorCore {
    * on a person's answer, on background work or on its machine is not stalled.
    */
   private async checkStalls(now: number, s: GovernorSettings, active: { lease: LeaseRow; grew: boolean }[]): Promise<void> {
-    for (const [request, at] of this.stallStopRequests) if (now - at > STALL_RECENT_MS) this.stallStopRequests.delete(request);
     if (!s.stall_enabled) {
       this.stallWatch.clear();
       return;
@@ -2634,10 +2514,9 @@ export class GovernorCore {
       this.db
         .prepare(`UPDATE recovery_attempts SET action = ?, detail = ?, due_at = ?, attempt = COALESCE(?, attempt) WHERE request_id = ?`)
         .run(action, detail, action === 'restart' ? now : null, attempt, key);
-    const escalate = async (detail: string) => {
+    const escalate = (detail: string) => {
       done('escalated', detail);
       this.event('stall_escalated', { policy_id: policyId, thread_id: id, priority, detail });
-      await this.tellParent(id, `Stalled. ${detail}. Check the thread and choose another lane.`, now);
     };
 
     if (priority === 1 && !director && !s.recovery_retry_interactive) {
@@ -2651,14 +2530,7 @@ export class GovernorCore {
         .prepare(`SELECT COUNT(*) AS n FROM recovery_attempts WHERE thread_id = ? AND failure = 'stall' AND action = 'restart' AND at >= ?`)
         .get(id, now - STALL_RESTART_WINDOW_MS) as { n: number }
     ).n;
-    // A zero limit means detect only. Check for a safe destination before stopping anything.
-    const atLimit = restarts >= s.stall_max_restarts;
-    const from = this.threadLane(id);
-    const movedRecently = this.db.prepare(`SELECT 1 FROM recovery_attempts WHERE thread_id = ? AND failure = 'stall'
-      AND action = 'restart' AND attempt > ? AND at >= ?`).get(id, s.stall_max_restarts, now - STALL_RESTART_WINDOW_MS);
-    const move = atLimit && s.stall_max_restarts > 0 && !movedRecently && from
-      ? await this.recoveryTarget(id, from, this.threadHost(id), priority, now, s, false) : null;
-    if (atLimit && !move) {
+    if (restarts >= s.stall_max_restarts) {
       return escalate(`not restarted: ${restarts} ${restarts === 1 ? 'restart' : 'restarts'} in the last 24 h (limit ${s.stall_max_restarts}); ${why}`);
     }
     if (policyIds.length) {
@@ -2680,14 +2552,9 @@ export class GovernorCore {
     } catch (err) {
       this.log('warn', `reading the turn request of ${id} failed: ${msg(err)}`);
     }
-    if (this.manualStops.has(id) || this.lease(id)?.acquired_at !== lease.acquired_at || await this.port.threadStatus(id).catch(() => null) !== 'active') {
-      return void done('superseded', 'the thread moved on');
-    }
-    if (asked) this.stallStopRequests.set(asked, now);
     try {
       await this.port.stopThread(id);
     } catch (err) {
-      if (asked) this.stallStopRequests.delete(asked);
       if (stopFailedBefore) return escalate(`stopping it failed twice (${msg(err)}); ${why}`);
       done('stop_failed', `${why}; stopping it failed (${msg(err)}), will try again`);
       this.event('stop_failed', { policy_id: policyId, thread_id: id, priority, detail: `stalled (${why}): ${msg(err)}; will try again` });
@@ -2700,50 +2567,33 @@ export class GovernorCore {
     if (held && held.acquired_at === lease.acquired_at) this.release(held, `stalled; stopped to restart (${why})`, false);
     this.stalledStops.set(id, now);
     this.stallWatch.delete(id);
-    const stopped = async () => {
-      const state = await this.port.threadStatus(id).catch(() => null);
-      return !this.manualStops.has(id) && (state === 'stopping' || state === 'idle' || state === 'error');
-    };
-    if (move && from) {
-      if (!(await stopped())) return void done('superseded', 'the thread moved on');
-      if (!(await this.applyRecoveryMove(id, from, priority, move, now))) return escalate(`stopped but could not move to ${laneName(move.target)}. ${why}`);
-    }
     const n = restarts + 1;
-    const limit = move ? n : s.stall_max_restarts;
     let goal: string | null = null;
     try {
       goal = await this.port.threadGoal(id);
     } catch (err) {
       this.log('warn', `reading the goal of ${id} failed: ${msg(err)}`);
     }
-    if (!(await stopped())) return void done('superseded', 'the thread moved on');
-    // A retry on the same harness replays the original model. A new message uses the new one.
-    let asMessage = move != null && move.target.provider === from?.provider;
-    let turnNote = 'sent as a message';
-    if (!asMessage) {
-      try {
-        const queued = await this.port.restartTurn(id, asked, now, `${REASON_PREFIX}: ${restartReason(n, limit, why, goal)}`);
-        if (!asked) turnNote = `its turn request couldn't be read, so Cloudroom picked turn ${queued ?? '(not reported)'}`;
-        else if (queued && queued !== asked) turnNote = `turn ${asked}, queued by Cloudroom as ${queued}`;
-        else turnNote = `turn ${asked}`;
-        if (asked && queued && queued !== asked) this.log('info', `${id}: asked to restart turn ${asked}, Cloudroom queued ${queued}`);
-      } catch (err) {
-        // Cloudroom wouldn't queue the stopped turn again: ask the thread to carry on instead.
-        this.log('warn', `queuing the stalled turn of ${id} again failed (${msg(err)}); sending a message instead`);
-        if (!(await stopped())) return void done('superseded', 'the thread moved on');
-        turnNote = msg(err);
-        asMessage = true;
-      }
-    }
-    if (asMessage) {
+    let asMessage = false;
+    let turnNote: string;
+    try {
+      const queued = await this.port.restartTurn(id, asked, now, `${REASON_PREFIX}: ${restartReason(n, s.stall_max_restarts, why, goal)}`);
+      if (!asked) turnNote = `its turn request couldn't be read, so Cloudroom picked turn ${queued ?? '(not reported)'}`;
+      else if (queued && queued !== asked) turnNote = `turn ${asked}, queued by Cloudroom as ${queued}`;
+      else turnNote = `turn ${asked}`;
+      if (asked && queued && queued !== asked) this.log('info', `${id}: asked to restart turn ${asked}, Cloudroom queued ${queued}`);
+    } catch (err) {
+      // Cloudroom wouldn't queue the stopped turn again: ask the thread to carry on instead.
+      this.log('warn', `queuing the stalled turn of ${id} again failed (${msg(err)}); sending a message instead`);
+      turnNote = 'sent as a message';
       try {
         await this.port.sendMessage(id, resumeMessage(why, goal));
-        turnNote = 'sent as a message';
-      } catch (err) {
-        return escalate(`stopped, but the restart couldn't be queued (${turnNote}; ${msg(err)}); ${why}`);
+        asMessage = true;
+      } catch (err2) {
+        return escalate(`stopped, but the restart couldn't be queued (${msg(err)}; ${msg(err2)}); ${why}`);
       }
     }
-    const detail = `${why}; stopped it${move ? `, moved to ${laneName(move.target)}` : ''} and queued restart ${n} of ${limit}${asMessage ? ' as a message' : ''}${goal ? ', restating its goal' : ''}`;
+    const detail = `${why}; stopped it and queued restart ${n} of ${s.stall_max_restarts}${asMessage ? ' as a message' : ''}${goal ? ', restating its goal' : ''}`;
     done('restart', `${detail}; ${turnNote}`, n);
     this.event('stall_restarted', { policy_id: policyId, thread_id: id, priority, detail: asked || asMessage ? detail : `${detail} (${turnNote})` });
   }
@@ -2770,8 +2620,6 @@ export class GovernorCore {
    * pause and another turn is its one try. Null: go ahead.
    */
   private providerBlock(lane: Lane, host: string | null, threadId: string, now: number, s: GovernorSettings): { reason: string; until: number; why: string } | null {
-    const unavailable = this.harnessHold(lane.provider, host, now, s);
-    if (unavailable) return { reason: unavailable, until: now + 60_000, why: unavailable };
     const closed = laneBlock(this.db, lane, host, now);
     if (closed) {
       const why = blockWords(closed, this.machines);
@@ -2846,7 +2694,7 @@ export class GovernorCore {
 
   /** A turn on the thread's provider ended normally: the provider works. */
   private providerWorks(threadId: string, startedAt: number): void {
-    this.db.prepare(`DELETE FROM parent_told WHERE substr(key, -length(?)) = ?`).run(`|${threadId}`, `|${threadId}`);
+    this.db.prepare(`DELETE FROM parent_told WHERE key LIKE ?`).run(`%|${threadId}`);
     const lane = this.threadLane(threadId);
     if (!lane) return;
     const { provider } = lane;
@@ -2993,7 +2841,6 @@ export class GovernorCore {
     await this.checkStalls(now, s, active);
 
     await this.finishUnhandled(now);
-    if (s.recovery_enabled) await this.reportSilentErrors(now);
     this.db.prepare(`DELETE FROM waiters WHERE last_asked_at < ?`).run(now - s.waiter_stale_ms);
     // A steer can start a held turn without a lease or another dispatch check.
     if (this.port.waiterState) {

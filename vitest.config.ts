@@ -5,6 +5,5 @@ export default defineConfig({
     include: ['test/**/*.test.ts', 'test/**/*.test.tsx'],
     testTimeout: 30_000,
     setupFiles: ['test/setup.ts'],
-    globalSetup: ['test/temp-folders.ts'],
   },
 });

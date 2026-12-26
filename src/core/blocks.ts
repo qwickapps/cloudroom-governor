@@ -8,7 +8,7 @@ import { accountWords, machineName, type MachineRef } from './machines.js';
 import type { Lane } from './policies.js';
 import type { DB } from './schema.js';
 
-export type BlockKind = 'signed-out' | 'model-gone' | 'quota-out' | 'missing';
+export type BlockKind = 'signed-out' | 'model-gone' | 'quota-out';
 
 /** '' as model or host stands for every model or every machine. */
 export interface LaneBlock {
@@ -40,7 +40,7 @@ export function laneBlocks(db: DB, now: number): LaneBlock[] {
  * were already running fail one after another, so a block still in force is left as it is.
  */
 export function closeLane(db: DB, kind: BlockKind, lane: Lane, host: string | null, account: string, now: number, until: (strikes: number) => number): LaneBlock {
-  const [model, hostId] = kind === 'quota-out' ? ['', ''] : [kind === 'missing' ? '' : lane.model ?? '', host ?? ''];
+  const [model, hostId] = kind === 'quota-out' ? ['', ''] : [lane.model ?? '', host ?? ''];
   const prev = db.prepare(`SELECT * FROM lane_blocks WHERE provider = ? AND model = ? AND host_id = ?`).get(lane.provider, model, hostId) as LaneBlock | undefined;
   if (prev && prev.kind === kind && prev.until > now) return prev;
   const strikes = (prev?.strikes ?? 0) + 1;
@@ -72,7 +72,6 @@ const day = (t: number) => new Date(t).toLocaleDateString('en-US', { month: 'sho
 export function blockWords(b: LaneBlock, machines: readonly MachineRef[] = []): string {
   const model = laneLabel({ provider: b.provider, model: b.model || null });
   if (b.kind === 'quota-out') return `${b.account.includes(':') ? accountWords(b.account) : providerLabel(b.provider)} is out of monthly quota until ${day(b.until)}`;
-  if (b.kind === 'missing') return `${providerLabel(b.provider)} could not launch on ${machineName(b.host_id, machines)} (ENOENT)`;
   if (b.kind === 'model-gone') return `${model} is gone, so it is left out until ${day(b.until)}`;
   return `${model} is signed out${b.host_id ? ` on ${machineName(b.host_id, machines)}` : ''}: sign in there and it is tried again by itself`;
 }

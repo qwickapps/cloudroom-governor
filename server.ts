@@ -33,7 +33,7 @@ import { fixForCode, loadErrorWords, machineNames, machineSummary, nameMachines,
 import { defaultModel, deletePreset, EFFORTS, getPreset, knownContext, laneFits, listPresets, presetLanes, PresetError, tagModel, upsertPreset, type CatalogModel } from './src/core/presets.js';
 import { windowWords } from './src/core/quota.js';
 import { STORE_MAX_AGE_MS, STORE_METHOD, STORE_PLUGIN, UsageSource } from './src/core/cloudroom-usage.js';
-import { MISSING_ACP, type FailedTurn } from './src/core/recovery.js';
+import type { FailedTurn } from './src/core/recovery.js';
 import type { OpenItem, TurnActivity } from './src/core/stall.js';
 import {
   coercePolicyInput,
@@ -43,8 +43,7 @@ import {
   PolicyError,
   upsertPolicy,
 } from './src/core/policies.js';
-import { migrationsFor } from './src/core/migration-order.js';
-import { type DB, seedPolicies, type SeedPolicy } from './src/core/schema.js';
+import { type DB, MIGRATIONS, seedPolicies, type SeedPolicy } from './src/core/schema.js';
 import { DEFAULT_SETTINGS, getSettings, parseSettingValue, SETTING_KEYS, SettingsError, updateSettings } from './src/core/settings.js';
 import { snapshot } from './src/core/stats.js';
 import { PRIORITY_LABELS, ROLES, type Priority, type Role } from './src/core/types.js';
@@ -293,16 +292,14 @@ export function sdkPort(bb: RoomPluginApi, clock: Clock = systemClock, readRoom:
     async threadStatus(threadId) {
       try {
         const t = await bb.sdk.threads.get({ threadId });
-        return t.archivedAt != null || t.deletedAt != null ? null : t.status;
+        return t.archivedAt || t.deletedAt ? null : t.status;
       } catch (err) {
         if (/\b404\b|not.?found/i.test(msg(err))) return null;
         throw err;
       }
     },
     async threadParent(threadId) {
-      const t = await bb.sdk.threads.get({ threadId, signal: AbortSignal.timeout(4000) });
-      if (t.archivedAt != null || t.deletedAt != null || !t.parentThreadId || await manuallyStopped(bb, t.parentThreadId)) return null;
-      return t.parentThreadId;
+      return (await bb.sdk.threads.get({ threadId })).parentThreadId ?? null;
     },
     async waiterState(threadId) {
       return bb.sdk.threads.get({ threadId, signal: AbortSignal.timeout(4_000) });
@@ -328,8 +325,7 @@ export function sdkPort(bb: RoomPluginApi, clock: Clock = systemClock, readRoom:
     },
     async providers(hostId) {
       const r = (await bb.sdk.system.providerStates(hostId ? { hostId } : undefined)) as { providers?: { providerId: string; status: string }[] };
-      if (!Array.isArray(r.providers)) throw new Error('provider states unavailable');
-      return r.providers.filter((p) => p.status === 'ready').map((p) => p.providerId);
+      return (r.providers ?? []).filter((p) => p.status === 'ready').map((p) => p.providerId);
     },
     async providerInfo() {
       const list = (await bb.sdk.providers.list()) as {
@@ -364,12 +360,7 @@ export function sdkPort(bb: RoomPluginApi, clock: Clock = systemClock, readRoom:
     },
     async updateThread(threadId, providerId, model, effort) {
       if (!model) throw new Error(`no model to pick on ${providerId}`);
-      let current = await bb.sdk.threads.get({ threadId });
-      if (current.status === 'stopping') {
-        await bb.sdk.threads.wait({ threadId, status: 'idle', timeoutMs: 4000 });
-        current = await bb.sdk.threads.get({ threadId });
-      }
-      if (current.archivedAt != null || current.deletedAt != null || current.status === 'stopping') throw new Error('thread is gone or still stopping');
+      const current = (await bb.sdk.threads.get({ threadId })) as { providerId?: string | null; status?: string | null };
       // A thread whose first turn hasn't run yet (pending) can't be switched at all: Cloudroom answers
       // 409 "Wait until the agent finishes, then switch" for as long as its first message waits, so
       // asking only fills the log (rupa, Dec 24: every few seconds for three held cards). Say so here.
@@ -391,28 +382,8 @@ export function sdkPort(bb: RoomPluginApi, clock: Clock = systemClock, readRoom:
         ...(sameHarness ? { idleSessionOnly: true, resend: false } : {}),
       } as Parameters<typeof bb.sdk.threads.update>[0]);
     },
-    async listThreads(status) {
-      if (!status) return bb.sdk.threads.list({ archived: false, sort: 'updated', limit: 500 });
-      // A busy fleet can have more than 500 newer, healthy threads.
-      const errors: ListedThread[] = [];
-      let beforeId: string | undefined;
-      for (;;) {
-        const page = await bb.sdk.threads.list({ archived: false, hasParent: true, includeHidden: true, status, sort: 'id', beforeId, limit: 500, signal: AbortSignal.timeout(4000) });
-        errors.push(...page);
-        const last = page.at(-1)?.id;
-        if (page.length < 500 || !last || last === beforeId) return errors;
-        beforeId = last;
-      }
-    },
-    async recoveryPending(threadId) {
-      const signal = AbortSignal.timeout(4000);
-      const t = await bb.sdk.threads.get({ threadId, signal });
-      if (t.archivedAt != null || t.deletedAt != null || t.status !== 'error' || t.dispatchingMessageCount) return true;
-      if (t.queuedMessageCount) {
-        const queue = await bb.sdk.threads.queuedMessages.list({ threadId, signal });
-        if (queue.some(q => q.pausedByStop || q.payload.kind === 'retry')) return true;
-      }
-      return await manuallyStopped(bb, threadId);
+    async listThreads() {
+      return (await bb.sdk.threads.list({ archived: false, sort: 'updated', limit: 500 } as Parameters<typeof bb.sdk.threads.list>[0])) as unknown as ListedThread[];
     },
     async threadCatalog(threadId, providers, hostId) {
       const signal = AbortSignal.timeout(5000);
@@ -467,8 +438,6 @@ export function sdkPort(bb: RoomPluginApi, clock: Clock = systemClock, readRoom:
       await bb.experimental_hooks.recheck('message.dispatch');
     },
     async retryTurn(threadId, turnRequestId, sendAt, reason) {
-      const t = await bb.sdk.threads.get({ threadId, signal: AbortSignal.timeout(4000) });
-      if (t.archivedAt != null || t.deletedAt != null || t.status !== 'error' || await manuallyStopped(bb, threadId)) throw new Error('thread no longer failed or was stopped');
       await bb.sdk.threads.retry({ threadId, turnRequestId, sendAt, reason });
     },
     async compactThread(threadId) {
@@ -660,40 +629,19 @@ export function goalFrom(row: unknown): string | null {
 }
 
 /** The error a failed thread shows, from its newest events (turn.failed carries no words), or null. */
-async function failureDetails(bb: RoomPluginApi, threadId: string): Promise<Pick<FailedTurn, 'text' | 'failedAt'>> {
+export async function failureText(bb: RoomPluginApi, threadId: string): Promise<string | null> {
   try {
-    const [last] = (await bb.sdk.threads.events.list({ threadId, types: ['system/error', 'provider/error', 'client/turn/rejected', 'client/turn/requested'], order: 'desc', limit: '1', signal: AbortSignal.timeout(4000) })) as {
+    const [last] = (await bb.sdk.threads.events.list({ threadId, types: ['system/error', 'provider/error', 'client/turn/requested'], order: 'desc', limit: '1' })) as {
       type: string;
-      createdAt?: number;
       data?: { message?: string; detail?: string };
     }[];
-    if (last?.type && last.type !== 'client/turn/requested') {
-      const { message, detail } = last.data ?? {};
-      return { text: [message, detail].filter(Boolean).join(': ') || null, failedAt: last.createdAt };
-    }
+    if (!last || last.type === 'client/turn/requested') return null; // the newest turn left no error of its own
+    const { message, detail } = last.data ?? {};
+    if (last.type === 'provider/error') return detail || message || null;
+    return [message, detail].filter(Boolean).join(': ') || null;
   } catch {
-    // No error words. Use the last activity time for the age guard.
+    return null;
   }
-  const t = await bb.sdk.threads.get({ threadId, signal: AbortSignal.timeout(4000) });
-  return { text: null, failedAt: t.lastActivityAt ?? t.updatedAt };
-}
-
-export async function failureText(bb: RoomPluginApi, threadId: string): Promise<string | null> {
-  return failureDetails(bb, threadId).then(f => f.text ?? null, () => null);
-}
-
-async function hasStarted(bb: RoomPluginApi, threadId: string): Promise<boolean> {
-  const rows = await bb.sdk.threads.events.list({ threadId, types: ['thread/started', 'turn/started'], order: 'desc', limit: '1', signal: AbortSignal.timeout(4000) });
-  return rows.length > 0;
-}
-
-async function manuallyStopped(bb: RoomPluginApi, threadId: string): Promise<boolean> {
-  const [last] = await bb.sdk.threads.events.list({ threadId, types: ['system/thread/interrupted', 'client/turn/requested'], order: 'desc', limit: '1', signal: AbortSignal.timeout(4000) });
-  return last?.type === 'system/thread/interrupted' && (last.data as { reason?: string }).reason === 'manual-stop';
-}
-
-function isQuotaReply(text: string | null | undefined): boolean {
-  return /^Error: You have exceeded your monthly quota( \(Request ID: [^)]*\))?\.?$/.test(text?.trim() ?? '');
 }
 
 /** The newest turn's reply, when all it says is the provider's quota error (GitHub Copilot ends such a turn as completed); else null. */
@@ -708,7 +656,7 @@ export async function quotaReplyId(bb: RoomPluginApi, threadId: string): Promise
     for (const e of rows) {
       if (e.type === 'client/turn/requested') return null;
       if (e.data?.item?.type !== 'agentMessage') continue;
-      return isQuotaReply(e.data.item.text) ? String(e.id ?? `${threadId}:${e.seq}`) : null;
+      return /^Error: You have exceeded your monthly quota( \(Request ID: [^)]*\))?\.?$/.test(e.data.item.text?.trim() ?? '') ? String(e.id ?? `${threadId}:${e.seq}`) : null;
     }
     return null;
   } catch {
@@ -968,7 +916,7 @@ export function createPlugin(options: PluginOptions = {}) {
   return async function plugin(bb: RoomPluginApi): Promise<void> {
     const clock = options.clock ?? systemClock;
     const db = bb.storage.database();
-    bb.storage.migrate(db, migrationsFor(db));
+    bb.storage.migrate(db, MIGRATIONS);
     seedPolicies(db, clock.now(), options.seedPolicies);
     options.seed?.(db);
     const port = boundPort(options.port ? options.port(bb) : sdkPort(bb, clock, options.hostRoom));
@@ -1136,44 +1084,19 @@ export function createPlugin(options: PluginOptions = {}) {
     };
     const idle = ended('thread idle');
     bb.events.on('thread.idle', async (event) => {
-      // A quota-only reply must neither count as a completion nor reopen the provider.
-      if (event.thread.providerId !== 'acp-gh-copilot') return idle(event);
-      const reply = await quotaReplyId(bb, event.thread.id)
-        ?? (isQuotaReply(event.lastAssistantText) ? `${event.thread.id}:${event.thread.updatedAt}` : null);
-      if (!reply) return idle(event);
-      await ended('quota exceeded')(event);
+      await idle(event);
+      // Only Copilot is known to answer an empty quota with a normal reply.
+      if ((event.thread as { providerId?: string }).providerId !== 'acp-gh-copilot') return;
+      const reply = await quotaReplyId(bb, event.thread.id);
+      if (!reply) return;
       try {
-        await core.quotaReply(event.thread.id, reply, event.thread.lastActivityAt ?? event.thread.updatedAt);
+        await core.quotaReply(event.thread.id, reply);
         changed();
       } catch (err) {
         bb.log.warn(`handling the quota reply on ${event.thread.id} failed: ${msg(err)}`);
       }
     });
-    const failed = ended('thread failed');
-    // A first thread.start can fail before Cloudroom has a turn to emit turn.failed for.
-    bb.events.on('thread.failed', async event => {
-      await failed(event);
-      if (!event.error || !MISSING_ACP.test(event.error)) return;
-      const threadId = event.thread.id;
-      const failedAt = event.thread.lastActivityAt ?? event.thread.updatedAt;
-      try {
-        // Never retry a request from a previous, completed turn when the launch left no request.
-        const [last] = await bb.sdk.threads.events.list({
-          threadId, types: ['client/turn/requested', 'turn/completed', 'system/thread/interrupted'],
-          order: 'desc', limit: '1', signal: AbortSignal.timeout(4000),
-        });
-        const request = last?.data as { requestId?: string; retryAttempt?: number; reason?: string; target?: { kind?: string } } | undefined;
-        if (last?.type === 'system/thread/interrupted' && request?.reason === 'manual-stop') return;
-        const requestId = last?.type === 'client/turn/requested' && request?.target?.kind === 'thread-start' ? request.requestId : null;
-        await core.turnFailed({
-          threadId, failedAt, requestId: requestId ?? `launch:${threadId}:${failedAt}`, noRequest: !requestId, text: event.error,
-          threadStarted: await hasStarted(bb, threadId).catch(() => false), inputAccepted: false, attemptNumber: request?.retryAttempt ?? 1,
-          category: null, httpStatus: null, interruptionReason: null, turnStartedBeforeBoot: false,
-        });
-      } catch (err) {
-        bb.log.warn(`checking the failed launch of ${threadId} failed: ${msg(err)}`);
-      }
-    });
+    bb.events.on('thread.failed', ended('thread failed'));
     bb.events.on('thread.archived', ended('thread archived', true));
     bb.events.on('thread.deleted', ended('thread deleted', true, true));
     bb.events.on('message.cancelled', ({ entry }) => {
@@ -1186,11 +1109,7 @@ export function createPlugin(options: PluginOptions = {}) {
     bb.events.on('turn.failed', async (event) => {
       const windows = (event.rateLimits?.windows ?? []).map((w) => ({ status: (w.status as string | undefined) ?? null, resetsAtMs: w.resetsAtMs ?? null }));
       try {
-        const failure = { ...failedTurn(event), ...await failureDetails(bb, event.threadId) };
-        if (!failure.inputAccepted && MISSING_ACP.test(failure.text ?? '')) {
-          failure.threadStarted = await hasStarted(bb, event.threadId).catch(() => false);
-        }
-        await core.turnFailed(failure, windows);
+        await core.turnFailed({ ...failedTurn(event), text: await failureText(bb, event.threadId) }, windows);
       } catch (err) {
         bb.log.warn(`handling the failed turn on ${event.threadId} failed: ${msg(err)}`);
       }

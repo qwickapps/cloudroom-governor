@@ -150,7 +150,7 @@ export interface GovernorSettings {
   stall_enabled: boolean;
   /** A running turn with no new items, output or token use for this long is stalled. */
   stall_after_ms: number;
-  /** Ordinary stall restarts in 24 hours before one final move and restart. Zero means detection only. */
+  /** Most restarts of one thread's stalled turns in 24 hours; past it, the stall is left for a person. */
   stall_max_restarts: number;
   /** While a step (a tool call, a command) is still running, the turn is stalled only after this long with no progress. */
   stall_open_item_ms: number;

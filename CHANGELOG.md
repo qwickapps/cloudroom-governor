@@ -1,15 +1,5 @@
 # Changelog
 
-## 1.2.3
-
-- **A failed thread gets a follow-up.** If a thread stays in error for ten minutes without a retry or a move, Optimus alerts its parent once, even when no failure event arrived. A stalled thread that exhausts its restarts gets one move to an eligible preset model or a parent alert.
-- **Starts check the right computer.** When a fresh check says the harness is unavailable, the hold names a computer where it is ready. A missing ACP executable closes that harness on that computer. A locked ACP database gets retries after two and ten minutes, switching harnesses for the second when possible.
-- **Recovery respects project routes and spending caps.** Moves skip barred lanes and record the model actually set. Copilot monthly quota errors no longer count as completed work.
-
-## 1.2.2
-
-- An install made from main and one made from the rupa branch recorded their storage steps in a different order. Both now start and get every table.
-
 ## 1.2.1
 
 - The background provider check now has 30 seconds instead of the 4 meant for starting a thread, and asks each computer by itself, so one slow laptop no longer blanks every provider. The last good lists are kept through a restart, and the page says which computer did not answer and how old its lists are.
