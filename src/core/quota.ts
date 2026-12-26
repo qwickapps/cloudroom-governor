@@ -181,7 +181,7 @@ export interface FellWindow {
  * `declared`: the person has said this account's usage reset was used a moment ago, so a fall inside a window is accepted at once instead of
  * waiting for three matching reads.
  */
-export function recordQuota(db: DB, provider: string, reading: QuotaReading, now: number, s: GovernorSettings, declared = false): { burn: number; day: AccountDay | null; dropped: string[]; fell: FellWindow[] } {
+export function recordQuota(db: DB, provider: string, reading: QuotaReading, now: number, s: GovernorSettings, declared = false, held = false): { burn: number; day: AccountDay | null; dropped: string[]; fell: FellWindow[] } {
   // Windows whose use fell within the same window, confirmed: a usage reset was used.
   const dropped: string[] = [];
   const fell: FellWindow[] = [];
@@ -231,13 +231,22 @@ export function recordQuota(db: DB, provider: string, reading: QuotaReading, now
         latch_p2_count: 0,
         model: null,
       };
-      const sameWindow = st.accepted_resets_at === w.resetsAt || (st.accepted_resets_at !== null && w.resetsAt !== null && w.resetsAt <= st.accepted_resets_at);
+      // Only a known later deadline proves a rollover. Losing the deadline proves nothing.
+      const rollover = st.accepted_resets_at !== null && w.resetsAt !== null && w.resetsAt > st.accepted_resets_at;
       let accept = true;
-      if (st.accepted_pct !== null && sameWindow && w.usedPercent < st.accepted_pct - s.drop_confirm_points) {
+      if (st.accepted_pct !== null && !rollover && w.usedPercent < st.accepted_pct - s.drop_confirm_points) {
         const matches = st.pending_pct !== null && Math.abs(st.pending_pct - w.usedPercent) <= 1;
-        st.pending_count = matches ? st.pending_count + 1 : 1;
-        st.pending_pct = w.usedPercent;
-        accept = declared || st.pending_count >= 3;
+        // While rate limited, polls of the same cached percentage are one observation.
+        if (held && w.resetsAt === null) {
+          st.pending_count = 0;
+          st.pending_pct = null;
+          accept = false;
+        } else {
+          if (!matches) st.pending_count = 1;
+          else if (!held || st.pending_pct !== w.usedPercent) st.pending_count++;
+          st.pending_pct = w.usedPercent;
+          accept = declared || st.pending_count >= 3;
+        }
         if (accept) dropped.push(w.label);
       }
       if (accept) {
@@ -245,7 +254,7 @@ export function recordQuota(db: DB, provider: string, reading: QuotaReading, now
           fell.push({ label: w.label, from: st.accepted_pct, to: w.usedPercent, prevResetsAt: st.accepted_resets_at, resetsAt: w.resetsAt, model: w.model ?? null });
         }
         // A new window (later reset) starts with no pace hold.
-        if (st.accepted_resets_at !== null && w.resetsAt !== null && w.resetsAt > st.accepted_resets_at) {
+        if (rollover) {
           st.latch_p3 = st.latch_p3_count = st.latch_p2 = st.latch_p2_count = 0;
         }
         st.accepted_pct = w.usedPercent;

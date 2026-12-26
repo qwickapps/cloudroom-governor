@@ -41,6 +41,21 @@ describe('resets.used', () => {
     expect(((await t.rpc('settings.get', null)) as Settings).settings.usage_resets[0]!.usedAt).not.toBeNull();
   });
 
+  it('a repeated use of the same reset leaves its timestamp and poll count unchanged', async () => {
+    const t = await load();
+    await t.rpc('resets.add', { account: 'claude-code', expiresAt: t.clock.t + 20 * 86_400_000, note: null });
+    const reset = async () => ((await t.rpc('settings.get', null)) as Settings).settings.usage_resets[0]!;
+    const { id } = await reset();
+    await t.rpc('resets.used', { id });
+    const first = await reset();
+    expect(first.usedAt).toBe(t.clock.t);
+    const reads = t.reads();
+    t.clock.advance(16 * 60_000);
+    await t.rpc('resets.used', { id });
+    expect(await reset()).toEqual(first);
+    expect(t.reads()).toBe(reads);
+  });
+
   it('an expiry no date can show is refused, not thrown at a RangeError', async () => {
     const t = await load();
     expect(await t.rpc('resets.add', { account: 'claude-code', expiresAt: 1e20, note: null })).toMatchObject({ ok: false, error: expect.stringMatching(/too far away/) });

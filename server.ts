@@ -1147,6 +1147,8 @@ export function createPlugin(options: PluginOptions = {}) {
         const list = getSettings(db).usage_resets;
         const r = list.find((x) => x.id === id);
         if (!r) return { ok: false, error: 'no such reset' };
+        if (r.usedAt !== null) return { ok: true, error: null };
+        if (r.expiresAt <= core.clock.now()) return { ok: false, error: 'That reset has expired.' };
         await fromPage(`Usage reset for ${r.account} used`, [{ kind: 'settings', patch: { usage_resets: list.map((x) => (x.id === id ? { ...x, usedAt: core.clock.now() } : x)) } }]);
         // Read the account again now, not at the next 5-minute poll: the reset is what the person just did.
         core.noteResetDeclared(r.account);

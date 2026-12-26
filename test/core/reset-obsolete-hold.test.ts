@@ -12,7 +12,7 @@ const DAY = 24 * HOUR;
 const cl = (id: string, o = {}) => input(id, { providerId: 'claude-code', model: 'claude-x', parentThreadId: 'lead', ...o });
 /** A person's own thread (P1): the pace line holds agent work at the start of a fresh window, and this test is about the provider hold. */
 const cl1 = (id: string) => input(id, { providerId: 'claude-code', model: 'claude-x' });
-const read = (session: number, sessionEnd: number, weekly: number, weekEnd: number): QuotaReading => ({
+const read = (session: number, sessionEnd: number | null, weekly: number, weekEnd: number): Extract<QuotaReading, { status: 'ok' }> => ({
   status: 'ok',
   windows: [
     { label: '5h', usedPercent: session, resetsAt: sessionEnd },
@@ -291,7 +291,12 @@ describe('guards found in review of 01052ee', () => {
     await core.pollQuotas(clock.t, undefined, true);
     upsertPolicy(db, { id: 'claude-y', provider: 'claude-code', model_pattern: 'claude-y*', quota_provider: 'claude-code', max_concurrent: 4 } as never, clock.t);
     upsertPolicy(db, { id: 'claude-xs', provider: 'claude-code', model_pattern: 'claude-x*', quota_provider: 'claude-code', max_concurrent: 4 } as never, clock.t);
-    for (const id of ['claude-y', 'claude-xs']) db.prepare(`INSERT OR REPLACE INTO model_state (policy_id, provider_hold_until, provider_hold_reason) VALUES (?, ?, 'rate limited')`).run(id, end);
+    for (const model of ['claude-y', 'claude-x']) {
+      await core.decide(cl(model, { model }));
+      core.rateLimited(model, [{ status: 'blocked', resetsAtMs: end }]);
+    }
+    expect(holdUntil(db, 'claude-xs')).toBe(end);
+    expect(holdUntil(db, 'claude-y')).toBe(end);
     clock.advance(MIN);
     declare(db, clock.t, core);
     cloud.quota.set('claude-code', reading(0, clock.t + 4.5 * HOUR)); // claude-x's own 5h window reset
@@ -304,11 +309,117 @@ describe('guards found in review of 01052ee', () => {
     const t = await morning();
     for (let i = 0; i < 3; i++) {
       t.clock.advance(MIN);
-      t.cloud.quota.set('claude-code', read(0, t.sessionEnd, 46, t.weekEnd)); // the same window emptied (as a reset inside it)
+      t.cloud.quota.set('claude-code', read(i / 2, t.sessionEnd, 46, t.weekEnd)); // distinct observations within one point
       await t.core.pollQuotas(t.clock.t, undefined, true);
       if (i < 2) expect(holdUntil(t.db)).toBe(t.sessionEnd); // still waiting for confirmation
     }
     expect(holdUntil(t.db)).toBe(0);
     expect(events(t.db, 'provider_hold_lifted')).toHaveLength(1);
+  });
+});
+
+describe('a reset must explain the hold it releases', () => {
+  it('keeps the hold from a different account using the same policy on another machine', async () => {
+    const { core, cloud, clock, db } = setup();
+    updateSettings(db, { reroute_enabled: false, pace_line_enabled: false });
+    const end = clock.t + 18 * MIN;
+    const week = clock.t + 3 * DAY;
+    const remote = { ...read(95, end, 46, week), account: 'remote@example.org' };
+    expect((await core.decide(cl('remote', { hostId: 'host_x' }))).action).toBe('proceed');
+    cloud.hostQuota.set('host_x', new Map([['claude-code', remote]]));
+    cloud.quota.set('claude-code', { ...read(95, end, 46, week), account: 'local@example.org' });
+    await core.pollQuotas(clock.t, undefined, true);
+    expect(core.accountOf(listPolicies(db).find((p) => p.id === 'claude-code')!, 'host_x')).toBe('claude-code:remote@example.org');
+    core.rateLimited('remote', [{ status: 'blocked', resetsAtMs: end }]);
+    expect(holdUntil(db)).toBe(end);
+    clock.advance(MIN);
+    declare(db, clock.t, core);
+    cloud.quota.set('claude-code', { ...read(0, end, 1, week), account: 'local@example.org' });
+    await core.pollQuotas(clock.t, undefined, true);
+    expect(holdUntil(db)).toBe(end);
+  });
+
+  it('keeps a fallback throttle even when its deadline equals the reset time', async () => {
+    const t = await morning();
+    updateSettings(t.db, { rate_limit_hold_ms: t.sessionEnd - t.clock.t });
+    t.core.rateLimited('t', [{ status: 'blocked', resetsAtMs: null }]);
+    t.clock.advance(MIN);
+    declare(t.db, t.clock.t, t.core);
+    t.cloud.quota.set('claude-code', read(0, t.sessionEnd, 1, t.weekEnd));
+    await t.core.pollQuotas(t.clock.t, undefined, true);
+    expect(holdUntil(t.db)).toBe(t.sessionEnd);
+  });
+
+  it('keeps the earlier blocked window when only the later one resets', async () => {
+    const t = await morning();
+    t.core.rateLimited('t', [
+      { status: 'blocked', resetsAtMs: t.sessionEnd },
+      { status: 'blocked', resetsAtMs: t.weekEnd },
+    ]);
+    expect(holdUntil(t.db)).toBe(t.weekEnd);
+    t.clock.advance(MIN);
+    t.cloud.quota.set('claude-code', read(95, t.sessionEnd, 96, t.weekEnd));
+    await t.core.pollQuotas(t.clock.t, undefined, true);
+    t.clock.advance(MIN);
+    declare(t.db, t.clock.t, t.core);
+    t.cloud.quota.set('claude-code', read(95, t.sessionEnd, 1, t.weekEnd));
+    await t.core.pollQuotas(t.clock.t, undefined, true);
+    expect(holdUntil(t.db)).toBeGreaterThanOrEqual(t.sessionEnd);
+  });
+
+  it('a single zero with no reset time cannot prove a window rolled over', async () => {
+    const t = await morning();
+    t.clock.advance(MIN);
+    t.cloud.quota.set('claude-code', read(0, null, 46, t.weekEnd));
+    await t.core.pollQuotas(t.clock.t, undefined, true);
+    expect(holdUntil(t.db)).toBe(t.sessionEnd);
+    expect(t.db.prepare("SELECT accepted_pct FROM quota_window_state WHERE label = '5h'").get()).toEqual({ accepted_pct: 95 });
+  });
+
+  it('three polls of a cached low snapshot cannot clear a new throttle after a stale rise', async () => {
+    const t = await morning();
+    const low = read(0, t.sessionEnd, 1, t.weekEnd);
+    t.clock.advance(MIN);
+    declare(t.db, t.clock.t, t.core);
+    t.cloud.quota.set('claude-code', low);
+    await t.core.pollQuotas(t.clock.t, undefined, true);
+    expect(holdUntil(t.db)).toBe(0);
+    t.clock.advance(MIN);
+    t.core.rateLimited('t', [{ status: 'blocked', resetsAtMs: t.sessionEnd }]);
+    t.cloud.quota.set('claude-code', read(95, t.sessionEnd, 1, t.weekEnd));
+    await t.core.pollQuotas(t.clock.t, undefined, true);
+    for (let i = 0; i < 3; i++) {
+      t.clock.advance(MIN);
+      t.cloud.quota.set('claude-code', structuredClone(low));
+      await t.core.pollQuotas(t.clock.t, undefined, true);
+    }
+    expect(holdUntil(t.db)).toBe(t.sessionEnd);
+    expect(events(t.db, 'provider_hold_lifted')).toHaveLength(1);
+    expect(t.db.prepare("SELECT accepted_pct FROM quota_window_state WHERE label = '5h'").get()).toEqual({ accepted_pct: 95 });
+  });
+
+  it('a cached zero cannot confirm even the original near-limit hold', async () => {
+    const t = await morning();
+    for (let i = 0; i < 4; i++) {
+      t.clock.advance(MIN);
+      t.cloud.quota.set('claude-code', read(0, t.sessionEnd, 46, t.weekEnd));
+      await t.core.pollQuotas(t.clock.t, undefined, true);
+    }
+    expect(holdUntil(t.db)).toBe(t.sessionEnd);
+    expect(t.db.prepare("SELECT pending_count FROM quota_window_state WHERE label = '5h'").get()).toEqual({ pending_count: 1 });
+  });
+
+  it('a session reset preserves the weekly hard stop inside its resume gap', async () => {
+    const t = await morning();
+    const level = () => t.db.prepare("SELECT level FROM budget_levels WHERE policy_id = 'claude-code'").get();
+    t.clock.advance(MIN);
+    t.cloud.quota.set('claude-code', read(95, t.sessionEnd, 99, t.weekEnd));
+    await t.core.pollQuotas(t.clock.t, undefined, true);
+    expect(level()).toEqual({ level: 4 });
+    t.clock.advance(MIN);
+    declare(t.db, t.clock.t, t.core);
+    t.cloud.quota.set('claude-code', read(0, t.sessionEnd, 97, t.weekEnd));
+    await t.core.pollQuotas(t.clock.t, undefined, true);
+    expect(level()).toEqual({ level: 4 });
   });
 });
