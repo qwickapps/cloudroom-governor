@@ -650,21 +650,20 @@ export class GovernorCore {
 
     const host = input.hostId ?? null;
     if (host && !this.knownHosts.has(host)) this.pollSoon = true; // read this machine's accounts on the next tick
+    const askKey = `${input.providerId}|${input.model ?? ''}`;
+    const queued = this.db.prepare(`SELECT queued_ask, queued_at FROM thread_class WHERE thread_id = ?`).get(input.threadId) as { queued_ask: string | null; queued_at: number | null } | undefined;
+    const waiter = this.touchWaiter(input.threadId, primary.id, priority, cls.role, now);
+    if (queued && queued.queued_ask !== askKey) this.db.prepare(`UPDATE thread_class SET queued_ask = ?, queued_at = ? WHERE thread_id = ?`).run(askKey, now, input.threadId);
     // A machine short of memory or CPU takes no new agent work, whatever the account or a usage
     // reset allows. A person's own message and urgent work still start; nothing running stops.
     const busy = settings.room_guard ? this.busyHosts.get(host ?? '') : undefined;
     if (busy && priority > 0 && !input.fromComposer && input.initiator !== 'user') {
-      const waiter = this.touchWaiter(input.threadId, primary.id, priority, cls.role, now);
       return this.hold(waiter, `${this.roomName(host ?? '')} is short of room (${busy.why}); ${ROOM_WAIT}`, now + ROOM_CHECK_MS, now);
     }
     const checks = policies.map((policy) => {
       const load = this.load(policy, now, settings, host);
       return { policy, load, adm: admit(policy, load, now) };
     });
-    const askKey = `${input.providerId}|${input.model ?? ''}`;
-    const queued = this.db.prepare(`SELECT queued_ask, queued_at FROM thread_class WHERE thread_id = ?`).get(input.threadId) as { queued_ask: string | null; queued_at: number | null } | undefined;
-    const waiter = this.touchWaiter(input.threadId, primary.id, priority, cls.role, now);
-    if (queued && queued.queued_ask !== askKey) this.db.prepare(`UPDATE thread_class SET queued_ask = ?, queued_at = ? WHERE thread_id = ?`).run(askKey, now, input.threadId);
     const blocking = checks.filter((c) => !allows(c.adm, priority));
 
     // Agent work (not a message a person sent) is held to its share of each account per day,
@@ -889,6 +888,7 @@ export class GovernorCore {
     const now = this.clock.now();
     this.db.transaction(() => {
       this.restoreSeen(threadId, now);
+      if (this.threadPreset(threadId) !== presetId) this.db.prepare(`DELETE FROM reroute_guard WHERE thread_id = ?`).run(threadId);
       this.db
         .prepare(
           `INSERT INTO thread_class (thread_id, policy_id, priority, role, source, first_seen_at, preset) VALUES (?, NULL, ?, 'worker', '${UNCLASSIFIED}', ?, ?)
@@ -1256,18 +1256,18 @@ export class GovernorCore {
     const current: Lane = { provider: input.providerId, model: input.model };
     const catalog = await this.catalogForPreset(input.threadId, preset, host);
     const candidates = this.presetCandidates(preset, host, catalog, current, input.permissionMode ?? null, input.threadId);
-    if (catalog && !catalog.get(current.provider)?.length && candidates.some(c => covers(c.lane, current))) return null;
     const cands = candidates.filter(c => c.usable && this.routeAllows(input, c.lane) && this.keyAllows(input, c.lane, now, s));
     // An unpinned message asking for a lane the preset does not list may only start once a verified, eligible preset lane exists to
     // move its thread to. A failed, empty or partial model list is missing data, never permission to run on the lane it asked for:
     // it is held outside the queue (nobody waits behind it) and asked again, with the reason and the time. (A live thread that started
     // on its requested lane with no refusal on record is consistent with this path; its cause is unconfirmed.)
     const offPreset = !candidates.some((c) => covers(c.lane, current));
+    const here = cands.find((c) => covers(c.lane, current));
     const guard = this.db.prepare(`SELECT * FROM reroute_guard WHERE thread_id = ?`).get(input.threadId) as { target: string; count: number; stuck: number; reason: string | null; next_at: number | null } | undefined;
     // Check before an outage or a no-room wait can overwrite the move.
-    // A listed request still takes its usual capacity, route and key checks.
+    // Only a usable listed model can take its normal admission checks after a move.
     if (guard?.reason === 'moved') {
-      if (!offPreset) return null;
+      if (here) return null;
       const count = guard.count + 1;
       const delay = [5_000, 15_000, 60_000, 300_000][Math.min(count - 2, 3)]!;
       const [provider, ...model] = guard.target.split(':');
@@ -1278,6 +1278,7 @@ export class GovernorCore {
       if (count >= 3 && !guard.stuck) this.event('reroute_stuck', { thread_id: input.threadId, priority, detail: reason });
       return this.hold(waiter, reason, now + delay, now, true);
     }
+    if (!offPreset && catalog && !catalog.get(current.provider)?.length) return null;
     const busyReason = (retryAt: number) =>
       `remove it and send it again: ${laneName(current)} is not on its ${preset.name} preset. Cloudroom will not switch a thread while its turn is pending or running. Retry at ${new Date(retryAt).toISOString().slice(11, 19)} UTC`;
     const waitOutside = (reason: string, sendAt: number): Decision => this.hold(waiter, reason, sendAt, now, true);
@@ -1304,7 +1305,6 @@ export class GovernorCore {
     const own = cands.filter((c) => !c.stepDown);
     const first = (own[0] ?? cands[0])!.lane;
     const has = (l: Lane) => this.laneCapacity(l, input.threadId, priority, now, s, host, !!catalog).ok;
-    const here = cands.find((c) => covers(c.lane, current));
     const capacityHold = checks.some((c) => {
       if (c.load.degraded) return false;
       const k = holdKindFor(c.adm, priority);
@@ -1918,7 +1918,10 @@ export class GovernorCore {
 
   /** A message the governor held was cancelled by the user before it ran. */
   messageCancelled(threadId: string): void {
-    this.removeWaiter(threadId);
+    this.db.transaction(() => {
+      this.removeWaiter(threadId);
+      this.db.prepare(`DELETE FROM reroute_guard WHERE thread_id = ?`).run(threadId);
+    })();
   }
 
   /**
