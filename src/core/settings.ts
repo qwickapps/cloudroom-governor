@@ -84,6 +84,7 @@ export interface GovernorSettings {
   pace_reserve_pct: number;
   /** While an account has a usage reset available (usage_resets), don't pace it: let work use it up. */
   use_resets: boolean;
+  room_guard: boolean;
   /** Usage resets you have, by account and expiry (see resets.ts). */
   usage_resets: UsageReset[];
   /** Ask for the reset when an account's fullest window reaches this share (0..1). */
@@ -193,6 +194,7 @@ export const DEFAULT_SETTINGS: GovernorSettings = {
   pace_line_enabled: true,
   pace_reserve_pct: 10,
   use_resets: true,
+  room_guard: true,
   usage_resets: [],
   reset_use_at_pct: 0.9,
   reset_use_within_ms: 30 * 60_000,
@@ -272,6 +274,7 @@ const VALIDATORS: Record<keyof GovernorSettings, Validator> = {
   pace_line_enabled: isBool,
   pace_reserve_pct: isInt(0, 50),
   use_resets: isBool,
+  room_guard: isBool,
   usage_resets: validResets,
   reset_use_at_pct: isFrac,
   reset_use_within_ms: isInt(0, 24 * 3_600_000),

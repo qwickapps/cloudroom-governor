@@ -344,6 +344,19 @@ export const MIGRATIONS: string[] = [
     pinned INTEGER NOT NULL DEFAULT 0,
     saved_at INTEGER NOT NULL
   )`,
+  // 1.1.8: lanes closed by what a turn answered there (blocks.ts), and what a parent was already told.
+  `CREATE TABLE IF NOT EXISTS lane_blocks (
+    provider TEXT NOT NULL,
+    model TEXT NOT NULL DEFAULT '',
+    host_id TEXT NOT NULL DEFAULT '',
+    account TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    until INTEGER NOT NULL,
+    strikes INTEGER NOT NULL DEFAULT 1,
+    since INTEGER NOT NULL,
+    PRIMARY KEY (provider, model, host_id)
+  )`,
+  `CREATE TABLE IF NOT EXISTS parent_told (key TEXT PRIMARY KEY, at INTEGER NOT NULL)`,
   // Paid keys: the owner's per-key USD caps, readings of their spend, and estimated spend (paid-keys feature).
   `CREATE TABLE IF NOT EXISTS paid_keys (
     id TEXT PRIMARY KEY,
@@ -528,6 +541,8 @@ export const MIGRATIONS: string[] = [
   // The ask (provider|model) a held queued message carries, and when it was first seen: it outlives the waiter row (swept after minutes unasked), so a message queued before a pick is still recognised after a long gap.
   `ALTER TABLE thread_class ADD COLUMN queued_ask TEXT`,
   `ALTER TABLE thread_class ADD COLUMN queued_at INTEGER`,
+  // While a catalog or capacity timer uses count, retain the preceding refusal streak for target.
+  `ALTER TABLE reroute_guard ADD COLUMN refusal_count INTEGER NOT NULL DEFAULT 0`,
 ];
 
 /** One policy as seeded. */

@@ -62,6 +62,7 @@ describe('a stale queued message on a preset thread moved to the second lane: ne
       w.clock.advance(6_000);
       expect((await w.core.decide(stale())).action).toBe('wait');
     }
+    expect(w.cloud.tried).toBe(1);
     expect(state(w)).toEqual({ pinned: 0, preset: 'two', opusTurns: 0 });
   });
 
@@ -74,6 +75,7 @@ describe('a stale queued message on a preset thread moved to the second lane: ne
         expect((await w.core.decide(stale())).action).toBe('wait');
         w.clock.advance(6_000);
       }
+      expect(w.cloud.tried).toBe(1);
       expect(state(w)).toEqual({ pinned: 0, preset: 'two', opusTurns: 0 });
       expect(w.db.prepare(`SELECT COUNT(*) AS n FROM leases WHERE thread_id = 'wi'`).get()).toMatchObject({ n: 0 });
     }

@@ -13,7 +13,7 @@ export const LOG_GROUPS: Record<string, { name: string; kinds: EventKind[] }> = 
   limits: { name: 'Limits', kinds: ['rate_limited', 'quota_unavailable', 'quota_paused'] },
   retries: { name: 'Retries', kinds: ['retry_scheduled', 'recovery_escalated'] },
   stalls: { name: 'Stalls', kinds: ['stall_restarted', 'stall_escalated', 'stall_left', 'director_stalled'] },
-  outages: { name: 'Outages', kinds: ['provider_down', 'provider_up'] },
+  outages: { name: 'Outages', kinds: ['lane_closed', 'provider_down', 'provider_up', 'host_busy', 'host_ok'] },
   changes: {
     name: 'Changes',
     kinds: [

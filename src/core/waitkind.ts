@@ -60,6 +60,10 @@ export function waitInfo(db: DB, staleMs: number, now: number): Map<string, Wait
         out.set(r.thread_id, { kind: 'moving', ahead: 0, ignored: 0, nextAt: null, refusals: 0 });
         continue;
       }
+      if (r.guard_reason === 'failed' && (r.guard_count ?? 0) < 3) {
+        out.set(r.thread_id, { kind: 'retry', ahead: 0, ignored: 0, nextAt: r.next_at, refusals: 0 });
+        continue;
+      }
       const refused = r.guard_reason === 'refused';
       const repeated = refused && ((r.guard_count ?? 0) >= 3 || r.guard_stuck === 1);
       out.set(r.thread_id, refused && !repeated ? { kind: 'retry', ahead: 0, ignored: 0, nextAt: r.next_at, refusals: r.guard_count ?? 1 } : { kind: 'stuck', ahead: 0, ignored: 0, nextAt: null, refusals: refused ? (r.guard_count ?? 0) : 0 });

@@ -10,9 +10,12 @@ import {
   type PluginTurnFailedEvent,
   type RoomPluginApi,
 } from '@cloudroom-dev/plugin-sdk';
+import { readFile } from 'node:fs/promises';
+import { availableParallelism, hostname, loadavg, platform } from 'node:os';
 import { z } from 'zod';
+import { fromMeminfo, type HostPressure } from './src/core/hostload.js';
 import { DispatchGate, boundPort, withTimeout } from './src/core/dispatch-deadline.js';
-import { clipReason, GovernorCore, msg, PENDING_SWITCH, REASON_PREFIX, systemClock, type Clock, type CloudroomPort, type DispatchInput, type ListedThread } from './src/core/governor.js';
+import { clipReason, GovernorCore, laneName, msg, PENDING_SWITCH, REASON_PREFIX, systemClock, type Clock, type CloudroomPort, type DispatchInput, type ListedThread } from './src/core/governor.js';
 import { ask, type AskTurn, type Complete } from './src/core/ask.js';
 import type { SeenThread } from './src/core/find.js';
 import { liveFrom, type ItemEvent } from './src/core/activity.js';
@@ -27,7 +30,7 @@ import { listRoutes } from './src/core/routes.js';
 import { LOG_GROUPS, queryLogs } from './src/core/logs.js';
 import { chooseMode } from './src/core/modes.js';
 import { fixForCode, loadErrorWords, machineNames, machineSummary, nameMachines, needsAttention, poolWords, threadFits, type CapacityFit, type MachineCatalog, type MachineProvider, type MachineRef } from './src/core/machines.js';
-import { deletePreset, EFFORTS, getPreset, knownContext, laneFits, listPresets, presetLanes, PresetError, tagModel, upsertPreset, type CatalogModel } from './src/core/presets.js';
+import { defaultModel, deletePreset, EFFORTS, getPreset, knownContext, laneFits, listPresets, presetLanes, PresetError, tagModel, upsertPreset, type CatalogModel } from './src/core/presets.js';
 import { windowWords } from './src/core/quota.js';
 import { STORE_MAX_AGE_MS, STORE_METHOD, STORE_PLUGIN, UsageSource } from './src/core/cloudroom-usage.js';
 import type { FailedTurn } from './src/core/recovery.js';
@@ -44,6 +47,11 @@ import { type DB, MIGRATIONS, seedPolicies, type SeedPolicy } from './src/core/s
 import { DEFAULT_SETTINGS, getSettings, parseSettingValue, SETTING_KEYS, SettingsError, updateSettings } from './src/core/settings.js';
 import { snapshot } from './src/core/stats.js';
 import { PRIORITY_LABELS, ROLES, type Priority, type Role } from './src/core/types.js';
+
+// Only step down when none of the preset's own lanes can start.
+function pickPresetLane<T extends { stepDown: boolean }>(open: T[], preferred?: T): T | undefined {
+  return preferred && !preferred.stepDown ? preferred : open.find((c) => !c.stepDown) ?? preferred ?? open[0];
+}
 
 /** Realtime channel the pages listen on; the payload is only a nudge to refetch. */
 export const CHANGED_CHANNEL = 'changed';
@@ -222,8 +230,42 @@ export const rpcContract = defineRpcContract({
 
 // ------------------------------------------------------------------ Cloudroom port
 
+/** This machine's room: memory and swap from /proc/meminfo on Linux, load on every system. */
+export async function readOwnPressure(): Promise<HostPressure | null> {
+  const cores = availableParallelism();
+  const load = loadavg()[1] ?? 0;
+  // Windows reports a load of 0 always: no reading.
+  const loadPerCpu = cores > 0 && load > 0 ? load / cores : null;
+  let mem: Pick<HostPressure, 'memAvailFrac' | 'swapUsedFrac' | 'memAvailBytes'> = { memAvailFrac: null, swapUsedFrac: null };
+  if (platform() === 'linux') {
+    try {
+      mem = fromMeminfo(await readFile('/proc/meminfo', 'utf8'));
+    } catch {
+      // no reading
+    }
+  }
+  return loadPerCpu === null && mem.memAvailFrac === null ? null : { ...mem, loadPerCpu };
+}
+
+const short = (n: string) => n.trim().toLowerCase().split('.')[0] ?? '';
+let ownMachine: { at: number; ids: Set<string> } | null = null;
+
+/** Whether a Cloudroom machine is the one this server runs on: the same name as this computer. */
+function ownMachineCheck(bb: RoomPluginApi) {
+  return async (hostId: string): Promise<boolean> => {
+    const now = Date.now();
+    if (!ownMachine || now - ownMachine.at > 300_000) {
+      const me = short(hostname());
+      const hosts = (await bb.sdk.hosts.list()) as { id: string; name: string }[];
+      ownMachine = { at: now, ids: new Set(me ? hosts.filter((h) => short(h.name) === me).map((h) => h.id) : []) };
+    }
+    return ownMachine.ids.has(hostId);
+  };
+}
+
 /** The governor's view of Cloudroom, through the plugin SDK. */
-export function sdkPort(bb: RoomPluginApi, clock: Clock = systemClock): CloudroomPort {
+export function sdkPort(bb: RoomPluginApi, clock: Clock = systemClock, readRoom: (() => Promise<HostPressure | null>) | null = readOwnPressure): CloudroomPort {
+  const isOwnMachine = ownMachineCheck(bb);
   const usage = new UsageSource({
     now: () => clock.now(),
     readStore: () =>
@@ -255,6 +297,9 @@ export function sdkPort(bb: RoomPluginApi, clock: Clock = systemClock): Cloudroo
         if (/\b404\b|not.?found/i.test(msg(err))) return null;
         throw err;
       }
+    },
+    async threadParent(threadId) {
+      return (await bb.sdk.threads.get({ threadId })).parentThreadId ?? null;
     },
     async waiterState(threadId) {
       return bb.sdk.threads.get({ threadId, signal: AbortSignal.timeout(4_000) });
@@ -393,6 +438,12 @@ export function sdkPort(bb: RoomPluginApi, clock: Clock = systemClock): Cloudroo
     },
     async compactThread(threadId) {
       await bb.sdk.threads.compact({ threadId });
+    },
+    async hostPressure(hostId) {
+      // Only the server's own machine can be read: a thread with no machine, or one whose machine
+      // has this machine's name. Another machine can't be read from here, so it keeps today's behaviour.
+      if (!readRoom || (hostId !== null && !(await isOwnMachine(hostId)))) return null;
+      return readRoom();
     },
     async turnActivity(threadId) {
       const [progress, watchdog, started] = await Promise.all([
@@ -573,6 +624,42 @@ export function goalFrom(row: unknown): string | null {
   return typeof o === 'string' && o.trim() !== '' ? o.trim() : null;
 }
 
+/** The error a failed thread shows, from its newest events (turn.failed carries no words), or null. */
+export async function failureText(bb: RoomPluginApi, threadId: string): Promise<string | null> {
+  try {
+    const [last] = (await bb.sdk.threads.events.list({ threadId, types: ['system/error', 'provider/error', 'client/turn/requested'], order: 'desc', limit: '1' })) as {
+      type: string;
+      data?: { message?: string; detail?: string };
+    }[];
+    if (!last || last.type === 'client/turn/requested') return null; // the newest turn left no error of its own
+    const { message, detail } = last.data ?? {};
+    if (last.type === 'provider/error') return detail || message || null;
+    return [message, detail].filter(Boolean).join(': ') || null;
+  } catch {
+    return null;
+  }
+}
+
+/** The newest turn's reply, when all it says is the provider's quota error (GitHub Copilot ends such a turn as completed); else null. */
+export async function quotaReplyId(bb: RoomPluginApi, threadId: string): Promise<string | null> {
+  try {
+    const rows = (await bb.sdk.threads.events.list({ threadId, types: ['item/completed', 'client/turn/requested'], order: 'desc', limit: '20' })) as {
+      id?: string;
+      seq?: number;
+      type: string;
+      data?: { item?: { type?: string; text?: string } };
+    }[];
+    for (const e of rows) {
+      if (e.type === 'client/turn/requested') return null;
+      if (e.data?.item?.type !== 'agentMessage') continue;
+      return /^Error: You have exceeded your monthly quota( \(Request ID: [^)]*\))?\.?$/.test(e.data.item.text?.trim() ?? '') ? String(e.id ?? `${threadId}:${e.seq}`) : null;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 /** Map Cloudroom's `turn.failed` event onto recovery's input. */
 export function failedTurn(event: PluginTurnFailedEvent): FailedTurn {
   return {
@@ -583,6 +670,7 @@ export function failedTurn(event: PluginTurnFailedEvent): FailedTurn {
     inputAccepted: event.inputAccepted === true,
     attemptNumber: typeof event.attemptNumber === 'number' && event.attemptNumber >= 1 ? event.attemptNumber : 1,
     interruptionReason: event.interruptionReason ?? null,
+    providerCode: event.errorInfo?.providerCode ?? null,
     turnStartedBeforeBoot: event.turnStartedBeforeBoot === true,
   };
 }
@@ -710,6 +798,8 @@ export interface PluginOptions {
   seedPolicies?: readonly SeedPolicy[];
   /** Tests only: fixture rows written once the database is open (catalog reads, outcome counts). */
   seed?: (db: DB) => void;
+  /** Reads the server's own machine's room (tests pass null, so the test machine's load never counts). Default: readOwnPressure. */
+  hostRoom?: (() => Promise<HostPressure | null>) | null;
 }
 
 /** Cloudroom's one-shot JSON completion, when this host offers it. */
@@ -825,7 +915,7 @@ export function createPlugin(options: PluginOptions = {}) {
     bb.storage.migrate(db, MIGRATIONS);
     seedPolicies(db, clock.now(), options.seedPolicies);
     options.seed?.(db);
-    const port = boundPort(options.port ? options.port(bb) : sdkPort(bb, clock));
+    const port = boundPort(options.port ? options.port(bb) : sdkPort(bb, clock, options.hostRoom));
     async function descendants(threadId: string) {
       const r = await bb.sdk.threads.experimental_listDescendants({ threadIds: [threadId], includeArchived: true, includeHidden: true });
       const family = r.threads.find(t => t.threadId === threadId);
@@ -988,7 +1078,20 @@ export function createPlugin(options: PluginOptions = {}) {
         bb.log.warn(`releasing ${thread.id} failed: ${msg(err)}`);
       }
     };
-    bb.events.on('thread.idle', ended('thread idle'));
+    const idle = ended('thread idle');
+    bb.events.on('thread.idle', async (event) => {
+      await idle(event);
+      // Only Copilot is known to answer an empty quota with a normal reply.
+      if ((event.thread as { providerId?: string }).providerId !== 'acp-gh-copilot') return;
+      const reply = await quotaReplyId(bb, event.thread.id);
+      if (!reply) return;
+      try {
+        await core.quotaReply(event.thread.id, reply);
+        changed();
+      } catch (err) {
+        bb.log.warn(`handling the quota reply on ${event.thread.id} failed: ${msg(err)}`);
+      }
+    });
     bb.events.on('thread.failed', ended('thread failed'));
     bb.events.on('thread.archived', ended('thread archived', true));
     bb.events.on('thread.deleted', ended('thread deleted', true, true));
@@ -1002,7 +1105,7 @@ export function createPlugin(options: PluginOptions = {}) {
     bb.events.on('turn.failed', async (event) => {
       const windows = (event.rateLimits?.windows ?? []).map((w) => ({ status: (w.status as string | undefined) ?? null, resetsAtMs: w.resetsAtMs ?? null }));
       try {
-        await core.turnFailed(failedTurn(event), windows);
+        await core.turnFailed({ ...failedTurn(event), text: await failureText(bb, event.threadId) }, windows);
       } catch (err) {
         bb.log.warn(`handling the failed turn on ${event.threadId} failed: ${msg(err)}`);
       }
@@ -1203,7 +1306,7 @@ export function createPlugin(options: PluginOptions = {}) {
             const start = choice ? { mode: choice.mode, ok: room_agent && choice.mode !== null, why: choice.mode === null ? choice.why : room_agent ? null : c.usable ? 'has no room for an agent’s work now' : c.why } : undefined;
             return { ...c, kind: core.laneKind(c.lane), room: c.usable && laneOpen(core, c.lane, '', 1, null).ok, room_agent, modes, ...(start ? { start } : {}) };
           });
-          const pick = request ? lanes_detail.find((l) => !l.stepDown && l.start?.ok) ?? lanes_detail.find((l) => l.start?.ok) : undefined;
+          const pick = request ? pickPresetLane(lanes_detail.filter((l) => l.start?.ok)) : undefined;
           return { ...p, lanes_detail, ...(request ? { pick: pick ? { lane: pick.lane, mode: pick.start!.mode } : null, wait: pick ? null : lanes_detail.length ? `No lane can start now: ${lanes_detail.map((l) => `${l.lane.provider}${l.lane.model ? `:${l.lane.model}` : ''} ${l.start?.why ?? ''}`.trim()).join('; ')}` : 'the preset has no lanes' } : {}) };
         }),
       }),
@@ -1324,6 +1427,10 @@ export function createPlugin(options: PluginOptions = {}) {
           if (!held.has(w.thread_id)) held.set(w.thread_id, { governed: 'waiting', since: w.first_seen_at });
           waitReason.set(w.thread_id, w.reason);
         }
+        // What Optimus did about each thread's latest failed turn (a stall's record is not one).
+        const failures = new Map<string, string>();
+        for (const a of db.prepare(`SELECT thread_id, detail FROM recovery_attempts WHERE request_id NOT LIKE 'stall:%' ORDER BY at, rowid`).all() as { thread_id: string; detail: string | null }[])
+          if (a.detail) failures.set(a.thread_id, a.detail);
         type C = { title: string | null; provider: string | null; model: string | null; priority: number; preset: string | null; host_id: string | null };
         const row = (id: string, t: Partial<ListedThread> | null) => {
           core.listedThreads.add(id);
@@ -1359,6 +1466,7 @@ export function createPlugin(options: PluginOptions = {}) {
             ahead: h?.governed === 'waiting' && kinds.get(id)?.kind === 'capacity' ? kinds.get(id)!.ahead : null,
             ignored: h?.governed === 'waiting' && kinds.get(id)?.kind === 'capacity' ? kinds.get(id)!.ignored : null,
             permissionMode: core.threadPermissionMode(id),
+            failure: t?.status === 'error' ? (failures.get(id) ?? null) : null,
           };
         };
         const seen = new Set(listed.map((t) => t.id));
@@ -1378,7 +1486,7 @@ export function createPlugin(options: PluginOptions = {}) {
           }),
         );
         const extra = got.filter((x): x is NonNullable<typeof x> => x !== null);
-        return { threads: [...listed.map((t) => row(t.id, t)), ...extra], more };
+        return { threads: [...listed.map((t) => row(t.id, t)), ...extra], more, blocks: core.blockLines() };
       },
       'machines.catalog': ({ refresh }) => readMachines(refresh === true),
       'machines.names': () => ({ machines: core.machines }),
@@ -2072,10 +2180,10 @@ export function buildCli(bb: RoomPluginApi, core: GovernorCore, clock: Clock, ho
         },
       }),
       spawn: cliCommand({
-        summary: 'Start a thread at a chosen tier (it waits for a slot like any other)',
+        summary: 'Start a thread at a chosen tier. With --preset, require an open lane first.',
         options: {
           project: { type: 'string', description: 'Project id (default: the calling thread\'s project)' },
-          provider: { type: 'string', description: 'Provider id, e.g. opencode, claude-code, codex', required: true },
+          provider: { type: 'string', description: 'Provider id (optional with --preset)' },
           model: { type: 'string', description: 'Model id' },
           priority: { type: 'integer', min: 0, max: 3, description: 'Tier 0-3 (0 needs trust_metadata_p0)', required: true },
           role: { type: 'enum', values: ROLES, description: 'Role to record' },
@@ -2083,7 +2191,7 @@ export function buildCli(bb: RoomPluginApi, core: GovernorCore, clock: Clock, ho
           prompt: { type: 'string', description: 'The task', required: true },
           'parent-self': { type: 'boolean', description: 'Make the calling thread its parent' },
           tag: { type: 'string', description: 'Label to find the thread later (cleanup --tag)' },
-          preset: { type: 'string', description: 'Preset: the governor picks the model from it (leave out --model to let it)' },
+          preset: { type: 'string', description: 'Pick a lane with room before creating the thread' },
           hidden: { type: 'boolean', description: 'Start as a hidden background thread' },
           json: { type: 'boolean', description: 'Print JSON' },
         },
@@ -2094,15 +2202,39 @@ export function buildCli(bb: RoomPluginApi, core: GovernorCore, clock: Clock, ho
           const metadata: Record<string, string | number> = { priority: options.priority };
           if (options.role) metadata.role = options.role;
           if (options.tag) metadata.tag = options.tag;
+          let { provider, model } = options;
           if (options.preset) {
-            if (!getPreset(db, options.preset)) throw new PluginCliError(`no preset named ${options.preset}`, { code: 'invalid_preset' });
+            const preset = getPreset(db, options.preset);
+            if (!preset) throw new PluginCliError(`no preset named ${options.preset}`, { code: 'invalid_preset' });
+            // A pending first turn cannot switch. Check the same lanes as presets.list at the requested tier.
+            const priority = options.priority as Priority;
+            const lanes = core.presetCandidates(preset).flatMap((c) => {
+              if (!c.usable || c.lane.model) return [c];
+              // A provider-only entry covers the requested model as well as the provider's default.
+              const fallback = { ...c, lane: { ...c.lane, model: defaultModel(db, c.lane.provider) } };
+              if (!model || provider !== c.lane.provider) return [fallback];
+              const lane = { provider, model };
+              if (!laneFits(db, lane, []).ok || core.laneKind(lane) === 'unverified') return [fallback];
+              return [{ ...c, lane }, ...(fallback.lane.model ? [fallback] : [])];
+            });
+            const open = lanes.filter((c) => c.usable && laneOpen(core, c.lane, '', priority, null).ok);
+            const preferred = open.find(({ lane }) => (!provider || provider === lane.provider) && (!model || model === lane.model));
+            const pick = pickPresetLane(open, preferred);
+            if (!pick) {
+              const first = lanes.find((c) => c.usable) ?? lanes[0];
+              const why = first ? `${laneName(first.lane)} ${first.why ?? core.laneWhyNot(first.lane, '', priority) ?? laneOpen(core, first.lane, '', priority, null).why}` : 'the preset has no lanes';
+              throw new PluginCliError(`No ${preset.name} lane has room for P${priority}. ${why}. No thread created. Retry in 30 seconds or when a lane opens.`, { code: 'no_room' });
+            }
+            provider = pick.lane.provider;
+            model = pick.lane.model ?? undefined;
             metadata.preset = options.preset;
           }
+          if (!provider) throw new PluginCliError('--provider is required without --preset', { code: 'no_provider' });
           const thread = await bb.sdk.threads.spawn({
             projectId,
             environment: { type: 'project-default' },
-            providerId: options.provider,
-            ...(options.model ? { model: options.model } : {}),
+            providerId: provider,
+            ...(model ? { model } : {}),
             ...(options.title ? { title: options.title } : {}),
             ...(options['parent-self'] && ctx.threadId ? { parentThreadId: ctx.threadId } : {}),
             ...(options.hidden ? { visibility: 'hidden' as const } : {}),

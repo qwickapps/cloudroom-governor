@@ -20,7 +20,7 @@ async function load(metadataMs: number, deadline: number) {
       system: { providerStates: () => ({ providers: [{ providerId: 'claude-code', status: 'ready' }] }), usageLimits: () => ({}) } as never,
     },
   });
-  await createPlugin({ clock, complete: null, seedPolicies: TEST_POLICIES, dispatchDeadlineMs: deadline, rand: () => 0.5 })(host.bb);
+  await createPlugin({ clock, complete: null, seedPolicies: TEST_POLICIES, hostRoom: null, dispatchDeadlineMs: deadline, rand: () => 0.5 })(host.bb);
   const hook = host.harness.registrations.hooks['message.dispatch']!;
   const dispatch = (id: string) =>
     hook(makeMessageDispatchHookContext({ thread: { id, title: id, parentThreadId: 'lead', originPluginId: null }, requestedExecution: { providerId: 'claude-code', model: 'claude-sonnet-5-5' }, parentThreadId: 'lead', initiator: 'agent' } as never)) as Promise<{ action: string; reason?: string; sendAt?: number | null }>;

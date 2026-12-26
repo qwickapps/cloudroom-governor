@@ -20,6 +20,8 @@ type BackendOptions = {
   harnesses?: boolean;
   hermes?: boolean;
   events?: Record<string, unknown[]>;
+  /** The newest error event of a failed thread, as Cloudroom lists it. */
+  errors?: Record<string, unknown[]>;
   listed?: Record<string, unknown>[];
   hosts?: Record<string, HostEntry>;
   hostProviders?: Record<string, unknown[]>;
@@ -51,6 +53,8 @@ type BackendOptions = {
   seed?: (db: import('../../src/core/schema.js').DB) => void;
   /** Claude Code lists a replacement of Sonnet 5.5 (5.6) in its catalog. */
   claudeModels?: boolean;
+  /** The server's own machine's room (none read by default). */
+  room?: { memAvailFrac: number | null; swapUsedFrac: number | null; loadPerCpu: number | null };
 };
 
 /** A real plugin backend in the SDK's fake host; the pages talk to it through rpc. */
@@ -75,6 +79,7 @@ async function backend(opts: BackendOptions = {}) {
         stop: () => ({ ok: true }),
         // Any move of a thread (model, provider or machine) goes through here: recorded, never applied.
         update: (args: unknown) => { opts.actions?.push(['update', args]); return { ok: true }; },
+        retry: (args: unknown) => { opts.actions?.push(['retry', args]); return { ok: true } as never; },
         send: () => ({ ok: true }),
         getPluginMetadata: () => ({}),
         // Pages as Cloudroom's GET /threads does (parsePaginationQuery: limit and offset).
@@ -83,7 +88,7 @@ async function backend(opts: BackendOptions = {}) {
           opts.beforeListPage?.(offset ?? 0, listed);
           return listed.slice(offset ?? 0, (offset ?? 0) + (limit ?? 50));
         }) as never,
-        events: { list: (({ threadId, types }: { threadId: string; types?: readonly string[] }) => (types?.includes('item/started') && types.includes('item/completed') ? (opts.activityReads?.push(threadId), opts.events?.[threadId] ?? []) : [])) as never },
+        events: { list: (({ threadId, types }: { threadId: string; types?: readonly string[] }) => (types?.includes('system/error') ? (opts.errors?.[threadId] ?? []) : types?.includes('item/started') && types.includes('item/completed') ? (opts.activityReads?.push(threadId), opts.events?.[threadId] ?? []) : [])) as never },
       },
       hosts: {
         list: async () => { if (opts.hostsDelayMs) await new Promise((r) => setTimeout(r, opts.hostsDelayMs)); return Object.values(opts.hosts ?? {}); },
@@ -162,7 +167,7 @@ async function backend(opts: BackendOptions = {}) {
       } as never,
     },
   });
-  await createPlugin({ clock, complete: opts.complete ?? null, seedPolicies: TEST_POLICIES, ...(opts.keySecret ? { keySecret: opts.keySecret } : {}), ...(opts.seed ? { seed: opts.seed } : {}), ...(opts.keyFetch ? { keyFetch: opts.keyFetch } : {}) })(host.bb);
+  await createPlugin({ clock, complete: opts.complete ?? null, seedPolicies: TEST_POLICIES, hostRoom: opts.room ? async () => opts.room! : null, ...(opts.keySecret ? { keySecret: opts.keySecret } : {}), ...(opts.seed ? { seed: opts.seed } : {}), ...(opts.keyFetch ? { keyFetch: opts.keyFetch } : {}) })(host.bb);
   const hook = host.harness.registrations.hooks['message.dispatch']!;
   const dispatch = async (id: string, over: { parent?: string; origin?: string; title?: string; permissionMode?: 'accept-edits' | 'auto' | 'full'; host?: string } = {}) => {
     if (!listed.some((t) => t.id === id))

@@ -356,6 +356,12 @@ export function Overview({ go }: { go: Go }) {
       </Card>
 
 
+      {(snap.busyHosts ?? []).map((h) => (
+        <div key={h.hostId ?? 'server'} className="op-note" role="status" data-testid="host-busy">
+          {h.name} is short of room: {h.why}. New agent work there waits and starts on its own once it has room; running threads carry on.
+        </div>
+      ))}
+
       {snap.ungoverned.length > 0 && (
         <div className="op-note" data-testid="ungoverned">
           Not governed yet: {snap.ungoverned.map((u) => `${providerLabel(u.provider)}${u.models.length ? ` (${u.models.map(modelLabel).join(', ')})` : ''}`).join('; ')}. Their threads run without limits until a lane covers them.
@@ -484,6 +490,7 @@ const EVENT_WORDS: Record<string, string> = {
   stall_escalated: 'Stall left for you',
   stall_left: 'Stall left for you',
   director_stalled: 'Director stalled',
+  lane_closed: 'Model closed',
   provider_down: 'Provider down',
   provider_up: 'Provider back',
   change_proposed: 'Change proposed',

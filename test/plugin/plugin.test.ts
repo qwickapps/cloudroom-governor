@@ -78,7 +78,7 @@ async function load() {
       } as never,
     },
   });
-  await createPlugin({ clock, seedPolicies: TEST_POLICIES })(host.bb);
+  await createPlugin({ clock, seedPolicies: TEST_POLICIES, hostRoom: null })(host.bb);
   const hook = host.harness.registrations.hooks['message.dispatch'];
   if (!hook) throw new Error('dispatch hook not registered');
   const dispatch = async (id: string, over: { parent?: string; origin?: string; provider?: string; model?: string; join?: boolean } = {}) =>
@@ -139,7 +139,7 @@ describe('plugin registration', () => {
       'local-qwen',
     ]);
     await dispatch('t1');
-    const next = await harness.reload(createPlugin());
+    const next = await harness.reload(createPlugin({ hostRoom: null }));
     const s = (await next.harness.callRpc('status')) as StatusSnapshot;
     expect(s.running.map((t) => t.thread_id)).toEqual(['t1']);
   });
@@ -524,6 +524,34 @@ describe('room-cli usage-governor', () => {
     await dispatch('t5');
     expect((await status()).running[0]).toMatchObject({ thread_id: 't5', priority: 2 });
     expect((await harness.runCli(['priority', 'self', '2'])).exitCode).not.toBe(0);
+  });
+
+  it('picks before the first turn, skipping a full or unlisted lane and refusing a full preset', async () => {
+    const { harness, dispatch, clock } = await plugin();
+    for (const id of ['a', 'b', 'c']) {
+      expect((await dispatch(id, { parent: 'lead' })).action).toBe('proceed');
+      clock.advance(2000);
+    }
+    const full = 'opencode:qwen3-coder-30b';
+    const preset = async (lanes: string) => expect(await harness.callRpc('presets.upsert', { id: 'work', name: 'Work', lanes })).toMatchObject({ ok: true });
+    const spawn = (...args: string[]) => harness.runCli(['spawn', '--preset', 'work', '--priority', '2', '--prompt', 'task', ...args], { projectId: 'proj' });
+    await preset(full + ', claude-code:claude-haiku-5-5');
+    for (const args of [['--provider', 'opencode', '--model', 'qwen3-coder-30b'], [], ['--provider', 'other']]) {
+      expect((await spawn(...args)).exitCode).toBe(0);
+      expect(harness.sdk.callsTo('threads.spawn').at(-1)?.[0]).toMatchObject({ providerId: 'claude-code', model: 'claude-haiku-5-5', pluginMetadata: { priority: 2, preset: 'work' } });
+    }
+    await preset('claude-code');
+    expect((await spawn('--provider', 'claude-code', '--model', 'claude-haiku-5-5')).exitCode).toBe(0);
+    expect(harness.sdk.callsTo('threads.spawn').at(-1)?.[0]).toMatchObject({ providerId: 'claude-code', model: 'claude-haiku-5-5' });
+    await preset(full);
+    const blocked = await spawn('--provider', 'opencode');
+    expect(blocked.exitCode).not.toBe(0);
+    expect(blocked.stderr).toMatch(/P2.*slot.*retry in/i);
+    expect((await harness.runCli(['spawn', '--priority', '2', '--prompt', 'task'], { projectId: 'proj' })).stderr).toMatch(/--provider/);
+    expect(harness.sdk.callsTo('threads.spawn')).toHaveLength(4);
+    const urgent = await harness.runCli(['spawn', '--preset', 'work', '--priority', '0', '--prompt', 'urgent'], { projectId: 'proj' });
+    expect(urgent.exitCode).toBe(0); // the reserved slot
+    expect(harness.sdk.callsTo('threads.spawn').at(-1)?.[0]).toMatchObject({ providerId: 'opencode', model: 'qwen3-coder-30b' });
   });
 
   it('spawns a thread at a chosen tier with a tag', async () => {

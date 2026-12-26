@@ -27,7 +27,7 @@ async function load(o: { secret?: string | undefined; fetch?: FetchLike; secrets
       system: { providerStates: () => ({ providers: [] }), usageLimits: () => ({}) } as never,
     },
   });
-  await createPlugin({ clock, complete: null, seedPolicies: TEST_POLICIES, keySecret: (slot: string) => { if (o.fail) throw new Error('boom'); return Promise.resolve(o.secrets ? o.secrets()[slot] : o.secret); }, keyFetch })(host.bb);
+  await createPlugin({ clock, complete: null, seedPolicies: TEST_POLICIES, hostRoom: null, keySecret: (slot: string) => { if (o.fail) throw new Error('boom'); return Promise.resolve(o.secrets ? o.secrets()[slot] : o.secret); }, keyFetch })(host.bb);
   const rpc = (m: string, input: unknown = null) => host.harness.callRpc(m, input) as Promise<Rec>;
   const hook = host.harness.registrations.hooks['message.dispatch']!;
   const dispatch = (id: string, providerId: string, model: string) =>

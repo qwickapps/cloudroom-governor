@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { VERSION } from '../../src/version.js';
 import { LICENCE_RELEASE, licenceNoteProblem, sectionFor } from '../changelog-sections.js';
 
 const real = readFileSync(join(import.meta.dirname, '..', '..', 'CHANGELOG.md'), 'utf8');
@@ -32,8 +33,8 @@ describe('the changelog is read by release, not by position', () => {
     expect(licenceNoteProblem('# Changelog\n\n## 1.0.0\n\n- First release.\n')).toMatch(/has no section for 1\.0\.1/);
   });
 
-  it('the real CHANGELOG.md passes, and still has its Unreleased entry for the family fold', () => {
+  it('the real CHANGELOG.md passes, and still has its release entry for the family fold', () => {
     expect(licenceNoteProblem(real)).toBeNull();
-    expect(real.split('\n## ')[1]).toMatch(/^Unreleased[\s\S]*folded Family/);
+    expect(sectionFor(real, VERSION)).toMatch(/folded Family/);
   });
 });
