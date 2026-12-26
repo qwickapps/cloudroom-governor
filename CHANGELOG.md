@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.2.2
+
+- An install made from main and one made from the rupa branch recorded their storage steps in a different order. Both now start and get every table.
+
 ## 1.2.1
 
 - The background provider check now has 30 seconds instead of the 4 meant for starting a thread, and asks each computer by itself, so one slow laptop no longer blanks every provider. The last good lists are kept through a restart, and the page says which computer did not answer and how old its lists are.

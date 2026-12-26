@@ -43,7 +43,8 @@ import {
   PolicyError,
   upsertPolicy,
 } from './src/core/policies.js';
-import { type DB, MIGRATIONS, seedPolicies, type SeedPolicy } from './src/core/schema.js';
+import { migrationsFor } from './src/core/migration-order.js';
+import { type DB, seedPolicies, type SeedPolicy } from './src/core/schema.js';
 import { DEFAULT_SETTINGS, getSettings, parseSettingValue, SETTING_KEYS, SettingsError, updateSettings } from './src/core/settings.js';
 import { snapshot } from './src/core/stats.js';
 import { PRIORITY_LABELS, ROLES, type Priority, type Role } from './src/core/types.js';
@@ -916,7 +917,7 @@ export function createPlugin(options: PluginOptions = {}) {
   return async function plugin(bb: RoomPluginApi): Promise<void> {
     const clock = options.clock ?? systemClock;
     const db = bb.storage.database();
-    bb.storage.migrate(db, MIGRATIONS);
+    bb.storage.migrate(db, migrationsFor(db));
     seedPolicies(db, clock.now(), options.seedPolicies);
     options.seed?.(db);
     const port = boundPort(options.port ? options.port(bb) : sdkPort(bb, clock, options.hostRoom));

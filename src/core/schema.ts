@@ -545,6 +545,12 @@ export const MIGRATIONS: string[] = [
   `ALTER TABLE reroute_guard ADD COLUMN refusal_count INTEGER NOT NULL DEFAULT 0`,
 ];
 
+/**
+ * The same steps in the order an install built from main recorded them. rupa installed lane_blocks and parent_told (steps 63 and 64 above) before
+ * main's later steps existed there; main had those later steps at 63 on. Frozen at step 103: whatever is appended from now on follows in both.
+ */
+export const MAIN_ORDER: string[] = [...MIGRATIONS.slice(0, 63), ...MIGRATIONS.slice(65, 103), ...MIGRATIONS.slice(63, 65), ...MIGRATIONS.slice(103)];
+
 /** One policy as seeded. */
 export interface SeedPolicy {
   id: string;

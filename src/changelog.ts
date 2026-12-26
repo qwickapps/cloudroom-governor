@@ -6,6 +6,17 @@ export const CHANGELOG: Changelog = {
   "plugin": "usage-governor",
   "entries": [
     {
+      "version": "1.2.2",
+      "date": "2026-12-26",
+      "highlights": [
+        {
+          "kind": "fixed",
+          "title": "Installs from either branch upgrade cleanly",
+          "body": "An install made from main and one made from the rupa branch recorded their storage steps in a different order. Both now start and get every table."
+        }
+      ]
+    },
+    {
       "version": "1.2.1",
       "date": "2026-12-26",
       "highlights": [
