@@ -313,3 +313,23 @@ describe('a person\'s or lead\'s own thread (1.1.9)', () => {
     expect(attempt(w.core, 'req-2').action).toBe('left');
   });
 });
+
+describe('a failure whose handling was cut off (1.1.10)', () => {
+  it('is told to the parent after three minutes, once, and only while the thread is still failed', async () => {
+    const w = await fleet();
+    await w.start('t1');
+    await w.start('t2');
+    for (const [id, req] of [['t1', 'r1'], ['t2', 'r2']])
+      w.db.prepare(`INSERT INTO recovery_attempts (request_id, thread_id, policy_id, attempt, failure, action, due_at, at, detail) VALUES (?, ?, 'pa', 1, 'restart', 'pending', NULL, ?, 'the app restarted during the turn')`).run(req, id, w.clock.t);
+    w.cloud.status.set('t2', 'idle');
+    await w.core.tick();
+    expect(toParent(w)).toEqual([]);
+    w.clock.advance(3 * 60_000);
+    await w.core.tick();
+    await w.core.tick();
+    expect(toParent(w)).toEqual([expect.stringMatching(/t1.*the app restarted during the turn\. Optimus did not finish handling it/)]);
+    expect(attempt(w.core, 'r1').action).toBe('escalated');
+    expect(attempt(w.core, 'r2').action).toBe('superseded');
+    expect(w.cloud.retries).toEqual([]);
+  });
+});

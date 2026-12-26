@@ -6,6 +6,17 @@ export const CHANGELOG: Changelog = {
   "plugin": "usage-governor",
   "entries": [
     {
+      "version": "1.1.10",
+      "date": "2026-12-26",
+      "highlights": [
+        {
+          "kind": "fixed",
+          "title": "A short-of-memory server takes no new agent work, and a cut-off failure is not left silent",
+          "body": "A computer with less than 1 GB of memory free, or swap over 80% full, now starts only urgent threads and what you type, one at a time a minute apart, and for a while after it recovers the held threads also start one a minute. Messages sent from other threads no longer count as yours. A failed turn that still has no outcome after 3 minutes is reported to the parent."
+        }
+      ]
+    },
+    {
       "version": "1.1.9",
       "date": "2026-12-26",
       "highlights": [
