@@ -99,10 +99,7 @@ export interface CloudroomPort {
    */
   usageLimits(hostId?: string | null, providerId?: string): Promise<Record<string, QuotaReading>>;
   /** Providers configured on the host and ready to run. */
-  /** The ready providers of one machine, or Cloudroom's own answer when no machine is named. */
-  providers(hostId?: string): Promise<string[]>;
-  /** The connected machines, so each is read by itself. */
-  providerHosts?(): Promise<{ id: string; name: string }[]>;
+  providers(): Promise<string[]>;
   /** Every provider the host knows, ready or not. A harness missing here was removed. */
   fleetProviders?(): Promise<Set<string> | null>;
   allProviders?(): Promise<string[]>;
@@ -301,10 +298,6 @@ const MOVED_GRACE_MS = 6 * 60_000;
 
 /** How often a machine's room is read, and when a held thread asks again. */
 export const ROOM_CHECK_MS = 30_000;
-/** Where the last good provider read is kept, so a restart followed by a slow read is not "no providers". */
-const PROVIDER_SNAPSHOT = 'provider_snapshot';
-/** How long one control pass waits for the provider refresh before going on without it. */
-const PROVIDER_WAIT_MS = 5_000;
 const ROOM_WAIT = 'new work there starts once it has room';
 const PACE_WAIT = 'threads there start one at a time, a minute apart';
 /** While a machine is short of room, and for a while after, its starts go one at a time this far apart. */
@@ -332,9 +325,7 @@ export class GovernorCore {
     private readonly log: (level: 'info' | 'warn', msg: string) => void = () => undefined,
     /** Jitter source for retry waits (tests pass a fixed one). */
     private readonly rand: () => number = Math.random,
-  ) {
-    this.restoreProviders();
-  }
+  ) {}
 
   settings(): GovernorSettings {
     return getSettings(this.db);
@@ -1769,75 +1760,14 @@ export class GovernorCore {
    * provider a thread has run on) a policy of its own, so nothing runs ungoverned. A provider is
    * given one only once: a policy the operator deletes is not added again.
    */
-  /** The last good read of each machine's ready providers, and whether the latest refresh missed any. */
-  private providerReads = new Map<string, { at: number; ready: string[] }>();
-  private providersMissed: string[] = [];
-  private providerSync: Promise<string[]> | null = null;
-
-  /** Never two refreshes at once: a second caller gets the one already running. */
-  syncProviders(now = this.clock.now(), s = this.settings()): Promise<string[]> {
-    this.providerSync ??= this.refreshProviders(now, s).finally(() => {
-      this.providerSync = null;
-    });
-    return this.providerSync;
-  }
-
-  /** How old the provider names and lists are, and which machines the latest refresh could not read. */
-  providerAge(): { at: number | null; missed: string[] } {
-    const times = [...this.providerReads.values()].map((r) => r.at);
-    return { at: times.length ? Math.min(...times) : null, missed: this.providersMissed };
-  }
-
-  /** Each machine is read by itself: one that is slow or gone keeps its last good list and blanks nobody else's. */
-  private async readProviders(now: number): Promise<string[] | null> {
-    let hosts: { id: string; name: string }[] = [];
+  async syncProviders(now = this.clock.now(), s = this.settings()): Promise<string[]> {
+    let ready: string[];
     try {
-      hosts = (await this.port.providerHosts?.()) ?? [];
+      ready = await this.port.providers();
     } catch (err) {
-      this.log('warn', `listing machines failed: ${msg(err)}`);
+      this.log('warn', `listing providers failed: ${msg(err)}`);
+      return [];
     }
-    const asked = hosts.length ? hosts : [{ id: '', name: 'Cloudroom' }];
-    const missed: string[] = [];
-    let good = 0;
-    await Promise.all(
-      asked.map(async (h) => {
-        try {
-          const ready = await this.port.providers(h.id || undefined);
-          this.providerReads.set(h.id, { at: now, ready });
-          good++;
-        } catch (err) {
-          missed.push(h.name);
-          this.log('warn', `listing providers on ${h.name} failed: ${msg(err)}`);
-        }
-      }),
-    );
-    this.providersMissed = missed.sort();
-    // A machine that is no longer connected stops counting, once the list of machines itself was read.
-    if (hosts.length) for (const id of this.providerReads.keys()) if (!hosts.some((h) => h.id === id)) this.providerReads.delete(id);
-    return good || this.providerReads.size ? [...new Set([...this.providerReads.values()].flatMap((r) => r.ready))] : null;
-  }
-
-  private keepProviders(): void {
-    const value = JSON.stringify({ reads: [...this.providerReads], info: this.providerInfoList });
-    this.db.prepare(`INSERT OR REPLACE INTO governor_settings (key, value) VALUES (?, ?)`).run(PROVIDER_SNAPSHOT, value);
-  }
-
-  private restoreProviders(): void {
-    const row = this.db.prepare(`SELECT value FROM governor_settings WHERE key = ?`).get(PROVIDER_SNAPSHOT) as { value: string } | undefined;
-    if (!row) return;
-    try {
-      const kept = JSON.parse(row.value) as { reads: [string, { at: number; ready: string[] }][]; info: ProviderInfo[] | null };
-      this.providerReads = new Map(kept.reads);
-      this.readyProviders = new Set(kept.reads.flatMap(([, r]) => r.ready));
-      this.providerInfoList = kept.info;
-    } catch {
-      // unreadable: the next refresh replaces it
-    }
-  }
-
-  private async refreshProviders(now: number, s: GovernorSettings): Promise<string[]> {
-    const ready = await this.readProviders(now);
-    if (!ready) return [];
     this.readyProviders = new Set(ready);
     let listed: Set<string> | null = null;
     if (this.port.allProviders) {
@@ -1854,7 +1784,6 @@ export class GovernorCore {
         this.log('warn', `reading provider names failed: ${msg(err)}`);
       }
     }
-    this.keepProviders();
     // Every provider's model list, ready or not: a harness Cloudroom can't call ready yet (still
     // starting, or one that reports readiness its own way) still shows its models, marked not ready.
     if (this.port.models) {
@@ -2751,10 +2680,7 @@ export class GovernorCore {
     const s = this.settings();
     if (now - this.lastProviderSync >= s.quota_poll_ms) {
       this.lastProviderSync = now;
-      // A slow machine must not hold up releasing threads: the refresh finishes by itself.
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      await Promise.race([this.syncProviders(now, s), new Promise((done) => (timer = setTimeout(done, PROVIDER_WAIT_MS)))]);
-      clearTimeout(timer);
+      await this.syncProviders(now, s);
     }
     await this.pollQuotas(now, s);
     if (now - this.lastRoomCheck >= ROOM_CHECK_MS) {

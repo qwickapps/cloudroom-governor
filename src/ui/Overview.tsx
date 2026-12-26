@@ -356,12 +356,6 @@ export function Overview({ go }: { go: Go }) {
       </Card>
 
 
-      {!!snap.providers?.missed.length && (
-        <div className="op-note" role="status" data-testid="providers-old">
-          {snap.providers.missed.join(', ')} did not answer the last provider check. {snap.providers.at ? `Its names and lists are from ${ago(Date.now() - snap.providers.at)} ago.` : 'Its providers have not been read yet.'}
-        </div>
-      )}
-
       {(snap.busyHosts ?? []).map((h) => (
         <div key={h.hostId ?? 'server'} className="op-note" role="status" data-testid="host-busy">
           {h.name} is short of room: {h.why}. New agent work there waits and starts on its own once it has room; running threads carry on.

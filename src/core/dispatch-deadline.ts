@@ -197,16 +197,13 @@ export function withTimeout<T>(call: () => Promise<T>, ms: number, what: string)
  * never cut short: a call that timed out could still be applied afterwards, leaving a slot and an account out of step
  * with the thread. A slow change defers the message through the gate instead.
  */
-/** The provider read asks every machine and runs only in the background: a slow laptop took 31 s (Dec 26), so it has its own limit. */
-const PROVIDERS_MS = 30_000;
-
-export function boundPort<P extends object>(port: P, readMs = 4_000, providersMs = PROVIDERS_MS): P {
+export function boundPort<P extends object>(port: P, readMs = 4_000): P {
   const reads = new Set(['threadStatus', 'tokenCounters', 'threadCatalog', 'models', 'providers', 'contextUsage']);
   return new Proxy(port, {
     get(target, key, receiver) {
       const v = Reflect.get(target, key, receiver) as unknown;
       if (typeof v !== 'function' || typeof key !== 'string' || !reads.has(key)) return v;
-      return (...args: unknown[]) => withTimeout(() => (v as (...a: unknown[]) => Promise<unknown>).apply(target, args), key === 'providers' ? providersMs : readMs, key);
+      return (...args: unknown[]) => withTimeout(() => (v as (...a: unknown[]) => Promise<unknown>).apply(target, args), readMs, key);
     },
   });
 }

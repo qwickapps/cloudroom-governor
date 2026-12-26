@@ -1,9 +1,5 @@
 # Changelog
 
-## 1.2.1
-
-- The background provider check now has 30 seconds instead of the 4 meant for starting a thread, and asks each computer by itself, so one slow laptop no longer blanks every provider. The last good lists are kept through a restart, and the page says which computer did not answer and how old its lists are.
-
 ## 1.2.0
 
 - **A weekly or monthly window is no longer held by the burn-rate forecast while pace lines are on.** A short burst, stretched over days, held background work at half the allowed use. Its pace line guards it; the forecast still holds short windows and windows without a pace line. Hold messages name the date as well as the time, and `simulate` shows the effect of a changed forecast threshold.

@@ -319,12 +319,8 @@ export function sdkPort(bb: RoomPluginApi, clock: Clock = systemClock, readRoom:
       // Cloudroom's own usage store first (no extra asks of the provider), else ask through Cloudroom.
       return usage.read(hostId ?? null, providerId);
     },
-    async providerHosts() {
-      const hosts = (await bb.sdk.hosts.list()) as { id: string; name: string; status?: string }[];
-      return hosts.filter((h) => h.status === undefined || h.status === 'connected').map((h) => ({ id: h.id, name: h.name }));
-    },
-    async providers(hostId) {
-      const r = (await bb.sdk.system.providerStates(hostId ? { hostId } : undefined)) as { providers?: { providerId: string; status: string }[] };
+    async providers() {
+      const r = (await bb.sdk.system.providerStates()) as { providers?: { providerId: string; status: string }[] };
       return (r.providers ?? []).filter((p) => p.status === 'ready').map((p) => p.providerId);
     },
     async providerInfo() {
