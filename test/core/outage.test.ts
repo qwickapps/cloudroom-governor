@@ -55,7 +55,7 @@ describe('provider outages', () => {
 
   it("doesn't count failures a retry can't fix, or ones spread past the window", async () => {
     const ctx = setup();
-    for (const id of ['a', 'b', 'c']) await runAndFail(ctx, id, 'opencode', { category: 'billing' });
+    for (const id of ['a', 'b', 'c']) await runAndFail(ctx, id, 'opencode', { category: 'unauthorized' });
     expect(events(ctx.core, 'provider_down')).toEqual([]);
     await runAndFail(ctx, 'd');
     await runAndFail(ctx, 'e');

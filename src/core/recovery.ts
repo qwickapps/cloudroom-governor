@@ -22,27 +22,9 @@ export interface FailedTurn {
   interruptionReason: string | null;
   /** The turn started before the machine last booted: it may be what took the machine down. */
   turnStartedBeforeBoot: boolean;
-  /** The error the thread shows, read from its events; null or absent when it can't be read. */
-  text?: string | null;
-  /** The provider's own error code (`model_not_found`). */
-  providerCode?: string | null;
 }
 
-export type FailureClass =
-  | 'rate-limit'
-  | 'transient'
-  | 'restart'
-  | 'stall'
-  | 'context'
-  | 'fatal'
-  | 'unknown'
-  /** The turn never started: a start timeout or an empty internal error. */
-  | 'start'
-  | 'too-big'
-  | 'signed-out'
-  | 'model-gone'
-  /** The account's monthly quota is empty, whatever its meter says. */
-  | 'quota-out';
+export type FailureClass = 'rate-limit' | 'transient' | 'restart' | 'stall' | 'context' | 'fatal' | 'unknown';
 
 export interface FailureVerdict {
   cls: FailureClass;
@@ -54,8 +36,6 @@ export interface FailureVerdict {
   compact: boolean;
   /** Plain words for events and the dashboard. */
   why: string;
-  /** The wait before each retry, instead of the usual backoff. */
-  delays?: number[];
 }
 
 /** The provider or the network failed; the same request is likely to work a little later. */
@@ -75,13 +55,6 @@ export function countsAsOutage(f: FailedTurn): boolean {
   const h = f.httpStatus;
   return h !== null && (h >= 500 || h === 408);
 }
-
-/** Errors known by their words; Cloudroom reports most of them with no category. */
-const NOT_STARTED = /agent didn't start in time|Timed out preparing the selected|^(Command [\w.]+ failed: )?Internal error(: (timed out|\{"details":""\}))?$/i;
-const QUOTA_EMPTY = /exceeded your monthly quota/i;
-const PROMPT_TOO_BIG = /admitted_turn_failed|prompt is too long/i;
-const SIGNED_OUT = /authentication_error|not (signed|logged) in|please (run \/login|(sign|log) ?in)/i;
-const MODEL_GONE = /model_not_found|\bmodel\b[^.:;]{0,60}(not found|does not exist)/i;
 
 /** Retrying the same request can't help: a person (or a config change) has to step in. */
 const FATAL = new Set([
@@ -111,13 +84,6 @@ export function classifyFailure(f: FailedTurn): FailureVerdict {
     return { cls: 'stall', retry: true, maxRetries: null, compact: false, why: 'Cloudroom stopped it after it made no progress' };
   }
   const c = f.category;
-  const text = f.text ?? '';
-  const stop = (cls: FailureClass, why: string): FailureVerdict => ({ cls, retry: false, maxRetries: 0, compact: false, why });
-  if (QUOTA_EMPTY.test(text)) return stop('quota-out', 'the account is out of monthly quota');
-  if (PROMPT_TOO_BIG.test(text)) return stop('too-big', 'its prompt is too big for the model');
-  if (c === 'unauthorized' || f.httpStatus === 401 || SIGNED_OUT.test(text)) return stop('signed-out', 'it is signed out');
-  if (f.providerCode === 'model_not_found' || f.providerCode === 'modelNotFound' || f.httpStatus === 404 || MODEL_GONE.test(text)) return stop('model-gone', 'the model is gone');
-  if (NOT_STARTED.test(text)) return { cls: 'start', retry: true, maxRetries: 2, compact: false, why: 'the agent did not start', delays: [120_000, 600_000] };
   if (c === 'rate-limit') return { cls: 'rate-limit', retry: true, maxRetries: null, compact: false, why: 'the provider rate-limited it' };
   if (c && TRANSIENT.has(c)) return { cls: 'transient', retry: true, maxRetries: null, compact: false, why: `the provider failed (${c})` };
   if (c === 'context-window-exceeded') return { cls: 'context', retry: true, maxRetries: 1, compact: true, why: 'its context window was full' };
@@ -126,9 +92,7 @@ export function classifyFailure(f: FailedTurn): FailureVerdict {
   const h = f.httpStatus;
   if (h !== null && (h >= 500 || h === 408)) return { cls: 'transient', retry: true, maxRetries: null, compact: false, why: `the provider failed (HTTP ${h})` };
   if (h === 429) return { cls: 'rate-limit', retry: true, maxRetries: null, compact: false, why: 'the provider rate-limited it (HTTP 429)' };
-  if (h === 403) return { cls: 'fatal', retry: false, maxRetries: 0, compact: false, why: `retrying won't help (HTTP ${h})` };
-  // An error that can be read and is not known: retrying it blind does nothing.
-  if (!c && text) return stop('fatal', 'it failed with an error a retry is not known to fix');
+  if (h === 401 || h === 403) return { cls: 'fatal', retry: false, maxRetries: 0, compact: false, why: `retrying won't help (HTTP ${h})` };
   // Unknown: one more try, then a person looks.
   return { cls: 'unknown', retry: true, maxRetries: 1, compact: false, why: c ? `it failed (${c})` : 'it failed for a reason the provider did not give' };
 }

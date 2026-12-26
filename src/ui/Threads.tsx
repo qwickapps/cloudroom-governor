@@ -114,8 +114,6 @@ export interface ListedRow {
   hostId?: string | null;
   /** Cloudroom waits on the person: a question to answer or a permission to grant. */
   needsYou?: boolean;
-  /** Why its last turn failed and what Optimus does next. */
-  failure?: string | null;
   /** Why Optimus holds it, when it waits. */
   reason?: string | null;
   /** Its permission mode at its last start, when Optimus saw it. */
@@ -197,14 +195,14 @@ function families(rows: ListedRow[], matches: ListedRow[]) {
 }
 
 type Show = 'all' | StateKey;
-/** Every state has a count, so they add up to All; Stopping shows only when there are some. */
+/** Every state has a count, so they add up to All; Stopping and Failed show only when there are some. */
 const SHOW: { id: Show; label: string; always: boolean }[] = [
   { id: 'all', label: 'All', always: true },
   { id: 'needs', label: 'Needs you', always: true },
   { id: 'waiting', label: 'Waiting', always: true },
-  { id: 'failed', label: 'Failed', always: true },
   { id: 'running', label: 'Running', always: true },
   { id: 'stopping', label: 'Stopping', always: false },
+  { id: 'failed', label: 'Failed', always: false },
   { id: 'idle', label: 'Idle', always: true },
 ];
 
@@ -236,7 +234,7 @@ function writeFolded(ids: string[]): void {
 export function Threads({ go, selected }: { go: Go; selected: string | null }) {
   const rpc = useGov();
   const nav = useBbNavigate();
-  const all = useLive(async () => (await rpc.call('threads.all', null)) as { threads: ListedRow[]; more?: boolean; blocks?: string[] }, [rpc], 5_000, 'threads.all');
+  const all = useLive(async () => (await rpc.call('threads.all', null)) as { threads: ListedRow[]; more?: boolean }, [rpc], 5_000, 'threads.all');
   const machines = useMachines();
   const presets = useLive(async () => ((await rpc.call('presets.list', null)) as { presets: Preset[] }).presets, [rpc], 0, 'threads.presets');
   const [find, setFind] = useState('');
@@ -326,7 +324,6 @@ export function Threads({ go, selected }: { go: Go; selected: string | null }) {
   shownPick.current = current;
   const now = Date.now();
   const counts = Object.fromEntries(SHOW.map(({ id }) => [id, id === 'all' ? rows.length : rows.filter((t) => showOf(t) === id).length])) as Record<Show, number>;
-  const blocks = all.data.blocks ?? [];
   // What needs the person: a question, a failed turn, then threads Optimus holds.
   const attention = (['needs', 'failed', 'waiting'] as const).flatMap((k) => rows.filter((t) => stateOf(t) === k));
   // Its listed descendants, each once (a parent cycle or a self-parent is counted once, never forever).
@@ -377,16 +374,11 @@ export function Threads({ go, selected }: { go: Go; selected: string | null }) {
           </button>
         ))}
       </div>
-      {(attention.length > 0 || blocks.length > 0) && (
+      {attention.length > 0 && (
         <section className="op-card op-stack op-attn" aria-labelledby="op-attn-h">
           <h2 id="op-attn-h" className="op-h2">
             Needs attention
           </h2>
-          {blocks.map((line) => (
-            <p key={line} className="op-small">
-              {line}.
-            </p>
-          ))}
           <ul className="op-stack" style={{ gap: 10 }}>
             {attention.slice(0, attnAll ? attention.length : 3).map((t) => {
               const name = shortTitle(t.title) ?? 'Untitled thread';
@@ -398,9 +390,7 @@ export function Threads({ go, selected }: { go: Go; selected: string | null }) {
                       {stateOf(t) === 'needs'
                         ? 'Waiting for your answer in Cloudroom: open the thread to reply.'
                         : stateOf(t) === 'failed'
-                          ? t.failure
-                            ? `Its last turn failed: ${t.failure}.`
-                            : 'Its last turn failed in Cloudroom: open the thread to see why and try again.'
+                          ? 'Its last turn failed in Cloudroom: open the thread to see why and try again.'
                           : `${heldLine(t, now) ?? 'Waiting for room'}${t.reason ? `: ${t.reason}` : ''}. It starts by itself when there is room.`}
                     </p>
                   </div>
