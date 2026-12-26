@@ -528,6 +528,8 @@ export const MIGRATIONS: string[] = [
   // The ask (provider|model) a held queued message carries, and when it was first seen: it outlives the waiter row (swept after minutes unasked), so a message queued before a pick is still recognised after a long gap.
   `ALTER TABLE thread_class ADD COLUMN queued_ask TEXT`,
   `ALTER TABLE thread_class ADD COLUMN queued_at INTEGER`,
+  // While a catalog or capacity timer uses count, retain the preceding refusal streak for target.
+  `ALTER TABLE reroute_guard ADD COLUMN refusal_count INTEGER NOT NULL DEFAULT 0`,
 ];
 
 /** One policy as seeded. */

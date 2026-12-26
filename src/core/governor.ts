@@ -1263,7 +1263,7 @@ export class GovernorCore {
     // on its requested lane with no refusal on record is consistent with this path; its cause is unconfirmed.)
     const offPreset = !candidates.some((c) => covers(c.lane, current));
     const here = cands.find((c) => covers(c.lane, current));
-    const guard = this.db.prepare(`SELECT * FROM reroute_guard WHERE thread_id = ?`).get(input.threadId) as { target: string; count: number; stuck: number; reason: string | null; next_at: number | null } | undefined;
+    const guard = this.db.prepare(`SELECT * FROM reroute_guard WHERE thread_id = ?`).get(input.threadId) as { target: string; count: number; refusal_count: number; first_at: number; stuck: number; reason: string | null; next_at: number | null } | undefined;
     // Check before an outage or a no-room wait can overwrite the move.
     // Only a usable listed model can take its normal admission checks after a move.
     if (guard?.reason === 'moved') {
@@ -1279,21 +1279,31 @@ export class GovernorCore {
       return this.hold(waiter, reason, now + delay, now, true);
     }
     if (!offPreset && catalog && !catalog.get(current.provider)?.length) return null;
-    const busyReason = (retryAt: number) =>
-      `remove it and send it again: ${laneName(current)} is not on its ${preset.name} preset. Cloudroom will not switch a thread while its turn is pending or running. Retry at ${new Date(retryAt).toISOString().slice(11, 19)} UTC`;
+    const blockedModel = offPreset ? `${laneName(current)} is not on its ${preset.name} preset` : `${laneName(current)} cannot be used here`;
+    const busyReason = (at: number) =>
+      `remove it and send it again: ${blockedModel}. Cloudroom will not switch a thread while its turn is pending or running. Retry at ${new Date(at).toISOString().slice(11, 19)} UTC`;
     const waitOutside = (reason: string, sendAt: number): Decision => this.hold(waiter, reason, sendAt, now, true);
-    // Do not replace an active refusal with a shorter catalog or capacity timer.
-    // A 409 applies to the pending turn even when a different destination opens.
-    if (offPreset && guard?.reason === 'refused' && guard.next_at !== null && now < guard.next_at) {
-      return waitOutside(busyReason(guard.next_at), guard.next_at);
-    }
+    // A capacity or catalog timer has its own count. Keep the previous refusal streak
+    // until a move is attempted, even if the timer spans the retry deadline or a restart.
+    const refused = guard?.reason === 'refused' || guard?.reason === 'failed';
+    const refusals = refused ? guard.count : guard?.refusal_count ?? 0;
+    const retryAt = refused && guard.next_at !== null && now < guard.next_at ? guard.next_at : null;
+    const retry = (at: number) => {
+      const reason = guard?.reason === 'failed'
+        ? `Moving to ${guard.target} failed. Retry at ${new Date(at).toISOString().slice(11, 19)} UTC`
+        : busyReason(at);
+      return waitOutside(reason, at);
+    };
+    const recordWait = (reason: 'unverified' | 'noroom', count: number, nextAt: number) => {
+      this.db.prepare(`INSERT OR REPLACE INTO reroute_guard (thread_id, target, count, first_at, last_at, stuck, reason, next_at, refusal_count)
+                       VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?)`)
+        .run(input.threadId, guard?.target ?? '', count, guard?.first_at ?? now, now, reason, nextAt, refusals);
+    };
     const holdUnverified = (detail: string): Decision => {
+      if (retryAt !== null) return retry(retryAt);
       const count = guard?.reason === 'unverified' ? guard.count + 1 : 1;
       const delay = [15_000, 30_000, 60_000][Math.min(count - 1, 2)]!;
-      this.db
-        .prepare(`INSERT INTO reroute_guard (thread_id, target, count, first_at, last_at, stuck, reason, next_at) VALUES (?, '', ?, ?, ?, 0, 'unverified', ?)
-                  ON CONFLICT(thread_id) DO UPDATE SET target = '', count = excluded.count, last_at = excluded.last_at, stuck = 0, reason = 'unverified', next_at = excluded.next_at`)
-        .run(input.threadId, count, now, now, now + delay);
+      recordWait('unverified', count, now + delay);
       if (count === 1) this.event('reroute_failed', { thread_id: input.threadId, priority, detail });
       return this.hold(waiter, `not started: no ${preset.name} model can be verified (${detail.slice(0, 50)}), and ${laneName(current)} is not on it. Asking again in ${Math.round(delay / 1000)} s`, now + delay, now, true);
     };
@@ -1301,7 +1311,6 @@ export class GovernorCore {
       if (offPreset) return holdUnverified(candidates.find((c) => !c.usable && c.why)?.why ?? (catalog && ![...catalog.values()].some((m) => m.length) ? "none of its model lists could be read" : "none of its models is eligible"));
       return null;
     }
-    if (offPreset) this.db.prepare(`DELETE FROM reroute_guard WHERE thread_id = ? AND reason = 'unverified'`).run(input.threadId);
     const own = cands.filter((c) => !c.stepDown);
     const first = (own[0] ?? cands[0])!.lane;
     const has = (l: Lane) => this.laneCapacity(l, input.threadId, priority, now, s, host, !!catalog).ok;
@@ -1320,6 +1329,7 @@ export class GovernorCore {
       const room = (l: Lane) => has(l) || (priority === 0 && this.laneOpensP0(l, input.threadId, now, s, host, !!catalog));
       const pick = own.find((c) => room(c.lane)) ?? cands.find((c) => room(c.lane));
       if (!pick) {
+        if (retryAt !== null) return retry(retryAt);
         const g = guard;
         const waits = [30_000, 60_000, 120_000, 300_000];
         // Looked at again at every check (a lane may free up), but the timer grows only when it runs out, and the same words are said until then.
@@ -1327,19 +1337,13 @@ export class GovernorCore {
         const count = running ? g!.count : g?.reason === 'noroom' ? g.count + 1 : 1;
         const delay = waits[Math.min(count - 1, waits.length - 1)]!;
         const nextAt = running ? g!.next_at! : now + delay;
-        if (!running) {
-          this.db
-            .prepare(`INSERT INTO reroute_guard (thread_id, target, count, first_at, last_at, stuck, reason, next_at) VALUES (?, '', ?, ?, ?, 0, 'noroom', ?)
-                      ON CONFLICT(thread_id) DO UPDATE SET target = '', count = excluded.count, last_at = excluded.last_at, stuck = 0, reason = 'noroom', next_at = excluded.next_at`)
-            .run(input.threadId, count, now, now, nextAt);
-        }
+        if (!running) recordWait('noroom', count, nextAt);
         const first = own[0] ?? cands[0];
         const whyNot = first ? this.laneWhyNot(first.lane, input.threadId, priority, now, s, host, !!catalog) : null;
         const detail = `no ${preset.name} model has room now${whyNot ? ` (${laneName(first!.lane)}: ${whyNot.replace(/ for \d+ ?[a-z]+$/, '')})` : ''}`;
         const barred = offPreset ? `not started on ${laneName(current)}, which ${preset.name} does not list` : `${laneName(current)} cannot take it now`;
         return this.hold(waiter, `${detail}; ${barred}. Looked at again at every check and on a timer of up to 5 minutes`, nextAt, now, true);
       }
-      this.db.prepare(`DELETE FROM reroute_guard WHERE thread_id = ? AND reason = 'noroom'`).run(input.threadId);
       target = pick.lane;
       why = `its preset is ${preset.name}`;
     } else if (capacityHold || overCap) {
@@ -1370,31 +1374,26 @@ export class GovernorCore {
     target = pick;
     // A refusal keeps its retry deadline. A message outside the preset waits outside the queue.
     const targetKey = `${target.provider}:${target.model}`;
-    if (guard?.target === targetKey && guard.reason === 'refused' && guard.next_at !== null && now < guard.next_at) {
-      if (here) return null;
-      return waitOutside(busyReason(guard.next_at), guard.next_at);
-    }
+    if (retryAt !== null && guard?.target === targetKey) return here ? null : retry(retryAt);
     try {
       await this.port.updateThread(input.threadId, target.provider, target.model, preset.effort);
     } catch (err) {
       const busy = switchBusy(err);
-      const count = guard && guard.target === targetKey && guard.reason === 'refused' ? guard.count + 1 : 1;
+      const count = guard?.target === targetKey ? refusals + 1 : 1;
       // a thread that can't be switched yet is asked again after a minute, then less and less often
       const delay = (busy ? [60_000, 300_000, 900_000] : [5_000, 15_000, 60_000, 300_000])[Math.min(count - 1, busy ? 2 : 3)]!;
       this.db
-        .prepare(`INSERT INTO reroute_guard (thread_id, target, count, first_at, last_at, stuck, reason, next_at) VALUES (?, ?, ?, ?, ?, 0, 'refused', ?)
-                  ON CONFLICT(thread_id) DO UPDATE SET target = excluded.target, count = excluded.count, last_at = excluded.last_at, reason = 'refused', next_at = excluded.next_at`)
-        .run(input.threadId, targetKey, count, now, now, now + delay);
+        .prepare(`INSERT OR REPLACE INTO reroute_guard (thread_id, target, count, first_at, last_at, stuck, reason, next_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
+        .run(input.threadId, targetKey, count, count === 1 ? now : guard?.first_at ?? now, now, count >= 3 && !here ? 1 : 0, busy ? 'refused' : 'failed', now + delay);
       // said once per refusal run, not at every try (rupa, Dec 24: thousands of the same line)
       if (count === 1) this.event('reroute_failed', { thread_id: input.threadId, priority, detail: `to ${laneName(target)}: ${msg(err)}` });
       // On a lane its preset lists, the move can wait: it runs where it is. Off the preset it must not run at all.
       if (here) return null;
       const why = busy
         ? busyReason(now + delay)
-        : `${preset.name} is its preset, but moving it to ${laneName(target)} failed (${msg(err).slice(0, 80)}); asking again in ${Math.round(delay / 1000)} s. It will not start on ${laneName(current)}, which ${preset.name} does not list`;
-      if (count >= 3 && !(guard && guard.stuck)) {
-        this.db.prepare(`UPDATE reroute_guard SET stuck = 1 WHERE thread_id = ?`).run(input.threadId);
-        this.event('reroute_stuck', { thread_id: input.threadId, priority, detail: `${why}. If this is the thread's first message, the message itself is the pending turn: remove it and send it again` });
+        : `Moving to ${laneName(target)} failed (${msg(err).slice(0, 80)}). Retry in ${Math.round(delay / 1000)} s. ${blockedModel}`;
+      if (count === 3) {
+        this.event('reroute_stuck', { thread_id: input.threadId, priority, detail: busy ? `${why}. If this is the thread's first message, the message itself is the pending turn: remove it and send it again` : why });
       }
       return waitOutside(why, now + delay);
     }
