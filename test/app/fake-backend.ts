@@ -67,7 +67,7 @@ async function backend(opts: BackendOptions = {}) {
           if (opts.removed?.has(threadId)) throw new Error('404 thread not found');
           const waiting = queued.has(threadId);
           const status = opts.threadStatus ?? (waiting ? 'idle' : 'active');
-          return { ...makeThreadResponse({ id: threadId, status: status as 'idle' | 'active', queuedMessageCount: waiting ? 1 : 0 }), ...(opts.machine ? { environmentId: 'env-worker', projectId: 'project-worker' } : {}) };
+          return { ...makeThreadResponse({ id: threadId, status: status as 'idle' | 'active', queuedMessageCount: waiting ? 1 : 0, dispatchingMessageCount: 0 }), ...(opts.machine ? { environmentId: 'env-worker', projectId: 'project-worker' } : {}) };
         },
         experimental_listDescendants: ({threadIds}) => ({threads: threadIds.map(threadId => ({threadId, descendantIds: [...listed.filter(t => t.parentThreadId === threadId).map(t => String(t.id)), ...(opts.hiddenDescendants?.[threadId] ?? [])]}))}),
         archive: async (args) => { if (opts.actionDelayMs) await new Promise((r) => setTimeout(r, opts.actionDelayMs)); opts.actions?.push(['archive', args]); if (opts.keptLive) return { ok: true, archivedThreadIds: [], keptLiveThreadIds: [args.threadId] }; return { ok: true, archivedThreadIds: [args.threadId] }; },

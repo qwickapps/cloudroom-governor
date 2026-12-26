@@ -83,8 +83,8 @@ export interface CloudroomPort {
   sendMessage(threadId: string, text: string): Promise<void>;
   /** The thread's status (`active`, `idle`, `error`, ...), or null when it no longer exists. */
   threadStatus(threadId: string): Promise<string | null>;
-  /** Status and queue depth from the same thread snapshot. */
-  waiterState?(threadId: string): Promise<{ status: string; queuedMessageCount: number }>;
+  /** Only a thread GET counts messages claimed for dispatch separately from the queue. */
+  waiterState?(threadId: string): Promise<{ queuedMessageCount: number; dispatchingMessageCount?: number }>;
   /**
    * The thread's cumulative token counters from its latest usage report (total, and the cached
    * input part of it), or null when the provider hasn't reported any.
@@ -283,6 +283,7 @@ export const RESERVATION_FLOOR = 0.25;
 
 export class GovernorCore {
   private lastPrune = 0;
+  private waiterCursor = 0;
 
   constructor(
     readonly db: DB,
@@ -2496,12 +2497,15 @@ export class GovernorCore {
     this.db.prepare(`DELETE FROM waiters WHERE last_asked_at < ?`).run(now - s.waiter_stale_ms);
     // A steer can start a held turn without a lease or another dispatch check.
     if (this.port.waiterState) {
-      const rows = this.db.prepare(`SELECT thread_id, last_asked_at FROM waiters`).all() as Pick<WaiterRow, 'thread_id' | 'last_asked_at'>[];
+      // Rotate through small batches, wrapping to the oldest rows after the cursor reaches the end.
+      const rows = this.db.prepare(`SELECT rowid, thread_id, last_asked_at FROM waiters ORDER BY rowid <= ?, rowid LIMIT 8`)
+        .all(this.waiterCursor) as { rowid: number; thread_id: string; last_asked_at: number }[];
+      this.waiterCursor = rows.at(-1)?.rowid ?? 0;
       const unchanged = this.db.prepare(`SELECT 1 FROM waiters WHERE thread_id = ? AND last_asked_at = ?`);
       await Promise.all(rows.map(async w => {
         const t = await this.port.waiterState!(w.thread_id).catch(() => null);
-        // Keep the place of an unreadable thread or one that asked again during the read.
-        if ((t?.status === 'active' || t?.queuedMessageCount === 0) && unchanged.get(w.thread_id, w.last_asked_at)) {
+        // Even an active thread can have a follow-up. A retry claimed by the drain is absent from the queue.
+        if (t?.queuedMessageCount === 0 && t.dispatchingMessageCount === 0 && unchanged.get(w.thread_id, w.last_asked_at)) {
           this.removeWaiter(w.thread_id);
         }
       }));

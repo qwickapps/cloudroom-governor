@@ -15,8 +15,9 @@ async function load() {
   const clock = new FakeClock();
   const threads = new Map<
     string,
-    { status: Status; queued?: number; tokens: number | null; cached: number; metadata: Record<string, unknown>; goal?: string; requestId?: string; openItem?: { id: string; type: string } }
+    { status: Status; queued?: number; dispatching?: number; tokens: number | null; cached: number; metadata: Record<string, unknown>; goal?: string; requestId?: string; openItem?: { id: string; type: string } }
   >();
+  const reads: string[] = [];
   const sent: { threadId: string; text: string }[] = [];
   const retries: { threadId: string; turnRequestId?: string; sendAt?: number; reason?: string }[] = [];
   const usage: Record<string, unknown> = {};
@@ -29,7 +30,11 @@ async function load() {
     pluginId: 'usage-governor',
     sdk: {
       threads: {
-        get: ({ threadId }) => makeThreadResponse({ id: threadId, status: thread(threadId).status, queuedMessageCount: thread(threadId).queued ?? 0 }),
+        get: ({ threadId }) => {
+          reads.push(threadId);
+          const t = thread(threadId);
+          return makeThreadResponse({ id: threadId, status: t.status, queuedMessageCount: t.queued ?? 0, dispatchingMessageCount: t.dispatching ?? 0 });
+        },
         stop: ({ threadId }) => {
           thread(threadId).status = 'idle';
           return { ok: true };
@@ -91,7 +96,7 @@ async function load() {
     await host.harness.emitThreadEvent('thread.idle', { thread: makeThreadResponse({ id, status: 'idle' }) } as never);
   };
   const status = async () => (await host.harness.callRpc('status')) as StatusSnapshot;
-  return { host, harness: host.harness, clock, threads, thread, sent, retries, dispatch, idle, status, usage, hostProviders };
+  return { host, harness: host.harness, clock, threads, thread, reads, sent, retries, dispatch, idle, status, usage, hostProviders };
 }
 
 /** One pass of the control loop. */
@@ -243,7 +248,8 @@ describe('control loop', () => {
       thread(id).queued = 1;
       expect(await dispatch(id)).toMatchObject({ action: 'wait', reason: expect.stringContaining('pacing launches') });
     }
-    thread('steered').status = 'active'; // A follow-up is queued, but the turn is already running.
+    thread('steered').status = 'active';
+    thread('steered').queued = 0;
     expect(await dispatch('steered', { join: true })).toEqual({ action: 'proceed' });
     thread('empty').queued = 0;
     clock.advance(5000);
@@ -252,6 +258,47 @@ describe('control loop', () => {
     await loop(harness);
     expect((await status()).waiting.map(w => w.thread_id)).toEqual(['next']);
     expect(await dispatch('next')).toEqual({ action: 'proceed' });
+  });
+
+  it.each([
+    { status: 'idle', queued: 0, dispatching: 1 },
+    { status: 'active', queued: 1, dispatching: 0 },
+  ] as const)('keeps FIFO when $status with $queued queued and $dispatching claimed', async state => {
+    const { dispatch, harness, clock, thread } = await plugin();
+    await dispatch('first');
+    Object.assign(thread('held'), state);
+    expect((await dispatch('held')).action).toBe('wait');
+    clock.advance(10);
+    thread('later').status = 'idle';
+    thread('later').queued = 1;
+    expect((await dispatch('later')).action).toBe('wait');
+
+    clock.advance(5000);
+    await loop(harness);
+    thread('held').status = 'idle';
+    expect(await dispatch('held')).toEqual({ action: 'proceed' });
+  });
+
+  it('checks at most eight waiters per tick and reaches the rest on the next pass', async () => {
+    const { dispatch, harness, clock, thread, reads } = await plugin();
+    await dispatch('first');
+    for (let i = 0; i < 12; i++) {
+      const id = `held-${i}`;
+      thread(id).status = 'idle';
+      thread(id).queued = 1;
+      expect((await dispatch(id)).action).toBe('wait');
+    }
+    reads.length = 0;
+    const probes = () => reads.filter(id => id.startsWith('held-'));
+    clock.advance(5000);
+    await loop(harness);
+    const first = probes();
+    expect(first.length).toBeLessThanOrEqual(8);
+    reads.length = 0;
+    clock.advance(5000);
+    await loop(harness);
+    expect(probes().length).toBeLessThanOrEqual(8);
+    expect(new Set([...first, ...probes()]).size).toBe(12);
   });
 
   it('reads token use and frees slots of threads that went idle quietly', async () => {
