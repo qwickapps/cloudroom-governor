@@ -10,8 +10,6 @@ export interface HostPressure {
   memAvailFrac: number | null;
   /** Swap in use, as a share of all swap; null with no swap. */
   swapUsedFrac: number | null;
-  /** Memory available to new work in bytes. */
-  memAvailBytes?: number | null;
   /** The 5-minute load average per CPU core. */
   loadPerCpu: number | null;
 }
@@ -25,11 +23,9 @@ export interface HostRoom {
 // Short of room when any is true; room again only when all clear (so it doesn't flap).
 const MEM_LOW = 0.1;
 const MEM_OK = 0.2;
-// Each is enough on its own: a 4 GB server with full swap stopped answering while neither a memory share nor the load average had moved (Dec 26).
-const AVAIL_LOW = 1024 ** 3;
-const AVAIL_OK = 1.5 * 1024 ** 3;
 const SWAP_HIGH = 0.8;
-const SWAP_OK = 0.7;
+const SWAP_MEM_LOW = 0.25;
+const SWAP_MEM_OK = 0.35;
 const LOAD_HIGH = 2.5;
 const LOAD_OK = 1.5;
 
@@ -41,10 +37,8 @@ export function judgeRoom(p: HostPressure, wasTight: boolean): HostRoom {
   const swap = p.swapUsedFrac;
   const load = p.loadPerCpu;
   const reasons: string[] = [];
-  const bytes = p.memAvailBytes ?? null;
-  if (bytes !== null && bytes < (wasTight ? AVAIL_OK : AVAIL_LOW)) reasons.push(`only ${Math.round(bytes / 1024 ** 2)} MB of memory is free`);
-  else if (mem !== null && mem < (wasTight ? MEM_OK : MEM_LOW)) reasons.push(`only ${pct(mem)} of its memory is free`);
-  if (swap !== null && swap > (wasTight ? SWAP_OK : SWAP_HIGH)) reasons.push(`its swap is ${pct(swap)} full`);
+  if (mem !== null && mem < (wasTight ? MEM_OK : MEM_LOW)) reasons.push(`only ${pct(mem)} of its memory is free`);
+  if (swap !== null && mem !== null && swap >= SWAP_HIGH && mem < (wasTight ? SWAP_MEM_OK : SWAP_MEM_LOW)) reasons.push(`its swap is ${pct(swap)} full`);
   if (load !== null && load >= (wasTight ? LOAD_OK : LOAD_HIGH)) reasons.push(`it has ${load.toFixed(1)} times more work waiting than CPU cores`);
   if (!reasons.length) return { tight: false, why: null };
   const why = reasons.length > 1 ? `${reasons.slice(0, -1).join(', ')} and ${reasons[reasons.length - 1]}` : reasons[0]!;
@@ -52,7 +46,7 @@ export function judgeRoom(p: HostPressure, wasTight: boolean): HostRoom {
 }
 
 /** Parse Linux's /proc/meminfo into the two shares, or nulls where a field is missing. */
-export function fromMeminfo(text: string): Pick<HostPressure, 'memAvailFrac' | 'swapUsedFrac' | 'memAvailBytes'> {
+export function fromMeminfo(text: string): Pick<HostPressure, 'memAvailFrac' | 'swapUsedFrac'> {
   const kb = (name: string) => {
     const m = new RegExp(`^${name}:\\s+(\\d+)`, 'm').exec(text);
     return m ? Number(m[1]) : null;
@@ -63,7 +57,6 @@ export function fromMeminfo(text: string): Pick<HostPressure, 'memAvailFrac' | '
   const swapFree = kb('SwapFree');
   return {
     memAvailFrac: total && avail !== null ? Math.min(1, avail / total) : null,
-    memAvailBytes: avail !== null ? avail * 1024 : null,
     swapUsedFrac: swapTotal && swapFree !== null ? Math.max(0, Math.min(1, (swapTotal - swapFree) / swapTotal)) : null,
   };
 }
