@@ -151,6 +151,13 @@ function stateWord(t: ListedRow): { text: string; tone: 'ok' | 'warn' | undefine
   return STATE_WORDS[stateOf(t)];
 }
 
+/** A family's one state: the most urgent of its threads (needs you, then failed, waiting, stopping, running, idle). */
+const FAMILY_ORDER: StateKey[] = ['needs', 'failed', 'waiting', 'stopping', 'running', 'idle'];
+export function familyState(rows: ListedRow[]): StateKey {
+  const seen = new Set(rows.map(stateOf));
+  return FAMILY_ORDER.find((k) => seen.has(k)) ?? 'idle';
+}
+
 /** Busy threads first (waiting, then running), then the rest by newest activity. */
 export function orderThreads(rows: ListedRow[]): ListedRow[] {
   const rank = (t: ListedRow) => (t.governed === 'waiting' ? 0 : t.governed || BUSY.has(t.status) ? 1 : 2);
@@ -207,6 +214,23 @@ export function showOf(t: ListedRow): StateKey {
 /** Narrow screens show the thread under the list: picking one moves focus to it, and Back returns. */
 const narrow = () => typeof document !== 'undefined' && ['phone', 'tablet'].includes((document.querySelector('.op') as HTMLElement | null)?.dataset.layout ?? '');
 
+const FOLDED_KEY = 'optimus.threads.folded';
+function readFolded(): string[] {
+  try {
+    const v = JSON.parse(localStorage.getItem(FOLDED_KEY) ?? '[]') as unknown;
+    return Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string').slice(0, 500) : [];
+  } catch {
+    return [];
+  }
+}
+function writeFolded(ids: string[]): void {
+  try {
+    localStorage.setItem(FOLDED_KEY, JSON.stringify(ids.slice(-500)));
+  } catch {
+    /* storage may be unavailable: folding then lasts for the visit */
+  }
+}
+
 export function Threads({ go, selected }: { go: Go; selected: string | null }) {
   const rpc = useGov();
   const nav = useBbNavigate();
@@ -245,20 +269,18 @@ export function Threads({ go, selected }: { go: Go; selected: string | null }) {
     .filter((h) => h.name)
     .sort((a, b) => a.name.localeCompare(b.name));
   // Each top-level thread with its family, in the order families() gives.
-  const groups: { root: ListedRow; rows: { row: ListedRow; depth: number }[]; waiting: number }[] = [];
+  const groups: { root: ListedRow; rows: { row: ListedRow; depth: number }[]; waiting: number; rootWaiting: boolean; state: StateKey }[] = [];
   for (const item of shown) {
-    if (item.depth === 0 || !groups.length) groups.push({ root: item.row, rows: [], waiting: 0 });
+    if (item.depth === 0 || !groups.length) groups.push({ root: item.row, rows: [], waiting: 0, rootWaiting: false, state: 'idle' });
     const g = groups[groups.length - 1]!;
     g.rows.push(item);
-    if (item.depth > 0 && item.row.governed === 'waiting') g.waiting++;
-  }
-  // A folded family still shows every waiting descendant, with the threads between it and the top.
-  const keep = new Set<string>();
-  for (const g of groups)
-    for (const { row } of g.rows) {
-      if (row.governed !== 'waiting') continue;
-      for (let cur: ListedRow | undefined = row, n = 0; cur && cur.id !== g.root.id && n < 50; cur = cur.parentThreadId ? byId.get(cur.parentThreadId) : undefined, n++) keep.add(cur.id);
+    if (item.row.governed === 'waiting') {
+      // The top thread counts too (a folded family shows no row to say it waits), but apart, so the number never reads as a subagent count.
+      if (item.depth > 0) g.waiting++;
+      else g.rootWaiting = true;
     }
+  }
+  for (const g of groups) g.state = familyState(g.rows.map((x) => x.row));
   const titles = new Map(rows.map(t => [t.id, shortTitle(t.title)]));
   const live = useThreadLive(matches.slice(0, 40).map(row => row.id));
   const [selection, setSelection] = useState({ query: q, id: null as string | null });
@@ -271,8 +293,14 @@ export function Threads({ go, selected }: { go: Go; selected: string | null }) {
   // Which thread the focus panel shows, to move focus to its title only when another is picked (narrow screens).
   const shownPick = useRef<string | null>(null);
   const focusPick = useRef(false);
-  // Folded families, by top-level thread id: kept while searching, so clearing the search restores them.
-  const [collapsed, setCollapsed] = useState<string[]>([]);
+  // Folded families, by top-level thread id: kept while searching (clearing the search restores them) and across a page refresh.
+  const [collapsed, setCollapsedState] = useState<string[]>(readFolded);
+  const setCollapsed = (next: (c: string[]) => string[]) =>
+    setCollapsedState((c) => {
+      const v = next(c);
+      writeFolded(v);
+      return v;
+    });
   const noticeRef = useRef<HTMLParagraphElement>(null);
   // A long list draws its first families at once and the rest a moment later, so the page opens fast.
   const [drawAll, setDrawAll] = useState(false);
@@ -317,7 +345,16 @@ export function Threads({ go, selected }: { go: Go; selected: string | null }) {
     return `On ${machineNameOf(hostId, machines.data?.machines)}`;
   };
   const presetName = (id: string | null) => (id ? (presets.data?.find((p) => p.id === id)?.name ?? id) : null);
-  const backToList = () => document.querySelector<HTMLButtonElement>(`[data-thread-row="${CSS.escape(current ?? '')}"]`)?.focus();
+  // Back to the list: the thread's own row, or, when its family is folded and the row is not there, that family's header.
+  const backToList = () => {
+    const row = document.querySelector<HTMLButtonElement>(`[data-thread-row="${CSS.escape(current ?? '')}"]`);
+    if (row) return row.focus();
+    const g = groups.find((x) => x.rows.some((r) => r.row.id === current));
+    if (g) document.querySelector<HTMLButtonElement>(`[data-family="${CSS.escape(g.root.id)}"]`)?.focus();
+  };
+  // The families on screen that can fold (none while searching, filtering or with grouping off).
+  const roots = searching ? [] : groups.filter((g) => g.rows.length > 1).map((g) => g.root.id);
+  const allFolded = roots.length > 0 && roots.every((id) => collapsed.includes(id));
   return (
     <main className="op-main" data-testid="optimus-threads">
       {notice && (
@@ -409,6 +446,14 @@ export function Threads({ go, selected }: { go: Go; selected: string | null }) {
             <button type="button" className="op-chip" aria-pressed={grouped} onClick={() => setGrouped((v) => !v)}>
               Group by parent
             </button>
+            <button
+              type="button"
+              className="op-chip"
+              disabled={!roots.length}
+              onClick={() => setCollapsed((c) => (allFolded ? c.filter((x) => !roots.includes(x)) : [...new Set([...c, ...roots])]))}
+            >
+              {allFolded ? 'Open all' : 'Collapse all'}
+            </button>
           </div>
           {shown.length === 0 && (
             <p className="op-empty">
@@ -425,7 +470,6 @@ export function Threads({ go, selected }: { go: Go; selected: string | null }) {
             {(drawAll ? groups : groups.slice(0, 40)).map((g) => {
               const kids = g.rows.length - 1;
               const open = searching || !collapsed.includes(g.root.id);
-              const visible = open ? g.rows : g.rows.filter(({ row }) => row.id === g.root.id || keep.has(row.id));
               const rootName = shortTitle(g.root.title) ?? 'Untitled thread';
               return (
                 <li key={g.root.id} className={kids ? 'op-family' : undefined}>
@@ -434,21 +478,32 @@ export function Threads({ go, selected }: { go: Go; selected: string | null }) {
                       type="button"
                       className="op-family-toggle"
                       aria-expanded={open}
-                      aria-controls={`op-family-${g.root.id}`}
+                      data-family={g.root.id}
+                      aria-controls={open ? `op-family-${g.root.id}` : undefined}
                       disabled={searching}
-                      title={searching ? 'Clear the search to fold or unfold families' : undefined}
+                      title={searching ? 'Clear the search to fold or unfold families' : rootName}
                       onClick={() => setCollapsed((c) => (c.includes(g.root.id) ? c.filter((x) => x !== g.root.id) : [...c, g.root.id]))}
                     >
                       <span aria-hidden="true">{open ? '▾' : '▸'}</span>
-                      <span className="op-grow op-wrap">Family: {rootName}</span>
-                      <span className="op-muted op-small">
-                        {kids} {kids === 1 ? 'subagent' : 'subagents'}
-                        {g.waiting ? `, ${g.waiting} waiting` : ''}
+                      {/* One line: the name takes what is left and is cut with an ellipsis; the state and the counts keep their room. */}
+                      <span className="op-family-name">Family: {rootName}</span>
+                      <span className="op-family-state">
+                        <Pill tone={STATE_WORDS[g.state].tone}>{STATE_WORDS[g.state].text}</Pill>
+                      </span>
+                      <span className="op-muted op-small op-family-counts">
+                        <span className="op-family-full">
+                          {kids} {kids === 1 ? 'subagent' : 'subagents'}
+                          {g.waiting ? `, ${g.waiting} waiting` : ''}{g.rootWaiting ? ', top thread waiting' : ''}
+                        </span>
+                        {/* On a phone the same counts, shorter, so the line still shows them. */}
+                        <span className="op-family-short">{kids}{g.waiting || g.rootWaiting ? ` · ${g.waiting + (g.rootWaiting ? 1 : 0)} waiting` : ''}</span>
                       </span>
                     </button>
                   )}
+                  {/* A folded family is its header and counts only: no rows, no blank space, nothing to Tab into. */}
+                  {(open || kids === 0) && (
                   <ul id={`op-family-${g.root.id}`} className="op-stack" style={{ gap: 4 }}>
-                    {visible.map(({ row: t, depth }) => {
+                    {g.rows.map(({ row: t, depth }) => {
               const l = live.data?.[t.id];
               const doing = liveLine(l, now);
               const name = shortTitle(t.title) ?? 'Untitled thread';
@@ -493,6 +548,7 @@ export function Threads({ go, selected }: { go: Go; selected: string | null }) {
               );
             })}
                   </ul>
+                  )}
                 </li>
               );
             })}

@@ -1727,6 +1727,38 @@
   text-align: left;
   cursor: pointer;
 }
+.op-family-name {
+  flex: 1 1 9em;
+  min-width: 9em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.op-family-state {
+  flex: none;
+  white-space: nowrap;
+}
+/* The counts give way last-but-one: they are cut with an ellipsis before the name is cut further (the whole sentence is the button's accessible name). */
+.op-family-counts {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 0.78rem;
+}
+.op-family-toggle { gap: 6px; padding-inline: 10px; }
+.op-family-short { display: none; }
+/* A narrow list (a phone, or the side column of the workspace) gets the shorter counts, so the line still shows them. */
+.op-family { container-type: inline-size; }
+@container (max-width: 440px) {
+  .op-family-full { display: none; }
+  .op-family-short { display: inline; }
+}
+/* Folded, the family is this one line and nothing else. */
+.op-family-toggle[aria-expanded='false'] {
+  border-bottom: 0;
+}
 .op-family-toggle:disabled {
   cursor: default;
 }
@@ -2109,6 +2141,10 @@
   border-color: var(--op-accent);
   background: var(--op-accent-bg);
   color: var(--op-accent-ink);
+}
+.op-chips .op-chip:disabled {
+  opacity: 0.5;
+  cursor: default;
 }
 .op-chips .op-chip:focus-visible {
   outline: 2px solid var(--op-accent);
