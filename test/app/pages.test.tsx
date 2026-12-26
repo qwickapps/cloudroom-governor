@@ -7,11 +7,14 @@ import { VERSION } from '../../src/version.js';
 import app, { parseRoute } from '../../app.js';
 import { WRITE_RPCS } from '../../server.js';
 import type { Complete } from '../../src/core/ask.js';
+import { markUseful, resetStar } from '../../src/ui/star.js';
+import { familyState } from '../../src/ui/Threads.js';
 import { backend, open, readQuota } from './backend.js';
 
 afterEach(() => {
   cleanup();
   sessionStorage.clear();
+  resetStar();
 });
 
 const ok = (id: string, models: { model: string; displayName: string; isDefault?: boolean }[], selected: { model: string; displayName: string }[] = []) => ({
@@ -331,6 +334,58 @@ describe('thread families (#19)', () => {
     fireEvent.click(again);
     expect(again.getAttribute('aria-expanded')).toBe('true');
     expect(shownTitles()).toEqual(expect.arrayContaining(['Open Main lead', 'Open Check docs', 'Open Grandchild task', 'Open Write code', 'Open Run tests']));
+  });
+
+  it('the folded line carries the name, the family state and the counts, and reads as one sentence to a screen reader', async () => {
+    const b = await fleet();
+    await open('threads', b);
+    const toggle = await screen.findByRole('button', { name: /^Family: Main lead/ });
+    fireEvent.click(toggle);
+    expect(toggle.textContent).toContain('Family: Main lead');
+    expect(toggle.getAttribute('aria-label')).toBeNull(); // the visible words are the name, so a screen reader hears what is shown
+    // The visible line: the name in its own cut-off cell, the state as a pill, the counts after them.
+    expect(toggle.querySelector('.op-family-name')!.textContent).toBe('Family: Main lead');
+    expect(toggle.querySelector('.op-family-state')!.textContent).toBe('Waiting');
+    expect(toggle.querySelector('.op-family-counts')!.textContent).toContain('5 subagents, 2 waiting');
+    expect(toggle.getAttribute('title')).toBe('Main lead'); // the whole name on hover when the line cuts it
+    // Another family with nothing waiting says so with its own state.
+    const second = screen.getByRole('button', { name: /^Family: Second lead/ });
+    expect(second.querySelector('.op-family-state')!.textContent).toBe('Idle');
+  });
+
+  it('the family state is the most urgent of the family: needs you, failed, waiting, stopping, running, idle', () => {
+    const row = (o: object) => o as never;
+    expect(familyState([row({ status: 'idle' }), row({ status: 'idle' })])).toBe('idle');
+    expect(familyState([row({ status: 'idle' }), row({ status: 'active' })])).toBe('running');
+    expect(familyState([row({ status: 'active' }), row({ governed: 'waiting' })])).toBe('waiting');
+    expect(familyState([row({ governed: 'waiting' }), row({ status: 'error' })])).toBe('failed');
+    expect(familyState([row({ status: 'error' }), row({ needsYou: true })])).toBe('needs');
+    expect(familyState([])).toBe('idle');
+  });
+
+  it('a thread picked inside a folded family is not in the list (nothing of the family shows but its line) while its panel stays', async () => {
+    const b = await fleet();
+    localStorage.setItem('optimus.threads.folded', JSON.stringify(['p']));
+    await open('threads/k1', b);
+    const toggle = await screen.findByRole('button', { name: /^Family: Main lead/ });
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    expect(shownTitles()).not.toContain('Open Write code');
+    expect(toggle.closest('li')!.querySelector('ul')).toBeNull();
+    expect((await screen.findAllByText('Write code')).length).toBeGreaterThan(0); // its own panel
+  });
+
+  it('a new waiting subagent arriving does not unfold the family: the counts grow on the same one line', async () => {
+    const b = await fleet();
+    const first = await open('threads', b);
+    fireEvent.click(await screen.findByRole('button', { name: /^Family: Main lead/ }));
+    first.unmount();
+    b.clock.advance(2000);
+    await b.dispatch('k9', { parent: 'p', title: 'Late helper' }); // another page load after a new child arrived
+    await open('threads', b);
+    const toggle = await screen.findByRole('button', { name: /^Family: Main lead/ });
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    expect(toggle.textContent).toMatch(/6 subagents, 3 waiting/);
+    expect(shownTitles()).not.toContain('Open Late helper');
   });
 
   it('counts a waiting top thread on its folded header too, since no row is left to say it waits', async () => {
@@ -901,7 +956,7 @@ describe("what failed on Raaj's install of 0.6.5 (Dec 19)", () => {
 });
 
 describe('ask', () => {
-  it('shows a proposed change with its forecast, applies it, and History undoes it', async () => {
+  it('applies the change it decides at once, shows it with Undo, and History undoes it', async () => {
     const complete: Complete = async () => ({
       reply: 'I can do that by keeping more of each window back.',
       threadId: null,
@@ -916,12 +971,11 @@ describe('ask', () => {
     fireEvent.click(within(dock).getByRole('button', { name: 'Send' }));
     await screen.findByText('I can do that by keeping more of each window back.');
     expect(screen.getByText('How hard to use each account')).toBeTruthy();
-    expect(screen.getByText('Careful (ends near 75%)')).toBeTruthy();
     expect(screen.getByText('Background work waits a little more.')).toBeTruthy();
-    // Nothing applies until Apply.
-    expect(((await b.host.harness.callRpc('settings.get')) as { settings: { pace_reserve_pct: number } }).settings.pace_reserve_pct).toBe(10);
-    fireEvent.click(screen.getByRole('button', { name: 'Apply change' }));
-    await waitFor(async () => expect(((await b.host.harness.callRpc('settings.get')) as { settings: { pace_reserve_pct: number } }).settings.pace_reserve_pct).toBe(25));
+    // Optimus decides it: applied at once, with an Undo, and nothing to approve.
+    expect(((await b.host.harness.callRpc('settings.get')) as { settings: { pace_reserve_pct: number } }).settings.pace_reserve_pct).toBe(25);
+    expect(screen.queryByRole('button', { name: 'Apply change' })).toBeNull();
+    expect(within(dock).getByRole('button', { name: 'Undo' })).toBeTruthy();
     cleanup();
     await open('history', b);
     await screen.findByText('Be more careful');
@@ -1168,9 +1222,33 @@ describe('settings page', () => {
 // has no layout, so colour contrast is checked here from the theme tokens (test/a11y/contrast.test.ts)
 // and in a real browser by test/e2e/a11y.e2e.mjs, which audits the pages these tests save when
 // A11Y_SNAPSHOT_DIR is set.
+describe('usage resets on the overview (Dec 24)', () => {
+  it('adds a reset, says pacing is off for that account and how to use it, and marks it used', async () => {
+    const b = await backend();
+    await readQuota(b.host);
+    await open('', b);
+    const card = (await screen.findByRole('heading', { level: 2, name: 'Usage resets' })).closest('section')!;
+    fireEvent.click(within(card).getByRole('button', { name: 'Add a reset' }));
+    fireEvent.change(within(card).getByLabelText('Account'), { target: { value: 'codex' } });
+    fireEvent.click(within(card).getByRole('button', { name: 'Add reset' }));
+    await within(card).findByText('Using quota fully', {}, { timeout: 12_000 });
+    expect(within(card).getByText(/doesn't pace this account while the reset is available/)).toBeTruthy();
+    expect(within(card).getByText(/Optimus can't use it for you/)).toBeTruthy();
+    fireEvent.click(within(card).getByRole('button', { name: 'I used it' }));
+    await within(card).findByText('Used', {}, { timeout: 12_000 });
+    const changes = (await b.host.harness.callRpc('changes.list', {})) as { changes: { title: string }[] };
+    expect(changes.changes.map((c) => c.title)).toEqual(expect.arrayContaining([expect.stringMatching(/^Usage reset for codex until/), 'Usage reset for codex used']));
+  }, 30_000);
+});
+
 describe('accessibility (axe, WCAG 2.1 AA)', () => {
   const PAGES: [string, string, ((b: Awaited<ReturnType<typeof backend>>) => Promise<void>)?][] = [
     ['overview', ''],
+    ['usage-reset', ''],
+    ['usage-reset-add', '', async () => {
+      fireEvent.click(await screen.findByRole('button', { name: 'Add a reset' }));
+      await screen.findByLabelText('Expires (your time)');
+    }],
     ['threads', 'threads/d'],
     ['thread-live', 'threads/a'],
     ['machine-preset', 'threads/a', async () => {
@@ -1187,6 +1265,14 @@ describe('accessibility (axe, WCAG 2.1 AA)', () => {
     ['presets', 'presets'],
     ['machines', 'machines/host-b'],
     ['machines-offline', 'machines/host-c'],
+    ['feedback-open', '', async () => {
+      fireEvent.click(await screen.findByRole('button', { name: /Send feedback/ }));
+      await screen.findByRole('dialog', { name: 'Send feedback about Optimus' });
+    }],
+    ['star-offer', '', async () => {
+      markUseful();
+      await screen.findByRole('region', { name: 'Star Optimus on GitHub' });
+    }],
     ['family-collapsed', 'threads', async () => {
       fireEvent.click(await screen.findByRole('button', { name: /^Family: Lead/ }));
     }],
@@ -1217,6 +1303,11 @@ describe('accessibility (axe, WCAG 2.1 AA)', () => {
     ['history', 'history'],
     ['logs', 'logs'],
     ['terms', 'terms'],
+    // A reopened page: the last view at once, the bar while it refreshes, and the note when that fails.
+    ['refreshing', ''],
+    ['stale-view', '', async () => {
+      await screen.findByText(/^Showing the view from/);
+    }],
   ];
   afterEach(() => document.documentElement.classList.remove('dark'));
   // axe asks a canvas whether text is an icon font; jsdom has none, which only means "no".
@@ -1244,11 +1335,24 @@ describe('accessibility (axe, WCAG 2.1 AA)', () => {
         });
         for (const id of ['a', 'b', 'c', 'd']) await b.dispatch(id, { parent: 'lead' });
         await readQuota(b.host);
+        if (name === 'usage-reset') {
+          await b.rpc['resets.add']({ account: 'codex', expiresAt: Date.now() + 5 * 3_600_000, note: null });
+          await b.rpc['resets.add']({ account: 'codex', expiresAt: Date.now() + 10 * 60_000, note: 'Second one' });
+        }
         if (name === 'machine-preset') {
           await b.rpc['presets.upsert']({ id: 'machines', lanes: 'codex:codex-mini, gateway:litellm/qwen' });
           await b.rpc['threads.setPreset']({ threadId: 'a', preset: 'machines' });
         }
+        if (name === 'refreshing' || name === 'stale-view') {
+          await open(path, b);
+          await screen.findByTestId('optimus-overview');
+          await waitFor(() => expect(document.querySelector('.op-skeleton, [aria-busy="true"]')).toBeNull());
+          cleanup();
+          // Every read now hangs (refreshing) or fails (stale): the page draws from its last view.
+          for (const k of Object.keys(b.rpc)) (b.rpc as Record<string, unknown>)[k] = name === 'refreshing' ? () => new Promise(() => {}) : async () => { throw new Error('Cloudroom did not answer'); };
+        }
         await open(path, b);
+        if (name === 'refreshing') await screen.findByRole('progressbar', { name: 'Refreshing' });
         const root = await screen.findByTestId('optimus');
         await waitFor(() => expect(root.getAttribute('data-op-theme')).toBe(theme));
         await waitFor(() => expect(root.querySelector('.op-skeleton, [aria-busy="true"]')).toBeNull());

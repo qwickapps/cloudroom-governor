@@ -6,7 +6,7 @@ import type { StatusSnapshot } from '../core/stats.js';
 import type { ModelPolicy, Priority } from '../core/types.js';
 import { when } from './format.js';
 import { eventWords } from './Overview.js';
-import { Card, ErrorNote, Loading, Pill, useGov, useLive, type Go } from './shared.js';
+import { Card, cachedView, ErrorNote, Loading, Pill, saveView, useGov, useLive, type Go } from './shared.js';
 
 const PAGE = 50;
 const RANGES = [
@@ -36,15 +36,17 @@ export function Logs({ go, thread }: { go: Go; thread: string | null }) {
   const [range, setRange] = useState('24h');
   const [live, setLive] = useState(true);
   const [cursors, setCursors] = useState<(number | undefined)[]>([undefined]);
-  const [page, setPage] = useState<Page | null>(null);
-  const [rows, setRows] = useState<LogRow[]>([]);
+  // The newest page as last seen with the same filters draws at once; the read refreshes it.
+  const viewKey = `logs:${JSON.stringify([groups, threadId, lane, find, range])}`;
+  const [page, setPage] = useState<Page | null>(() => cachedView<Page>(viewKey));
+  const [rows, setRows] = useState<LogRow[]>(() => cachedView<Page>(viewKey)?.events ?? []);
   const [fresh, setFresh] = useState<Set<number>>(new Set());
   const [unseen, setUnseen] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const seq = useRef(0);
-  const status = useLive(async () => (await rpc.call('status', null)) as StatusSnapshot, [rpc], 30_000);
-  const policies = useLive(async () => ((await rpc.call('policies.list', null)) as { policies: ModelPolicy[] }).policies, [rpc], 0);
+  const status = useLive(async () => (await rpc.call('status', null)) as StatusSnapshot, [rpc], 30_000, 'status');
+  const policies = useLive(async () => ((await rpc.call('policies.list', null)) as { policies: ModelPolicy[] }).policies, [rpc], 0, 'policies');
 
   useEffect(() => setThreadId(thread ?? ''), [thread]);
   useEffect(() => {
@@ -71,6 +73,7 @@ export function Logs({ go, thread }: { go: Go; thread: string | null }) {
     try {
       const p = (await rpc.call('logs.query', { ...filters(), before: cursors[index], limit: PAGE })) as Page;
       if (my !== seq.current) return;
+      if (index === 0) saveView(viewKey, p);
       setPage(p);
       setRows(p.events);
       setFresh(new Set());
@@ -81,7 +84,7 @@ export function Logs({ go, thread }: { go: Go; thread: string | null }) {
     } finally {
       if (my === seq.current) setLoading(false);
     }
-  }, [rpc, filters, cursors, index]);
+  }, [rpc, filters, cursors, index, viewKey]);
 
   useEffect(() => {
     void load();
@@ -212,7 +215,7 @@ export function Logs({ go, thread }: { go: Go; thread: string | null }) {
                     </td>
                     <td>
                       {e.thread_id ? (
-                        <button type="button" className="op-link" style={{ fontSize: 13, textAlign: 'left' }} onClick={() => go(`threads/${encodeURIComponent(e.thread_id!)}`)}>
+                        <button type="button" className="op-link" data-redact style={{ fontSize: 13, textAlign: 'left' }} onClick={() => go(`threads/${encodeURIComponent(e.thread_id!)}`)}>
                           {shortTitle(e.title) ?? 'A thread'}
                         </button>
                       ) : (

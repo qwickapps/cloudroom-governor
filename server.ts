@@ -11,11 +11,12 @@ import {
   type RoomPluginApi,
 } from '@cloudroom-dev/plugin-sdk';
 import { z } from 'zod';
-import { clipReason, GovernorCore, msg, REASON_PREFIX, systemClock, type Clock, type CloudroomPort, type DispatchInput, type ListedThread } from './src/core/governor.js';
+import { DispatchGate, boundPort, withTimeout } from './src/core/dispatch-deadline.js';
+import { clipReason, GovernorCore, msg, PENDING_SWITCH, REASON_PREFIX, systemClock, type Clock, type CloudroomPort, type DispatchInput, type ListedThread } from './src/core/governor.js';
 import { ask, type AskTurn, type Complete } from './src/core/ask.js';
 import type { SeenThread } from './src/core/find.js';
 import { liveFrom, type ItemEvent } from './src/core/activity.js';
-import { applyNew, applyProposed, ChangeError, describe, discard, forecast, listChanges, propose, undo, validateOps, type ChangeOp, type ChangeStatus, type NewChange } from './src/core/changes.js';
+import { applyNew, applyProposed, ChangeError, decide, describe, discard, forecast, listChanges, settlePending, undo, validateOps, type ChangeOp, type ChangeStatus, type NewChange } from './src/core/changes.js';
 import { explainThread, laneOpen, modelChoices, pools, simulate, type Change } from './src/core/insight.js';
 import { PRIORITY_NAMES, shortTitle } from './src/core/labels.js';
 import { listSources, SOURCE_KINDS, sourceLabel, sourceOf } from './src/core/upstreams.js';
@@ -24,6 +25,7 @@ import { gradeCatalog, type GradeFilter } from './src/core/grades.js';
 import { KEY_SECRET_SLOTS, estimateReading, fingerprint, getKey, getReading, keyStatus, listKeys, readOpenRouterKey, saveReading, type FetchLike, type KeyReading } from './src/core/keys.js';
 import { listRoutes } from './src/core/routes.js';
 import { LOG_GROUPS, queryLogs } from './src/core/logs.js';
+import { chooseMode } from './src/core/modes.js';
 import { fixForCode, loadErrorWords, machineNames, machineSummary, nameMachines, needsAttention, poolWords, threadFits, type CapacityFit, type MachineCatalog, type MachineProvider, type MachineRef } from './src/core/machines.js';
 import { deletePreset, EFFORTS, getPreset, knownContext, laneFits, listPresets, presetLanes, PresetError, tagModel, upsertPreset, type CatalogModel } from './src/core/presets.js';
 import { windowWords } from './src/core/quota.js';
@@ -76,7 +78,7 @@ const policyPatchSchema = policySchema.partial().omit({ updated_at: true }).exte
 // Built from the defaults, so every setting is carried and editable.
 const settingsSchema = z.object(
   Object.fromEntries(
-    Object.entries(DEFAULT_SETTINGS).map(([k, v]) => [k, typeof v === 'boolean' ? z.boolean() : typeof v === 'number' ? z.number() : Array.isArray(v) ? z.array(z.string()) : z.string()]),
+    Object.entries(DEFAULT_SETTINGS).map(([k, v]) => [k, typeof v === 'boolean' ? z.boolean() : typeof v === 'number' ? z.number() : k === 'usage_resets' ? z.array(z.any()) : Array.isArray(v) ? z.array(z.string()) : z.string()]),
   ) as unknown as Record<keyof typeof DEFAULT_SETTINGS, z.ZodTypeAny>,
 );
 
@@ -89,12 +91,20 @@ export const rpcContract = defineRpcContract({
   'policies.delete': { input: z.object({ id: z.string() }).strict(), output: resultSchema },
   'settings.get': { input: z.null(), output: z.object({ settings: settingsSchema, defaults: settingsSchema }) },
   'settings.update': { input: settingsSchema.partial().strict(), output: resultSchema.extend({ settings: settingsSchema }) },
+  /** A usage reset an account's provider granted: its account and when it expires (ms). */
+  'resets.add': { input: z.object({ account: z.string().min(1).max(80), expiresAt: z.number(), note: z.string().max(200).nullable().optional() }).strict(), output: resultSchema },
+  'resets.used': { input: z.object({ id: z.string().min(1).max(40) }).strict(), output: resultSchema },
+  'resets.remove': { input: z.object({ id: z.string().min(1).max(40) }).strict(), output: resultSchema },
   'threads.setPriority': {
     input: z.object({ threadId: z.string().min(1), priority: z.number().int().min(0).max(3), role: z.enum(ROLES).optional(), reason: z.string().max(300).optional() }).strict(),
     output: resultSchema,
   },
   'threads.setPreset': { input: z.object({ threadId: z.string().min(1), preset: z.string().nullable() }).strict(), output: resultSchema },
-  'presets.list': { input: z.null(), output: z.any() },
+  'presets.list': {
+    // A request is optional: a caller that names how it will start work gets each lane's mode and a pick.
+    input: z.union([z.null(), z.object({ mode: z.enum(['accept-edits', 'auto', 'full', 'flexible']), parentMode: z.enum(['accept-edits', 'auto', 'full']).nullable().optional(), launcherModes: z.array(z.enum(['accept-edits', 'auto', 'full'])).nullable().optional() }).strict()]),
+    output: z.any(),
+  },
   /** Read only: every preset checked against one thread's own machine (its environment's catalog). */
   'presets.forThread': { input: z.object({ threadId: z.string().min(1) }).strict(), output: z.any() },
   /** Read only: every model on the thread's own machine, eligible first, the rest with why not. */
@@ -273,6 +283,7 @@ export function sdkPort(bb: RoomPluginApi, clock: Clock = systemClock): Cloudroo
         pluginId?: string;
         icon?: { glyph?: string } | null;
         strings?: { iconTint?: { light: string; dark: string } };
+        capabilities?: { permissionModes?: string[] };
       }[];
       return list.map((p) => ({
         id: p.id,
@@ -281,6 +292,7 @@ export function sdkPort(bb: RoomPluginApi, clock: Clock = systemClock): Cloudroo
         pluginId: p.pluginId ?? null,
         glyph: p.icon?.glyph ?? null,
         tint: p.strings?.iconTint ?? null,
+        modes: p.capabilities?.permissionModes ?? null,
       }));
     },
     async fleetProviders() {
@@ -297,6 +309,10 @@ export function sdkPort(bb: RoomPluginApi, clock: Clock = systemClock): Cloudroo
     async updateThread(threadId, providerId, model, effort) {
       if (!model) throw new Error(`no model to pick on ${providerId}`);
       const current = (await bb.sdk.threads.get({ threadId })) as { providerId?: string | null; status?: string | null };
+      // A thread whose first turn hasn't run yet (pending) can't be switched at all: Cloudroom answers
+      // 409 "Wait until the agent finishes, then switch" for as long as its first message waits, so
+      // asking only fills the log (rupa, Dec 24: every few seconds for three held cards). Say so here.
+      if (current?.status === 'pending') throw new Error(PENDING_SWITCH);
       const sameHarness = !current?.providerId || current.providerId === providerId;
       // The move to another harness goes without idleSessionOnly, which is what refused a busy
       // thread. Refuse it here as Cloudroom would: it counts starting and active as running.
@@ -678,6 +694,10 @@ export { KEY_SECRET_SLOTS };
 export interface PluginOptions {
   /** Reads the secret in a key's slot (tests pass a fake). Default: this plugin's own secret settings. */
   keySecret?: (slot: string) => Promise<string | undefined>;
+  /** How long the dispatch checkpoint may take before it defers the message (default 6 s; Cloudroom's own limit is 10 s). Tests shorten it. */
+  dispatchDeadlineMs?: number;
+  /** Jitter source for deferrals (tests pass a fixed one). */
+  rand?: () => number;
   /** The HTTP call to a provider's key endpoint (tests pass a fake). Default: fetch. */
   keyFetch?: FetchLike;
   clock?: Clock;
@@ -708,6 +728,9 @@ export const WRITE_RPCS: Record<string, string> = {
   'policies.upsert': 'Changing a lane',
   'policies.delete': 'Deleting a lane',
   'settings.update': 'Changing settings',
+  'resets.add': 'Adding a usage reset',
+  'resets.used': 'Marking a usage reset used',
+  'resets.remove': 'Removing a usage reset',
   'threads.archive': 'Archiving a thread',
   'threads.delete': 'Deleting a thread',
   'threads.setPriority': "Changing a thread's priority",
@@ -800,7 +823,7 @@ export function createPlugin(options: PluginOptions = {}) {
     bb.storage.migrate(db, MIGRATIONS);
     seedPolicies(db, clock.now(), options.seedPolicies);
     options.seed?.(db);
-    const port = options.port ? options.port(bb) : sdkPort(bb, clock);
+    const port = boundPort(options.port ? options.port(bb) : sdkPort(bb, clock));
     async function descendants(threadId: string) {
       const r = await bb.sdk.threads.experimental_listDescendants({ threadIds: [threadId], includeArchived: true, includeHidden: true });
       const family = r.threads.find(t => t.threadId === threadId);
@@ -902,14 +925,18 @@ export function createPlugin(options: PluginOptions = {}) {
       }
     };
 
+    // Answers inside Cloudroom's 10 s limit: a decision still running is deferred with a jittered sendAt, never failed.
+    const gate = new DispatchGate({ now: () => clock.now(), deadlineMs: options.dispatchDeadlineMs, rand: options.rand, onLateEnded: (id, e) => core.threadEnded(id, 'ended while its dispatch was being decided', e), log: (level, text) => (level === 'warn' ? bb.log.warn(text) : bb.log.info(text)) });
     bb.experimental_hooks.on('message.dispatch', async (ctx): Promise<MessageDispatchHookDecision> => {
       try {
+        if (ctx.attempt === 'join-turn') return { action: 'proceed' };
+        const decision = await gate.answer(ctx.thread.id, async () => {
         let metadata: Record<string, unknown> | null = null;
         let originMetadata: DispatchInput['originMetadata'] = null;
         // Metadata is read only for a thread never classified, so it can't change a class later.
         if (core.firstSeen(ctx.thread.id) && ctx.attempt !== 'join-turn') {
           try {
-            metadata = (await bb.sdk.threads.getPluginMetadata({ threadId: ctx.thread.id })) as Record<string, unknown>;
+            metadata = (await withTimeout(() => bb.sdk.threads.getPluginMetadata({ threadId: ctx.thread.id }) as Promise<unknown>, 4_000, 'thread metadata')) as Record<string, unknown>;
           } catch {
             metadata = null;
           }
@@ -918,17 +945,19 @@ export function createPlugin(options: PluginOptions = {}) {
           const origin = ctx.thread.originPluginId ?? null;
           if (origin && getSettings(db).tier_metadata_plugins.includes(origin)) {
             try {
-              const data = (await bb.sdk.threads.getPluginMetadata({ threadId: ctx.thread.id, pluginId: origin })) as unknown;
+              const data = (await withTimeout(() => bb.sdk.threads.getPluginMetadata({ threadId: ctx.thread.id, pluginId: origin }) as Promise<unknown>, 4_000, 'thread metadata')) as unknown;
               if (data && typeof data === 'object' && !Array.isArray(data)) originMetadata = { pluginId: origin, data: data as Record<string, unknown> };
             } catch {
               originMetadata = null;
             }
           }
         }
-        await syncKeyFps();
-        const decision = await core.decide(toDispatchInput(ctx, metadata, originMetadata));
+        await withTimeout(() => syncKeyFps(), 4_000, 'key fingerprints');
+        const d = await core.decide(toDispatchInput(ctx, metadata, originMetadata));
         changed();
-        // Cloudroom fails a message whose wait reason is over 200 characters: never send one.
+        return d;
+      });
+      // Cloudroom fails a message whose wait reason is over 200 characters: never send one.
         return decision.action === 'wait' ? { ...decision, reason: clipReason(decision.reason) } : decision;
       } catch (err) {
         // Fail open for ordinary work, so a governor bug never stalls the fleet. Not for work a route or a paid key
@@ -949,6 +978,7 @@ export function createPlugin(options: PluginOptions = {}) {
     });
 
     const ended = (why: string, gone = false, deleted = false) => async ({ thread }: { thread: { id: string } }) => {
+      if (gone || deleted) gate.noteEnded(thread.id, { gone, deleted });
       try {
         await core.threadEnded(thread.id, why, { gone, deleted });
         changed();
@@ -1037,6 +1067,14 @@ export function createPlugin(options: PluginOptions = {}) {
 
     bb.background.service('control-loop', {
       async start(signal) {
+        // Proposals from before Optimus decided changes itself are settled once, at the start.
+        try {
+          if (await settlePending(core)) changed();
+        } catch (err) {
+          bb.log.warn(`settling waiting changes failed: ${msg(err)}`);
+        }
+        // Every message still waiting on Optimus is asked again once at start. Cloudroom never re-asks a row it already marked failed (those need their sender to queue them again).
+        await core.recheck();
         while (!signal.aborted) {
           try {
             await knowMachines(bb, core, 5 * 60_000);
@@ -1090,6 +1128,35 @@ export function createPlugin(options: PluginOptions = {}) {
           throw err;
         }
       },
+      'resets.add': async ({ account, expiresAt, note }) => {
+        const now = core.clock.now();
+        if (!(expiresAt > now)) return { ok: false, error: 'That time has passed: give when the reset expires.' };
+        const list = getSettings(db).usage_resets;
+        const id = `r${now.toString(36)}`;
+        try {
+          await fromPage(`Usage reset for ${account} until ${new Date(expiresAt).toISOString().slice(0, 16).replace('T', ' ')} UTC`, [
+            { kind: 'settings', patch: { usage_resets: [...list, { id, account, expiresAt, note: note?.trim() || null, usedAt: null }] } },
+          ]);
+          return { ok: true, error: null };
+        } catch (err) {
+          if (err instanceof SettingsError || err instanceof ChangeError) return { ok: false, error: err.message };
+          throw err;
+        }
+      },
+      'resets.used': async ({ id }) => {
+        const list = getSettings(db).usage_resets;
+        const r = list.find((x) => x.id === id);
+        if (!r) return { ok: false, error: 'no such reset' };
+        await fromPage(`Usage reset for ${r.account} used`, [{ kind: 'settings', patch: { usage_resets: list.map((x) => (x.id === id ? { ...x, usedAt: core.clock.now() } : x)) } }]);
+        return { ok: true, error: null };
+      },
+      'resets.remove': async ({ id }) => {
+        const list = getSettings(db).usage_resets;
+        const r = list.find((x) => x.id === id);
+        if (!r) return { ok: false, error: 'no such reset' };
+        await fromPage(`Usage reset for ${r.account} removed`, [{ kind: 'settings', patch: { usage_resets: list.filter((x) => x.id !== id) } }]);
+        return { ok: true, error: null };
+      },
       'threads.setPriority': async ({ threadId, priority, role, reason }) => {
         if (role !== undefined || !core.threadLane(threadId)) {
           // A role, or a thread the governor hasn't seen start: set directly (nothing to undo to).
@@ -1119,11 +1186,24 @@ export function createPlugin(options: PluginOptions = {}) {
         const r = await changeResult(() => fromPage(`${threadTitle(threadId)}: preset ${preset ? (getPreset(db, preset)?.name ?? preset) : 'none'}`, [{ kind: 'threadPreset', threadId, preset }]));
         return { ok: r.ok, error: r.error };
       },
-      'presets.list': () => ({
-        presets: listPresets(db).map((p) => ({
-          ...p,
-          lanes_detail: core.presetCandidates(p).map((c) => ({ ...c, kind: core.laneKind(c.lane), room: c.usable && laneOpen(core, c.lane, '', 1, null).ok })),
-        })),
+      'presets.list': (request) => ({
+        presets: listPresets(db).map((p) => {
+          const modesOf = (provider: string) => core.providerInfoList?.find((i) => i.id === provider)?.modes ?? null;
+          // room: for a person's message (P1); room_agent: for an agent's work (P2), which daily caps and pace
+          // lines hold first. Jarvis starts cards (P2) and read room alone, so it moved held cards onto a lane
+          // over its daily cap (rupa, Dec 24: Gemini at 18 of 14 points).
+          const lanes_detail = core.presetCandidates(p).map((c) => {
+            const modes = modesOf(c.lane.provider);
+            // Modes Cloudroom hasn't reported are not guessed: a caller is told, not given a mode that may be refused.
+            const choice = request ? (modes?.length ? chooseMode(modes, request) : { mode: null, why: 'its harness’s permission modes have not been read yet' }) : null;
+            const room_agent = c.usable && laneOpen(core, c.lane, '', 2, null).ok;
+            // start: the mode to enqueue this lane with, or null with the reason it can't start now.
+            const start = choice ? { mode: choice.mode, ok: room_agent && choice.mode !== null, why: choice.mode === null ? choice.why : room_agent ? null : c.usable ? 'has no room for an agent’s work now' : c.why } : undefined;
+            return { ...c, kind: core.laneKind(c.lane), room: c.usable && laneOpen(core, c.lane, '', 1, null).ok, room_agent, modes, ...(start ? { start } : {}) };
+          });
+          const pick = request ? lanes_detail.find((l) => !l.stepDown && l.start?.ok) ?? lanes_detail.find((l) => l.start?.ok) : undefined;
+          return { ...p, lanes_detail, ...(request ? { pick: pick ? { lane: pick.lane, mode: pick.start!.mode } : null, wait: pick ? null : lanes_detail.length ? `No lane can start now: ${lanes_detail.map((l) => `${l.lane.provider}${l.lane.model ? `:${l.lane.model}` : ''} ${l.start?.why ?? ''}`.trim()).join('; ')}` : 'the preset has no lanes' } : {}) };
+        }),
       }),
       'models.list': () => ({
         models: (
@@ -1281,18 +1361,21 @@ export function createPlugin(options: PluginOptions = {}) {
         };
         const seen = new Set(listed.map((t) => t.id));
         // A thread Optimus holds that the list leaves out (hidden, or past its first page) still shows.
-        const extra = [];
-        for (const id of held.keys()) {
-          if (seen.has(id)) continue;
-          // Lifecycle events may arrive after this read. A missing list entry alone also
-          // describes a paginated or hidden live thread, so consult Cloudroom before showing it.
-          try {
-            const thread = await bb.sdk.threads.get({ threadId: id });
-            if (!thread.archivedAt && !thread.deletedAt) extra.push(row(id, thread));
-          } catch (err) {
-            if (!/\b404\b|not.?found/i.test(msg(err))) throw err;
-          }
-        }
+        // Lifecycle events may arrive after this read. A missing list entry alone also describes a
+        // paginated or hidden live thread, so consult Cloudroom before showing it: all at once.
+        const missing = [...held.keys()].filter((id) => !seen.has(id));
+        const got = await Promise.all(
+          missing.map(async (id) => {
+            try {
+              const thread = await bb.sdk.threads.get({ threadId: id });
+              return !thread.archivedAt && !thread.deletedAt ? row(id, thread) : null;
+            } catch (err) {
+              if (!/\b404\b|not.?found/i.test(msg(err))) throw err;
+              return null;
+            }
+          }),
+        );
+        const extra = got.filter((x): x is NonNullable<typeof x> => x !== null);
         return { threads: [...listed.map((t) => row(t.id, t)), ...extra], more };
       },
       'machines.catalog': ({ refresh }) => readMachines(refresh === true),
@@ -1397,7 +1480,12 @@ export function createPlugin(options: PluginOptions = {}) {
           selected: selectedId ?? null,
           picked: pickedId ?? null,
         });
-        if (answer.change) changed();
+        if (answer.change) {
+          if (answer.change.status === 'applied') await core.recheck();
+          changed();
+          // Applied at once: read back what was saved, as Apply did.
+          if (answer.change.status === 'applied') return { ...answer, readback: readback(answer.change as { ops: unknown[] }) };
+        }
         return answer;
       },
       simulate: (change) => simulate(core, change as Change),
@@ -1681,14 +1769,14 @@ export function buildCli(bb: RoomPluginApi, core: GovernorCore, clock: Clock, ho
         },
       }),
       propose: cliCommand({
-        summary: 'Propose a change; it waits on the Optimus page until someone applies it',
+        summary: 'Make a change: Optimus applies it at once (undo it with `changes undo`); one that deletes a lane or preset waits on the page',
         options: {
           title: { type: 'string', description: 'The change in a few plain words', required: true },
           ops: { type: 'string', description: 'JSON array of operations, e.g. [{"kind":"threadPriority","threadId":"...","priority":2,"reason":"..."}]', required: true },
           why: { type: 'string', description: 'One sentence: why, and what it costs' },
           json: { type: 'boolean', description: 'Print JSON' },
         },
-        run({ options }, ctx) {
+        async run({ options }, ctx) {
           let ops: unknown;
           try {
             ops = JSON.parse(options.ops);
@@ -1696,10 +1784,12 @@ export function buildCli(bb: RoomPluginApi, core: GovernorCore, clock: Clock, ho
             throw new PluginCliError('--ops must be a JSON array', { code: 'invalid_change' });
           }
           try {
-            const c = propose(core, { title: options.title, ops: ops as ChangeOp[], who: ctx.threadId ? 'agent' : 'you', source: ctx.threadId ? 'an agent' : 'the CLI', threadId: ctx.threadId ?? null, note: options.why ?? null });
+            const c = await decide(core, { title: options.title, ops: ops as ChangeOp[], who: ctx.threadId ? 'agent' : 'you', source: ctx.threadId ? 'an agent' : 'the CLI', threadId: ctx.threadId ?? null, note: options.why ?? null });
+            if (c.status === 'applied') await core.recheck();
             bb.realtime.publish(CHANGED_CHANNEL, null);
             if (options.json) return json(c);
-            return { exitCode: 0, stdout: `Proposed #${c.id}: ${c.title}. It waits on the Optimus page for someone to apply it.\n${c.lines.map((l) => `  ${l.label}: ${l.before} → ${l.after}`).join('\n')}\n` };
+            const head = c.status === 'applied' ? `Applied #${c.id}: ${c.title}. Undo it with \`changes undo ${c.id}\`.` : `#${c.id}: ${c.title} waits on the Optimus page: ${c.note ?? 'it needs the owner'}`;
+            return { exitCode: 0, stdout: `${head}\n${c.lines.map((l) => `  ${l.label}: ${l.before} → ${l.after}`).join('\n')}\n` };
           } catch (err) {
             if (err instanceof ChangeError) throw new PluginCliError(err.message, { code: 'invalid_change' });
             throw err;

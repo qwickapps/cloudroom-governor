@@ -30,7 +30,8 @@ import {
 import type { DB } from './schema.js';
 import { catalogKnown, defaultModel, getPreset, listPresets, laneFits, presetLanes, presetNeeds, recordCatalog, type CatalogModel, type Preset } from './presets.js';
 import { effective, failureKind, HALF_LIFE_DAYS, MARGIN, MIN_EVIDENCE, recordCompleted, recordFailure, recordReport, statsFor, type ReportResult, type AutoLane, type SignalKind } from './auto.js';
-import { getSettings, type GovernorSettings } from './settings.js';
+import { getSettings, updateSettings, type GovernorSettings } from './settings.js';
+import { markUsed, openReset } from './resets.js';
 import { accountWords, machineName, type MachineRef } from './machines.js';
 import { providerLabel } from './labels.js';
 import { repointRemovedHarnesses } from './repoint.js';
@@ -71,6 +72,8 @@ export interface ProviderInfo {
   glyph?: string | null;
   /** The logo's colour in light and dark mode, when the provider sets one. */
   tint?: { light: string; dark: string } | null;
+  /** The permission modes the harness supports, when Cloudroom reports them. */
+  modes?: string[] | null;
 }
 
 export interface CloudroomPort {
@@ -256,6 +259,14 @@ const PERMISSION_MODES = ['accept-edits', 'auto', 'full'];
  * thread's own mode. A thread whose mode isn't known takes only a harness offering every mode.
  * Modes the machine didn't report are not checked.
  */
+/** What a move refused because the thread's first turn hasn't run yet says (Cloudroom can't switch it until then). */
+export const PENDING_SWITCH = "the thread hasn't started its first turn, and Cloudroom switches a thread only once it has";
+
+/** A move Cloudroom refuses because the thread is busy or hasn't started: asking again soon changes nothing. */
+function switchBusy(err: unknown): boolean {
+  return /\b409\b|until the agent finishes|hasn't started its first turn/i.test(msg(err));
+}
+
 export function permissionWhy(modes: readonly string[] | null | undefined, mode: string | null): string | null {
   if (!modes?.length) return null;
   if (mode) return modes.includes(mode) ? null : `its harness does not support ${mode} permission`;
@@ -974,6 +985,7 @@ export class GovernorCore {
              turn_provider = excluded.turn_provider, turn_model = excluded.turn_model`,
         )
         .run(threadId, primary.id, priority, role, now, turn?.provider ?? null, turn?.model ?? null);
+      this.db.prepare(`DELETE FROM resume_pending WHERE thread_id = ?`).run(threadId); // a started turn: it is not paused any more
       this.db.prepare(`DELETE FROM lease_policies WHERE thread_id = ?`).run(threadId);
       const lp = this.db.prepare(`INSERT INTO lease_policies (thread_id, policy_id) VALUES (?, ?)`);
       const launch = this.db.prepare(
@@ -1039,9 +1051,12 @@ export class GovernorCore {
    * until it has actually stopped. It is asked to carry on afterwards.
    */
   private async stopForPreemption(victim: LeaseRow, forWhat: string, settings: GovernorSettings, now: number, policyId: string): Promise<void> {
-    this.db
+    const marked = this.db
       .prepare(`UPDATE leases SET status = 'preempting', preempt_requested_at = ?, preempted_for = ? WHERE thread_id = ?`)
       .run(now, forWhat, victim.thread_id);
+    // The lease is gone: the thread ended (or a person stopped it) after this victim was picked. There is nothing to stop and no pause to undo.
+    if (marked.changes === 0) return;
+    this.pauseSeq.set(victim.thread_id, (this.pauseSeq.get(victim.thread_id) ?? 0) + 1);
     if (settings.resume_after_preemption) {
       this.db.prepare(`INSERT OR REPLACE INTO resume_pending (thread_id, requested_at) VALUES (?, ?)`).run(victim.thread_id, now);
     }
@@ -1119,10 +1134,21 @@ export class GovernorCore {
       return null;
     }
     target = pick;
+    // a move Cloudroom refused is not asked again before its time (it ran every tick before, Dec 24)
+    const targetKey = `${target.provider}:${target.model}`;
+    const guard = this.db.prepare(`SELECT target, count, reason, next_at FROM reroute_guard WHERE thread_id = ?`).get(input.threadId) as { target: string; count: number; reason: string | null; next_at: number | null } | undefined;
+    if (guard && guard.target === targetKey && guard.reason === 'refused' && guard.next_at !== null && now < guard.next_at) return null;
     try {
       await this.port.updateThread(input.threadId, target.provider, target.model);
     } catch (err) {
-      this.event('reroute_failed', { thread_id: input.threadId, priority, detail: `to ${laneName(target)}: ${msg(err)}` });
+      const busy = switchBusy(err);
+      const count = guard && guard.target === targetKey && guard.reason === 'refused' ? guard.count + 1 : 1;
+      const delay = (busy ? [60_000, 300_000, 900_000] : [5_000, 15_000, 60_000, 300_000])[Math.min(count - 1, busy ? 2 : 3)]!;
+      this.db
+        .prepare(`INSERT INTO reroute_guard (thread_id, target, count, first_at, last_at, stuck, reason, next_at) VALUES (?, ?, ?, ?, ?, 0, 'refused', ?)
+                  ON CONFLICT(thread_id) DO UPDATE SET target = excluded.target, count = excluded.count, last_at = excluded.last_at, reason = 'refused', next_at = excluded.next_at`)
+        .run(input.threadId, targetKey, count, now, now, now + delay);
+      if (count === 1) this.event('reroute_failed', { thread_id: input.threadId, priority, detail: `to ${laneName(target)}: ${msg(err)}` });
       return null;
     }
     // Its next start comes on the new lane: until then it must not hold up work on the old one.
@@ -1274,10 +1300,37 @@ export class GovernorCore {
       const k = holdKindFor(c.adm, priority);
       return k !== null && CAPACITY_HOLDS.includes(k);
     });
+    if (here) this.db.prepare(`DELETE FROM reroute_guard WHERE thread_id = ? AND reason = 'noroom'`).run(input.threadId);
     let target: Lane | null = null;
     let why = '';
     if (!here) {
-      target = (own.find((c) => has(c.lane)) ?? own[0] ?? cands.find((c) => has(c.lane)) ?? cands[0])!.lane;
+      // Presets list every suitable model, never the current limits: the thread takes the first listed lane that has room for it now. A lane
+      // that is rate limited, at its hard stop or past its pace line for this tier is skipped (a P0 may use the reserve, but never a rate limited
+      // lane). When no lane has room the thread is not moved to one that cannot take it, and it does not start off its preset either.
+      const room = (l: Lane) => has(l) || (priority === 0 && this.laneOpensP0(l, input.threadId, now, s, host, !!catalog));
+      const pick = own.find((c) => room(c.lane)) ?? cands.find((c) => room(c.lane));
+      if (!pick) {
+        const g = this.db.prepare(`SELECT reason, count, next_at FROM reroute_guard WHERE thread_id = ?`).get(input.threadId) as { reason: string | null; count: number; next_at: number | null } | undefined;
+        const waits = [30_000, 60_000, 120_000, 300_000];
+        // Looked at again at every check (a lane may free up), but the timer grows only when it runs out, and the same words are said until then.
+        const running = g?.reason === 'noroom' && g.next_at !== null && now < g.next_at;
+        const count = running ? g!.count : g?.reason === 'noroom' ? g.count + 1 : 1;
+        const delay = waits[Math.min(count - 1, waits.length - 1)]!;
+        const nextAt = running ? g!.next_at! : now + delay;
+        if (!running) {
+          this.db
+            .prepare(`INSERT INTO reroute_guard (thread_id, target, count, first_at, last_at, stuck, reason, next_at) VALUES (?, '', ?, ?, ?, 0, 'noroom', ?)
+                      ON CONFLICT(thread_id) DO UPDATE SET target = '', count = excluded.count, last_at = excluded.last_at, stuck = 0, reason = 'noroom', next_at = excluded.next_at`)
+            .run(input.threadId, count, now, now, nextAt);
+        }
+        const first = own[0] ?? cands[0];
+        const whyNot = first ? this.laneWhyNot(first.lane, input.threadId, priority, now, s, host, !!catalog) : null;
+        const detail = `no ${preset.name} model has room now${whyNot ? ` (${laneName(first!.lane)}: ${whyNot.replace(/ for \d+ ?[a-z]+$/, '')})` : ''}`;
+        const barred = offPreset ? `not started on ${laneName(current)}, which ${preset.name} does not list` : `${laneName(current)} cannot take it now`;
+        return this.hold(waiter, `${detail}; ${barred}. Looked at again at every check and on a timer of up to 5 minutes`, nextAt, now, true);
+      }
+      this.db.prepare(`DELETE FROM reroute_guard WHERE thread_id = ? AND reason = 'noroom'`).run(input.threadId);
+      target = pick.lane;
       why = `its preset is ${preset.name}`;
     } else if (capacityHold || overCap) {
       const next = own.find((c) => !covers(c.lane, current) && has(c.lane)) ?? cands.find((c) => c.stepDown && !covers(c.lane, current) && has(c.lane));
@@ -1336,14 +1389,16 @@ export class GovernorCore {
     try {
       await this.port.updateThread(input.threadId, target.provider, target.model, preset.effort);
     } catch (err) {
-      const busy = /\b409\b|until the agent finishes/i.test(msg(err));
+      const busy = switchBusy(err);
       const count = guard && guard.target === targetKey && guard.reason === 'refused' ? guard.count + 1 : 1;
-      const delay = [5_000, 15_000, 60_000, 300_000][Math.min(count - 1, 3)]!;
+      // a thread that can't be switched yet is asked again after a minute, then less and less often
+      const delay = (busy ? [60_000, 300_000, 900_000] : [5_000, 15_000, 60_000, 300_000])[Math.min(count - 1, busy ? 2 : 3)]!;
       this.db
         .prepare(`INSERT INTO reroute_guard (thread_id, target, count, first_at, last_at, stuck, reason, next_at) VALUES (?, ?, ?, ?, ?, 0, 'refused', ?)
                   ON CONFLICT(thread_id) DO UPDATE SET target = excluded.target, count = excluded.count, last_at = excluded.last_at, reason = 'refused', next_at = excluded.next_at`)
         .run(input.threadId, targetKey, count, now, now, now + delay);
-      this.event('reroute_failed', { thread_id: input.threadId, priority, detail: `to ${laneName(target)}: ${msg(err)}` });
+      // said once per refusal run, not at every try (rupa, Dec 24: thousands of the same line)
+      if (count === 1) this.event('reroute_failed', { thread_id: input.threadId, priority, detail: `to ${laneName(target)}: ${msg(err)}` });
       // On a lane its preset lists, the move can wait: it runs where it is. Off the preset it must not run at all.
       if (here) return null;
       const why = busy
@@ -1528,6 +1583,31 @@ export class GovernorCore {
    * `measured` is false when an account it spends records no use: it may have room, but nothing
    * shows it, so it gets no score and ranks after every lane whose room is known.
    */
+  /** Why a lane cannot take work of this tier now (rate limited, past its line, at its hard stop, down), or null when it has room: the words behind laneCapacity. */
+  laneWhyNot(lane: Lane, threadId: string, priority: Priority, now = this.clock.now(), s = this.settings(), host: string | null = null, scoped = false): string | null {
+    if (!scoped && this.readyProviders && !this.readyProviders.has(lane.provider)) return `${lane.provider} is not ready`;
+    const down = this.providerBlock(lane.provider, threadId, now, s);
+    if (down) return down.why;
+    const tier: Priority = priority === 0 ? 1 : priority;
+    for (const policy of this.policiesFor(lane.provider, lane.model)) {
+      const load = this.load(policy, now, s, host);
+      const adm = admit(policy, { ...load, active: 0, activeP0: 0, msSinceLastLaunch: Number.MAX_SAFE_INTEGER, intervalFactor: 1 }, now);
+      if (!allows(adm, tier)) return adm.holdReason ?? 'no room';
+      const q = this.accountOf(policy, host);
+      if (q && !openReset(s, q, now) && threadDayBurn(this.db, threadId, q, now).pct >= s.thread_day_cap_pct) return `this thread used its daily share of ${q}`;
+    }
+    return null;
+  }
+
+  /** Whether an urgent (P0) start could use this lane's reserve now: never a lane that is rate limited, down or exhausted. */
+  laneOpensP0(lane: Lane, threadId: string, now: number, s: GovernorSettings, host: string | null, scoped: boolean): boolean {
+    if (!scoped && this.readyProviders && !this.readyProviders.has(lane.provider)) return false;
+    if (this.providerBlock(lane.provider, threadId, now, s)) return false;
+    const policies = this.policiesFor(lane.provider, lane.model);
+    if (!policies.length) return false;
+    return policies.every((policy) => admit(policy, { ...this.load(policy, now, s, host), active: 0, activeP0: 0, msSinceLastLaunch: Number.MAX_SAFE_INTEGER, intervalFactor: 1 }, now).p0);
+  }
+
   laneCapacity(lane: Lane, threadId: string, priority: Priority, now = this.clock.now(), s = this.settings(), host: string | null = null, scoped = false): { ok: boolean; score: number | null; measured: boolean } {
     const no = { ok: false, score: null, measured: true };
     if (!scoped && this.readyProviders && !this.readyProviders.has(lane.provider)) return no;
@@ -1541,7 +1621,7 @@ export class GovernorCore {
       const adm = admit(policy, { ...load, active: 0, activeP0: 0, msSinceLastLaunch: Number.MAX_SAFE_INTEGER, intervalFactor: 1 }, now);
       if (!allows(adm, tier)) return no;
       const q = this.accountOf(policy, host);
-      if (q && threadDayBurn(this.db, threadId, q, now).pct >= s.thread_day_cap_pct) return no;
+      if (q && !openReset(s, q, now) && threadDayBurn(this.db, threadId, q, now).pct >= s.thread_day_cap_pct) return no;
       const view = this.budget(policy, now, s, host).quota;
       if (view?.state === 'ok' && !view.measured) measured = false;
       const t = view?.tightest;
@@ -1553,6 +1633,7 @@ export class GovernorCore {
   /** A thread past its daily share of an account it would run on (thread_day_cap_pct). */
   private threadOverDayCap(threadId: string, policies: ModelPolicy[], now: number, s: GovernorSettings, host: string | null): { reason: string; until: number } | null {
     for (const q of new Set(policies.map((p) => this.accountOf(p, host)).filter((x): x is string => !!x))) {
+      if (openReset(s, q, now)) continue;
       const b = threadDayBurn(this.db, threadId, q, now);
       if (b.pct >= s.thread_day_cap_pct) {
         return { reason: `this thread used ${round1(b.pct)} points of the ${q} account today (its daily share is ${s.thread_day_cap_pct})`, until: b.day.endsAt };
@@ -1755,7 +1836,8 @@ export class GovernorCore {
     if (lease) {
       await this.readTokens(threadId);
       this.release(lease, why);
-      // A turn that ran and ended normally: its provider works.
+      // A turn that ran and ended normally: its provider works. A pending resume is never touched here: a started turn already removed any older
+      // one, and one made while this turn ended (the hard stop landed during the token read) is still owed.
       if (why === 'thread idle' && lease.status === 'running') {
         this.providerWorks(threadId);
         await this.noteOutcomeCompleted(threadId);
@@ -1783,17 +1865,68 @@ export class GovernorCore {
    * control loop and the thread is never left stopped.
    */
   private async maybeResume(threadId: string): Promise<void> {
-    const pending = this.db.prepare(`SELECT thread_id FROM resume_pending WHERE thread_id = ?`).get(threadId);
+    const pending = this.db.prepare(`SELECT thread_id, requested_at FROM resume_pending WHERE thread_id = ?`).get(threadId) as { thread_id: string; requested_at: number } | undefined;
     if (!pending) return;
+    // Only when its lane can start it: a resume sent into a hard stop is held, starts again at the next gap and is stopped again (Dec 24, 23:15).
+    // The pending row stays, and the control loop sends the one resume once the lane's quota admits the thread's tier.
+    const held = this.resumeHold(threadId);
+    if (held) {
+      if (!this.resumeHoldNoted.has(threadId)) this.event('resume_deferred', { thread_id: threadId, detail: held });
+      this.resumeHoldNoted.add(threadId);
+      return;
+    }
+    this.resumeHoldNoted.delete(threadId);
+    // One send at a time per thread. The row stays until the message is sent, so a failed send or a crash leaves it for the next pass and the thread
+    // is never left stopped; it is then removed only if it is still this pause's row (a new start already removed it, a newer pause replaced it).
+    if (this.resumeInFlight.has(threadId)) return;
+    this.resumeInFlight.add(threadId);
+    const seq = this.pauseSeq.get(threadId) ?? 0;
     try {
-      await this.port.sendMessage(threadId, this.settings().resume_message);
+      // Each pause gets its own text: Cloudroom holds a message identical to one that already ran five times, which would strand the sixth resume.
+      await this.port.sendMessage(threadId, `${this.settings().resume_message}\n\n(Paused at ${new Date(pending.requested_at).toISOString()}.)`);
     } catch (err) {
       this.log('warn', `resuming ${threadId} failed: ${msg(err)}`);
       this.event('resume_failed', { thread_id: threadId, detail: `${msg(err)}; will try again` });
       return;
+    } finally {
+      this.resumeInFlight.delete(threadId);
     }
-    this.db.prepare(`DELETE FROM resume_pending WHERE thread_id = ?`).run(threadId);
+    // Only this pause's row: a newer pause (a different time, or the same time but a later pause) keeps its own.
+    if ((this.pauseSeq.get(threadId) ?? 0) === seq) this.db.prepare(`DELETE FROM resume_pending WHERE thread_id = ? AND requested_at = ?`).run(threadId, pending.requested_at);
     this.event('resumed', { thread_id: threadId, detail: 'asked to carry on; waits for a slot' });
+  }
+
+  /** Threads whose deferred resume was already logged, so a long hold logs once. */
+  private resumeHoldNoted = new Set<string>();
+
+  /** Threads whose resume is being sent now: the idle event and the control loop can reach one pending row together, and only one sends. */
+  private resumeInFlight = new Set<string>();
+
+  /** Counts a thread's pauses in this process. A send that finishes after a newer pause (even one stamped with the same time) leaves that pause's row alone. */
+  private pauseSeq = new Map<string, number>();
+
+  /**
+   * Why a stopped thread's resume must wait, or null when it can be sent. A quota hold on the thread's own lane (the hard stop, a used-up
+   * window, a rate limit, the budget, the pace line, the daily cap) defers it; a slot or launch-interval hold clears in seconds and the
+   * resumed message simply waits for it. A thread whose lane or tier is unknown is resumed as before.
+   */
+  private resumeHold(threadId: string): string | null {
+    const lane = this.threadLane(threadId);
+    const row = this.db.prepare(`SELECT priority, host_id FROM thread_class WHERE thread_id = ?`).get(threadId) as { priority: number; host_id: string | null } | undefined;
+    if (!lane || !row) return null;
+    const now = this.clock.now();
+    const s = this.settings();
+    const priority = row.priority as Priority;
+    for (const p of this.policiesFor(lane.provider, lane.model)) {
+      const load = this.load(p, now, s, row.host_id ?? null);
+      // A budget that fell back to tokens because account usage can't be read never stops running work (enforceHardStops skips it), so it
+      // must not keep a resume waiting either: the resume would be held at the door, not stopped in a loop.
+      if (load.degraded) continue;
+      const adm = admit(p, load, now);
+      const kind = holdKindFor(adm, priority);
+      if (kind && kind !== 'slots' && kind !== 'interval' && kind !== 'operator') return adm.holdReason ?? `${p.display_name} has no budget for this tier now`;
+    }
+    return null;
   }
 
   /** A message the governor held was cancelled by the user before it ran. */
@@ -2286,6 +2419,9 @@ export class GovernorCore {
 
   /** Free a thread's slot. `learn`: count how long the turn ran in the policy's average (not for a stalled turn). */
   private release(lease: LeaseRow, why: string, learn = true): void {
+    // Two ends of one thread (an archive and a late decision's cleanup) can both hold the same lease row: the second finds it gone and does nothing,
+    // so a turn's length is learned once and 'released' is recorded once.
+    if (!this.db.prepare(`SELECT 1 FROM leases WHERE thread_id = ?`).get(lease.thread_id)) return;
     const ran = this.clock.now() - lease.acquired_at;
     this.db.transaction(() => {
       // Learn how long a turn lasts here, for the forecast of what running work will still use.
@@ -2539,7 +2675,13 @@ export class GovernorCore {
       const known = this.db.prepare(`SELECT status FROM quota_state WHERE provider = ?`).get(account) as { status: string } | undefined;
       if (reading.status !== 'ok' && !bound.has(provider) && !known) continue;
       const before = this.windowSnapshot(account);
-      const { burn } = recordQuota(this.db, account, reading, now, s);
+      const { burn, dropped } = recordQuota(this.db, account, reading, now, s);
+      // Its usage fell within the same window: the account's available reset was used.
+      const reset = dropped.length ? openReset(s, account, now) : null;
+      if (reset) {
+        updateSettings(this.db, { usage_resets: markUsed(s.usage_resets, reset.id, now) });
+        this.event('settings_updated', { detail: `the ${account} usage reset was used (${dropped.join(', ')} fell); pacing is back on for ${account}` });
+      }
       // Cloudroom's usage store hands back the same reading until it reads the provider again, so
       // a reading is only news when it changed: pace and spend are worked out over the time since
       // the last change, not since the last read.
@@ -2582,7 +2724,7 @@ export class GovernorCore {
       const q = this.accountOf(policy, null);
       if (!q || accounts.get(q)?.reading.status !== 'ok') continue;
       const view = quotaView(this.db, q, now, s, policy);
-      const use = s.pace_line_enabled ? view.unpacedUtilization : view.utilization;
+      const use = view.reset ? (view.utilization !== null && view.utilization >= policy.hard_stop_pct ? view.utilization : 0) : s.pace_line_enabled ? view.unpacedUtilization : view.utilization;
       if (view.state === 'ok' && use !== null) stepBudgetLevel(this.db, policy, use, s);
     }
   }
@@ -2985,8 +3127,9 @@ export class GovernorCore {
       // With the pace line on, windows that have one are held to it (P2/P3 by its slack, P1 by
       // the line plus the reserve); the fixed tier thresholds apply to the other windows. Without
       // this a weekly window at 70% on day 6 would hold P2 although the line allows 77%.
-      const thresholdUse = s.pace_line_enabled ? (q.unpacedUtilization ?? 0) : q.utilization;
-      const utilization = Math.max(thresholdUse + inflight, levelFloor(this.db, policy));
+      // With a usage reset available, only the hard stop holds: the reset brings the quota back.
+      const thresholdUse = q.reset ? (q.utilization >= policy.hard_stop_pct ? q.utilization : 0) : s.pace_line_enabled ? (q.unpacedUtilization ?? 0) : q.utilization;
+      const utilization = Math.max(thresholdUse + inflight, q.reset ? 0 : levelFloor(this.db, policy));
       const peak = Math.max(q.utilization + inflight, utilization);
       const full = q.windows.filter((w) => w.applies && w.used >= s.p0_stop_pct).sort((x, y) => (y.resetsAt ?? Infinity) - (x.resetsAt ?? Infinity))[0];
       const exhausted = full
@@ -3026,7 +3169,7 @@ export class GovernorCore {
     }
     const slack = t ? t.slack - t.committed : null;
     let dayCap: ModelLoad['dayCap'] = null;
-    if (b.source === 'account' && b.quotaProvider) {
+    if (b.source === 'account' && b.quotaProvider && !b.quota?.reset) {
       const d = accountDayBurn(this.db, b.quotaProvider, now);
       if (d.pct >= s.account_day_cap_pct) {
         dayCap = { reason: `${round1(d.pct)} points of the ${b.quotaProvider} account used today (daily cap ${s.account_day_cap_pct}); P2 and P3 wait for tomorrow`, until: d.day.endsAt };

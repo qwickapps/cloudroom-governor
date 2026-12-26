@@ -29,10 +29,10 @@ const URGENT = [
 /** The settings page. Embedded: the same page inside Cloudroom's own plugin settings. */
 export function SettingsPage({ embedded = false, onLegal, onOpen }: { embedded?: boolean; onLegal?: (doc: LegalDoc) => void; onOpen?: () => void } = {}) {
   const rpc = useGov();
-  const pools = useLive(async () => ((await rpc.call('pools', null)) as { pools: PoolInfo[] }).pools, [rpc], 30_000);
+  const pools = useLive(async () => ((await rpc.call('pools', null)) as { pools: PoolInfo[] }).pools, [rpc], 30_000, 'settings.pools');
   const machines = useMachineRefs() ?? [];
-  const settings = useLive(async () => ((await rpc.call('settings.get', null)) as { settings: GovernorSettings }).settings, [rpc], 0);
-  const policies = useLive(async () => ((await rpc.call('policies.list', null)) as { policies: ModelPolicy[] }).policies, [rpc], 0);
+  const settings = useLive(async () => ((await rpc.call('settings.get', null)) as { settings: GovernorSettings }).settings, [rpc], 0, 'settings');
+  const policies = useLive(async () => ((await rpc.call('policies.list', null)) as { policies: ModelPolicy[] }).policies, [rpc], 0, 'policies');
   const [error, setError] = useState<string | null>(null);
   const [saved, setSaved] = useState<string | null>(null);
   const [askModel, setAskModel] = useState<string | null>(null);
@@ -241,7 +241,7 @@ const KIND_HELP: Record<string, string> = {
   local: 'Runs on a machine of yours: no quota, limited by slots. Fine as a fallback.',
   free: 'A free tier: no budget to keep, but the provider may slow it down. Fine as a fallback.',
   api: 'Pay per use with an API key: kept to its own token budget.',
-  unknown: 'Not set: its models run only when someone picks them, and are never a fallback.',
+  unknown: 'Playing safe: its models run when a thread picks them, and Optimus moves no other work onto it.',
 };
 
 /**
@@ -251,7 +251,7 @@ const KIND_HELP: Record<string, string> = {
  */
 function Sources({ accountProviders, onSet }: { accountProviders: string[]; onSet: (title: string, ops: ChangeOp[], done: string) => void }) {
   const rpc = useGov();
-  const list = useLive(async () => ((await rpc.call('sources.list', null)) as { sources: SourceRow[] }).sources, [rpc], 60_000);
+  const list = useLive(async () => ((await rpc.call('sources.list', null)) as { sources: SourceRow[] }).sources, [rpc], 60_000, 'settings.sources');
   const rows = list.data ?? [];
   const value = (r: SourceRow) => (r.source.kind === 'account' ? `account:${r.source.quota_provider ?? ''}` : r.source.kind);
   const set = (r: SourceRow, v: string) => {
@@ -279,8 +279,9 @@ function Sources({ accountProviders, onSet }: { accountProviders: string[]; onSe
           Model sources
         </h2>
         <p className="op-small">
-          OpenCode, Hermes, Pi and other harnesses can reach many providers, so Optimus asks where each source's models are spent, once, and it holds for every harness and machine that
-          uses that source.
+          OpenCode, Hermes, Pi and other harnesses can reach many providers. Until Optimus knows what a source costs, it plays safe: threads that pick its models still run, and
+          Optimus moves no other work onto it, so nothing is spent there without someone choosing it. Say what a source is here, or tell Ask, and Optimus routes work to it too. Each
+          choice holds for every harness and machine that uses that source.
         </p>
       </div>
       <ErrorNote error={list.error} />
@@ -306,7 +307,7 @@ function Sources({ accountProviders, onSet }: { accountProviders: string[]; onSe
               <option value="local">Your own machine</option>
               <option value="free">A free tier</option>
               <option value="api">Pay per use (API key)</option>
-              <option value="unknown">Not set</option>
+              <option value="unknown">Not known yet (play safe)</option>
             </select>
           </div>
         ))}

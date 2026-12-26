@@ -1,3 +1,4 @@
+import { markUseful } from './star.js';
 import { useState } from 'react';
 import type { ChangeLine, ChangeRecord, Forecast } from '../core/changes.js';
 import { shortTitle } from '../core/labels.js';
@@ -85,12 +86,14 @@ export function ForecastView({ forecast }: { forecast: Forecast }) {
  * A proposal offers Apply and Discard (and Adjust, where the page can take it back to Ask);
  * an applied change offers Undo.
  */
-export function ChangeCard({ change, onDone, onAdjust, compact = false }: { change: ChangeRecord; onDone?: (c: ChangeRecord | null) => void; onAdjust?: () => void; compact?: boolean }) {
+export type Readback = { threadId: string; title: string; priority: string | null; preset: string | null };
+
+export function ChangeCard({ change, onDone, onAdjust, compact = false, readback }: { change: ChangeRecord; onDone?: (c: ChangeRecord | null) => void; onAdjust?: () => void; compact?: boolean; readback?: Readback[] }) {
   const rpc = useGov();
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   // What Apply saved for each thread, read back from the record.
-  const [saved, setSaved] = useState<{ threadId: string; title: string; priority: string | null; preset: string | null }[]>([]);
+  const [saved, setSaved] = useState<Readback[]>(readback ?? []);
   const act = async (what: 'apply' | 'discard' | 'undo') => {
     setBusy(what);
     setError(null);
@@ -105,6 +108,7 @@ export function ChangeCard({ change, onDone, onAdjust, compact = false }: { chan
       if (!r.ok) setError(r.error);
       else {
         setSaved(r.readback ?? []);
+        if (what === 'apply') markUseful(); // something the person approved worked: the one-time star offer
         onDone?.(r.change);
       }
     } catch (err) {
@@ -130,7 +134,9 @@ export function ChangeCard({ change, onDone, onAdjust, compact = false }: { chan
             {whoText(change)} · {when(change.at)}
           </span>
         </div>
-        <ChangeLines lines={change.lines} />
+        <div data-redact>
+          <ChangeLines lines={change.lines} />
+        </div>
       </div>
       {!compact && change.status === 'proposed' && change.forecast && <ForecastView forecast={change.forecast} />}
       {change.note && <p className="op-small">{change.note}</p>}

@@ -19,7 +19,7 @@ export function History() {
   const [busy, setBusy] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
   const status = FILTERS.find((f) => f.id === filter)?.status;
-  const page = useLive(async () => (await rpc.call('changes.list', { status, limit: 25 })) as { changes: ChangeRecord[]; nextBefore: number | null }, [rpc, filter]);
+  const page = useLive(async () => (await rpc.call('changes.list', { status, limit: 25 })) as { changes: ChangeRecord[]; nextBefore: number | null }, [rpc, filter], 15_000, `history:${filter}`);
 
   const first = page.data?.changes ?? [];
   const items = [...first, ...older.filter((o) => !first.some((f) => f.id === o.id))];
