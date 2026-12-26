@@ -2,6 +2,17 @@
   "plugin": "usage-governor",
   "entries": [
     {
+      "version": "1.2.1",
+      "date": "2026-12-26",
+      "highlights": [
+        {
+          "kind": "fixed",
+          "title": "Provider names and lists stay on the page",
+          "body": "The background provider check now has 30 seconds instead of the 4 meant for starting a thread, and asks each computer by itself, so one slow laptop no longer blanks every provider. The last good lists are kept through a restart, and the page says which computer did not answer and how old its lists are."
+        }
+      ]
+    },
+    {
       "version": "1.2.0",
       "date": "2026-12-26",
       "highlights": [
