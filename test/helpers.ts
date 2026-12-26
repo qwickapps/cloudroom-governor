@@ -68,7 +68,16 @@ export class FakeCloudroom implements CloudroomPort {
   ready: string[] = ['claude-code', 'codex', 'opencode', 'acp-hermes-agent'];
   /** Set to list every provider the host knows (ready or not); unset, removed harnesses aren't detected. */
   allProviders?: () => Promise<string[]>;
-  async providers(): Promise<string[]> {
+  /** Set to read machines one by one; a machine in `silent` does not answer. */
+  machines: { id: string; name: string }[] = [];
+  silent = new Set<string>();
+  providerReadsAsked = 0;
+  async providerHosts(): Promise<{ id: string; name: string }[]> {
+    return this.machines;
+  }
+  async providers(hostId?: string): Promise<string[]> {
+    this.providerReadsAsked++;
+    if (this.silent.has(hostId ?? '')) throw new Error('providers timed out after 30000 ms');
     return this.ready;
   }
   moved: { threadId: string; providerId: string; model: string | null }[] = [];

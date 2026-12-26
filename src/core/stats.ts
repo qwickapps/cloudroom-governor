@@ -118,6 +118,8 @@ export interface StatusSnapshot {
   resetAccounts: string[];
   /** Machines short of room, where new agent work waits. */
   busyHosts: { hostId: string | null; name: string; why: string; since: number }[];
+  /** How old the provider names and lists are, and the machines the latest refresh could not read. */
+  providers?: { at: number | null; missed: string[] };
   policies: PolicyStats[];
   running: ThreadRow[];
   waiting: ThreadRow[];
@@ -319,6 +321,7 @@ export function snapshot(gov: GovernorCore, opts: { eventsLimit?: number; hostPr
     generatedAt: now,
     resets,
     resetAccounts,
+    providers: gov.providerAge(),
     busyHosts: [...gov.busyHosts.entries()].map(([k, v]) => ({ hostId: k || null, name: gov.roomName(k), why: v.why, since: v.since })),
     policies,
     running,
