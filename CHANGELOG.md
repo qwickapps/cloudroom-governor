@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.1.7
+
+- **A folded family is one line.** A folded family now shows exactly one line with its state and counts, with no rows under it, even when threads in it are waiting, running, failed or selected. It stays folded after a reload, and one Collapse all / Open all button beside Group by parent does every family at once.
+
 ## 1.1.6
 
 - **A thread just moved keeps its place until it asks again.** It was skipped at once, so later work could jump ahead of a thread that was able to start.
