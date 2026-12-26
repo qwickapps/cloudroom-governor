@@ -230,6 +230,28 @@ describe('checkpoint details', () => {
     expect(retries[0]!.sendAt).toBeLessThanOrEqual(clock.t + 36_000);
   });
 
+  it.each([
+    ['subscription-window', false],
+    ['unknown', true],
+  ])('"I used it" and a %s rate limit: still held %s', async (kind, held) => {
+    const { dispatch, harness, clock } = await plugin();
+    const claude = { provider: 'claude-code', model: 'claude-x' };
+    await dispatch('t1', claude);
+    await harness.emitThreadEvent(
+      'turn.failed',
+      makeTurnFailedEvent({
+        threadId: 't1',
+        errorInfo: { category: 'rate-limit' } as never,
+        rateLimits: { kind, windows: [{ status: 'blocked', resetsAtMs: clock.t + 600_000, label: null, providerKey: 'five_hour' }] } as never,
+      }),
+    );
+    await harness.callRpc('resets.add' as never, { account: 'claude-code', expiresAt: clock.t + 86_400_000, note: null } as never);
+    const { settings } = (await harness.callRpc('settings.get' as never, null as never)) as { settings: { usage_resets: { id: string }[] } };
+    await harness.callRpc('resets.used' as never, { id: settings.usage_resets[0]!.id } as never);
+    clock.advance(5000);
+    expect(JSON.stringify(await dispatch('boss', { origin: 'director', ...claude })).includes('rate limited')).toBe(held);
+  });
+
   it('releases the slot when a thread is archived', async () => {
     const { dispatch, harness, status } = await plugin();
     await dispatch('t1');

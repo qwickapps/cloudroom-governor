@@ -15,7 +15,7 @@ import {
   type StallWatch,
   type TurnActivity,
 } from './stall.js';
-import { globMatch, listPolicies, matchPolicies, parseLanes, upsertPolicy, type Lane } from './policies.js';
+import { getPolicy, globMatch, listPolicies, matchPolicies, parseLanes, upsertPolicy, type Lane } from './policies.js';
 import {
   accountDayBurn,
   levelFloor,
@@ -161,6 +161,8 @@ export interface TokenCounters {
 export interface RateLimitWindow {
   status: string | null;
   resetsAtMs: number | null;
+  /** The subscription window the report is about; absent for any other limit (spend, credits, a throttle). */
+  quotaWindow?: string | null;
 }
 
 /** Where a policy's budget comes from right now, and how full it is. */
@@ -1905,19 +1907,57 @@ export class GovernorCore {
     const policyIds = this.threadPolicies(threadId);
     if (!policyIds.length) return;
     const now = this.clock.now();
-    const blocked = windows.filter((w) => w.status === 'blocked' && typeof w.resetsAtMs === 'number' && w.resetsAtMs > now).map((w) => w.resetsAtMs as number);
+    const reports = windows.filter((w) => w.status === 'blocked');
+    const blocked = reports.map((w) => w.resetsAtMs).filter((t): t is number => t !== null && Number.isFinite(t) && t > now);
     const until = blocked.length ? Math.max(...blocked) : now + this.settings().rate_limit_hold_ms;
+    // The one subscription window this hold is for, when that is certain. "I used it" may end such a hold and no other: a
+    // second cause on a hold still running clears the name.
+    const window = reports.length === 1 && blocked.length === 1 ? reports[0]!.quotaWindow : null;
+    const turn = this.db.prepare('SELECT host_id FROM turn_lanes WHERE thread_id = ?').get(threadId) as { host_id: string | null } | undefined;
+    const host = turn ? turn.host_id : this.threadHost(threadId);
     const put = this.db.prepare(
-      `INSERT INTO model_state (policy_id, provider_hold_until, provider_hold_reason) VALUES (?, ?, 'rate limited')
-       ON CONFLICT(policy_id) DO UPDATE SET provider_hold_until = MAX(provider_hold_until, excluded.provider_hold_until), provider_hold_reason = 'rate limited'`,
+      `INSERT INTO model_state (policy_id, provider_hold_until, provider_hold_reason, provider_hold_window) VALUES (?, ?, 'rate limited', ?)
+       ON CONFLICT(policy_id) DO UPDATE SET
+         provider_hold_window = CASE WHEN provider_hold_until <= ? OR provider_hold_window IS excluded.provider_hold_window THEN excluded.provider_hold_window END,
+         provider_hold_until = MAX(provider_hold_until, excluded.provider_hold_until), provider_hold_reason = 'rate limited'`,
     );
     for (const id of policyIds) {
-      put.run(id, until);
+      const policy = getPolicy(this.db, id);
+      const account = policy && this.accountOf(policy, host);
+      put.run(id, until, window && account ? JSON.stringify([account, window]) : null, now);
       this.event('rate_limited', { policy_id: id, thread_id: threadId, detail: `held until ${new Date(until).toISOString()}` });
     }
   }
 
   // ---------------------------------------------------------------- recovery
+
+  /** When the person last marked this account's usage reset used on the page (this process). A reset noticed in the readings is not that. */
+  private resetDeclaredAt = new Map<string, number>();
+
+  /**
+   * The person marked the account's usage reset used: end the rate-limit holds one of its subscription windows made, and accept a
+   * fall in its readings over the next 15 minutes at once. Readings alone never end a hold. Returns how many holds ended.
+   */
+  noteResetDeclared(account: string, now = this.clock.now()): number {
+    this.resetDeclaredAt.set(account, now);
+    const held = this.db
+      .prepare(
+        `SELECT policy_id, provider_hold_until AS until, json_extract(provider_hold_window, '$[1]') AS name FROM model_state
+         WHERE provider_hold_until > ? AND json_extract(provider_hold_window, '$[0]') = ?`,
+      )
+      .all(now, account) as { policy_id: string; until: number; name: string }[];
+    for (const h of held) {
+      this.db.prepare(`UPDATE model_state SET provider_hold_until = 0, provider_hold_reason = NULL, provider_hold_window = NULL WHERE policy_id = ?`).run(h.policy_id);
+      this.event('provider_hold_lifted', { policy_id: h.policy_id, detail: `${account} usage reset used: the ${h.name} rate limit held until ${new Date(h.until).toISOString()} is over` });
+    }
+    return held.length;
+  }
+
+  private resetDeclaredUsed(account: string, now: number): boolean {
+    if (account.includes('@')) return false; // an account read per machine is judged by its own readings
+    const at = this.resetDeclaredAt.get(account);
+    return at !== undefined && at <= now && now - at <= 15 * 60_000;
+  }
 
   /**
    * A turn failed. A rate limit first holds its policies (as before). Then, if recovery is on,
@@ -2558,6 +2598,15 @@ export class GovernorCore {
    * and step each policy's budget level.
    */
   async pollQuotas(now = this.clock.now(), s = this.settings(), force = false): Promise<void> {
+    // One poll at a time: the control loop and a person marking a reset used (which reads at once) must not both be mid-way through the same reading.
+    const run = this.pollChain.then(() => this.pollQuotasNow(Math.max(now, this.lastQuotaPoll), s, force));
+    this.pollChain = run.catch(() => undefined);
+    return run;
+  }
+
+  private pollChain: Promise<void> = Promise.resolve();
+
+  private async pollQuotasNow(now: number, s: GovernorSettings, force: boolean): Promise<void> {
     if (!force && !this.pollSoon && now - this.lastQuotaPoll < s.quota_poll_ms) return;
     this.pollSoon = false;
     const since = this.lastQuotaPoll;
@@ -2647,9 +2696,12 @@ export class GovernorCore {
       const known = this.db.prepare(`SELECT status FROM quota_state WHERE provider = ?`).get(account) as { status: string } | undefined;
       if (reading.status !== 'ok' && !bound.has(provider) && !known) continue;
       const before = this.windowSnapshot(account);
-      const { burn, dropped } = recordQuota(this.db, account, reading, now, s);
-      // Its usage fell within the same window: the account's available reset was used.
-      const reset = dropped.length ? openReset(s, account, now) : null;
+      const declared = this.resetDeclaredUsed(account, now);
+      const { burn, dropped } = recordQuota(this.db, account, reading, now, s, declared);
+      // The person's word covers the first fall it explains. Later readings (a stale snapshot, a flap) are judged by the usual three reads.
+      if (declared && dropped.length) this.resetDeclaredAt.delete(account);
+      // Its usage fell within the same window: the account's available reset was used (unless that is the one just declared).
+      const reset = !declared && dropped.length ? openReset(s, account, now) : null;
       if (reset) {
         updateSettings(this.db, { usage_resets: markUsed(s.usage_resets, reset.id, now) });
         this.event('settings_updated', { detail: `the ${account} usage reset was used (${dropped.join(', ')} fell); pacing is back on for ${account}` });

@@ -1000,7 +1000,13 @@ export function createPlugin(options: PluginOptions = {}) {
       }
     });
     bb.events.on('turn.failed', async (event) => {
-      const windows = (event.rateLimits?.windows ?? []).map((w) => ({ status: (w.status as string | undefined) ?? null, resetsAtMs: w.resetsAtMs ?? null }));
+      const subscription = event.rateLimits?.kind === 'subscription-window';
+      const windows = (event.rateLimits?.windows ?? []).map((w) => ({
+        status: (w.status as string | undefined) ?? null,
+        resetsAtMs: w.resetsAtMs ?? null,
+        // Codex lists its spend control among the windows: a usage reset doesn't lift that.
+        quotaWindow: subscription && w.providerKey !== 'individual-limit' ? (w.providerKey ?? w.label ?? null) : null,
+      }));
       try {
         await core.turnFailed(failedTurn(event), windows);
       } catch (err) {
@@ -1133,6 +1139,7 @@ export function createPlugin(options: PluginOptions = {}) {
       'resets.add': async ({ account, expiresAt, note }) => {
         const now = core.clock.now();
         if (!(expiresAt > now)) return { ok: false, error: 'That time has passed: give when the reset expires.' };
+        if (!(expiresAt < now + 10 * 365 * 86_400_000)) return { ok: false, error: 'That is too far away to be when a reset expires.' };
         const list = getSettings(db).usage_resets;
         const id = `r${now.toString(36)}`;
         try {
@@ -1149,7 +1156,13 @@ export function createPlugin(options: PluginOptions = {}) {
         const list = getSettings(db).usage_resets;
         const r = list.find((x) => x.id === id);
         if (!r) return { ok: false, error: 'no such reset' };
+        if (r.usedAt !== null) return { ok: true, error: null };
+        if (r.expiresAt <= core.clock.now()) return { ok: false, error: 'That reset has expired.' };
         await fromPage(`Usage reset for ${r.account} used`, [{ kind: 'settings', patch: { usage_resets: list.map((x) => (x.id === id ? { ...x, usedAt: core.clock.now() } : x)) } }]);
+        // Read the account again now, not at the next 5-minute poll: the reset is what the person just did.
+        const released = core.noteResetDeclared(r.account);
+        await core.pollQuotas(core.clock.now(), undefined, true).catch(() => undefined);
+        if (released) await core.recheck();
         return { ok: true, error: null };
       },
       'resets.remove': async ({ id }) => {

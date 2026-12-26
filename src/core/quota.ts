@@ -164,8 +164,9 @@ export function settleLatches(db: DB, s: GovernorSettings): void {
  * same window is held back until it repeats (within a point) on three reads in a row; a new
  * window (later reset time) is accepted at once. Then the pace projection and its latches are
  * updated from the accepted samples.
+ * `declared`: the person just marked this account's usage reset used, so such a drop is accepted at once.
  */
-export function recordQuota(db: DB, provider: string, reading: QuotaReading, now: number, s: GovernorSettings): { burn: number; day: AccountDay | null; dropped: string[] } {
+export function recordQuota(db: DB, provider: string, reading: QuotaReading, now: number, s: GovernorSettings, declared = false): { burn: number; day: AccountDay | null; dropped: string[] } {
   // Windows whose use fell within the same window, confirmed: a usage reset was used.
   const dropped: string[] = [];
   // One definition of a usable window (pacing.py `_reading`): a finite percentage in 0..100 and a
@@ -220,7 +221,7 @@ export function recordQuota(db: DB, provider: string, reading: QuotaReading, now
         const matches = st.pending_pct !== null && Math.abs(st.pending_pct - w.usedPercent) <= 1;
         st.pending_count = matches ? st.pending_count + 1 : 1;
         st.pending_pct = w.usedPercent;
-        accept = st.pending_count >= 3;
+        accept = declared || st.pending_count >= 3;
         if (accept) dropped.push(w.label);
       }
       if (accept) {
