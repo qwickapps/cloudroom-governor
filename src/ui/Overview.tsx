@@ -443,10 +443,9 @@ function WaitingRow({ t, go }: { t: ThreadRow; go: Go }) {
   return (
     <div className="op-list-row">
       <div className="op-grow">
-        <div className="op-h3 op-ellipsis" data-redact>{shortTitle(t.title) ?? 'Untitled thread'}</div>
+        <div className="op-h3 op-ellipsis">{shortTitle(t.title) ?? 'Untitled thread'}</div>
         <div className="op-small">
           {t.preset ? `${t.preset} preset · ` : ''}
-          {t.stuck ? 'Stuck, not waiting for capacity · ' : t.retry ? 'Switch refused, asking again · ' : ''}
           {PRIORITY_NAMES[t.priority as 0]} priority{t.reason ? ` · ${t.reason}` : ''}
         </div>
       </div>
@@ -470,7 +469,6 @@ const EVENT_WORDS: Record<string, string> = {
   priority_set: 'Priority set',
   stop_failed: "Couldn't stop",
   resume_failed: "Couldn't resume",
-  resume_deferred: 'Resume waits for budget',
   hard_stop: 'Hard stop',
   quota_unavailable: "Couldn't read usage",
   rerouted: 'Moved to another model',

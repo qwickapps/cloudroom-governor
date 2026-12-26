@@ -6,32 +6,6 @@ export const CHANGELOG: Changelog = {
   "plugin": "usage-governor",
   "entries": [
     {
-      "version": "1.2.0",
-      "date": "2026-12-26",
-      "highlights": [
-        {
-          "kind": "fixed",
-          "title": "One move per queued message",
-          "body": "A stale message stays out of the queue even when another lane opens. If it still asks for a model outside its preset, remove it and send it again on a listed model. Refused switches keep their retry time across restarts."
-        },
-        {
-          "kind": "new",
-          "title": "Paid keys, project routes and automatic presets",
-          "body": "Set key budgets, choose the models a project can use and rank preset lanes using the catalog and local outcomes."
-        },
-        {
-          "kind": "fixed",
-          "title": "Pacing and resumes",
-          "body": "Weekly and monthly windows with pace lines ignore short bursts in the forecast. A thread paused at a hard stop waits for budget before resuming once."
-        },
-        {
-          "kind": "improved",
-          "title": "Compact families and feedback",
-          "body": "Fold a family to one line. Review feedback and optional pictures before sharing. You can dismiss the one-time GitHub star invitation."
-        }
-      ]
-    },
-    {
       "version": "1.1.10",
       "date": "2026-12-26",
       "highlights": [

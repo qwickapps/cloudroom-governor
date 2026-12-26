@@ -115,14 +115,11 @@ describe('room on a machine', () => {
   });
 
   it('holds while a usage reset waits too, and each machine on its own', async () => {
-    const { core, clock, db, cloud } = await ctx(() => OVERLOADED);
-    cloud.hostPressure = async (id) => (id === 'other' ? null : OVERLOADED); // a machine is read before its first start
+    const { core, clock, db } = await ctx(() => OVERLOADED);
     updateSettings(db, { usage_resets: [{ id: 'r1', account: 'opencode', expiresAt: clock.t + 3_600_000, note: null, usedAt: null }] });
     await core.tick();
     clock.advance(6000);
     expect(await core.decide(input('a', { parentThreadId: 'lead' }))).toMatchObject({ action: 'wait', reason: expect.stringContaining('short of room') });
-    clock.advance(1_000);
-    expect(await core.decide(input('b', { parentThreadId: 'lead', hostId: 'other' }))).toEqual({ action: 'proceed' });
   });
 
   it('keeps today’s behaviour on a machine it can’t read, and when the guard is off', async () => {

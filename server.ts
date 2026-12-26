@@ -1,4 +1,3 @@
-import { waitInfo } from './src/core/waitkind.js';
 import {
   PluginCliError,
   cliCommand,
@@ -15,7 +14,7 @@ import { availableParallelism, hostname, loadavg, platform } from 'node:os';
 import { z } from 'zod';
 import { fromMeminfo, type HostPressure } from './src/core/hostload.js';
 import { DispatchGate, boundPort, withTimeout } from './src/core/dispatch-deadline.js';
-import { clipReason, GovernorCore, laneName, msg, PENDING_SWITCH, REASON_PREFIX, systemClock, type Clock, type CloudroomPort, type DispatchInput, type ListedThread } from './src/core/governor.js';
+import { clipReason, GovernorCore, msg, PENDING_SWITCH, systemClock, type Clock, type CloudroomPort, type DispatchInput, type ListedThread } from './src/core/governor.js';
 import { ask, type AskTurn, type Complete } from './src/core/ask.js';
 import type { SeenThread } from './src/core/find.js';
 import { liveFrom, type ItemEvent } from './src/core/activity.js';
@@ -23,14 +22,10 @@ import { applyNew, applyProposed, ChangeError, decide, describe, discard, foreca
 import { explainThread, laneOpen, modelChoices, pools, simulate, type Change } from './src/core/insight.js';
 import { PRIORITY_NAMES, shortTitle } from './src/core/labels.js';
 import { listSources, SOURCE_KINDS, sourceLabel, sourceOf } from './src/core/upstreams.js';
-import { SIGNAL_KINDS } from './src/core/auto.js';
-import { gradeCatalog, type GradeFilter } from './src/core/grades.js';
-import { KEY_SECRET_SLOTS, estimateReading, fingerprint, getKey, getReading, keyStatus, listKeys, readOpenRouterKey, saveReading, type FetchLike, type KeyReading } from './src/core/keys.js';
-import { listRoutes } from './src/core/routes.js';
 import { LOG_GROUPS, queryLogs } from './src/core/logs.js';
 import { chooseMode } from './src/core/modes.js';
 import { fixForCode, loadErrorWords, machineNames, machineSummary, nameMachines, needsAttention, poolWords, threadFits, type CapacityFit, type MachineCatalog, type MachineProvider, type MachineRef } from './src/core/machines.js';
-import { defaultModel, deletePreset, EFFORTS, getPreset, knownContext, laneFits, listPresets, presetLanes, PresetError, tagModel, upsertPreset, type CatalogModel } from './src/core/presets.js';
+import { deletePreset, EFFORTS, getPreset, knownContext, laneFits, listPresets, presetLanes, PresetError, tagModel, upsertPreset, type CatalogModel } from './src/core/presets.js';
 import { windowWords } from './src/core/quota.js';
 import { STORE_MAX_AGE_MS, STORE_METHOD, STORE_PLUGIN, UsageSource } from './src/core/cloudroom-usage.js';
 import type { FailedTurn } from './src/core/recovery.js';
@@ -43,15 +38,10 @@ import {
   PolicyError,
   upsertPolicy,
 } from './src/core/policies.js';
-import { type DB, MIGRATIONS, seedPolicies, type SeedPolicy } from './src/core/schema.js';
+import { MIGRATIONS, seedPolicies, type SeedPolicy } from './src/core/schema.js';
 import { DEFAULT_SETTINGS, getSettings, parseSettingValue, SETTING_KEYS, SettingsError, updateSettings } from './src/core/settings.js';
 import { snapshot } from './src/core/stats.js';
 import { PRIORITY_LABELS, ROLES, type Priority, type Role } from './src/core/types.js';
-
-// Only step down when none of the preset's own lanes can start.
-function pickPresetLane<T extends { stepDown: boolean }>(open: T[], preferred?: T): T | undefined {
-  return preferred && !preferred.stepDown ? preferred : open.find((c) => !c.stepDown) ?? preferred ?? open[0];
-}
 
 /** Realtime channel the pages listen on; the payload is only a nudge to refetch. */
 export const CHANGED_CHANNEL = 'changed';
@@ -121,12 +111,6 @@ export const rpcContract = defineRpcContract({
   'threads.chooseModel': { input: z.object({ threadId: z.string().min(1), provider: z.string().min(1), model: z.string().min(1) }).strict(), output: z.any() },
   'models.list': { input: z.null(), output: z.any() },
   'sources.list': { input: z.null(), output: z.any() },
-  /** Read only: each paid key with its caps, spend, what is left, resets, where the numbers come from and how fresh they are. */
-  'keys.list': { input: z.null(), output: z.any() },
-  /** Read only: each project route with its steps. */
-  'routes.list': { input: z.null(), output: z.any() },
-  /** Reads one key's spend from its provider now (a read of the provider's metadata; the secret never leaves the server). */
-  'keys.refresh': { input: z.object({ id: z.string().min(1) }).strict(), output: z.any() },
   'models.tag': { input: z.object({ provider: z.string().min(1), model: z.string().min(1), tags: z.array(z.string().max(40)).max(20) }).strict(), output: resultSchema },
   'presets.upsert': {
     input: z
@@ -139,20 +123,11 @@ export const rpcContract = defineRpcContract({
         needs: z.string().optional(),
         step_down: z.string().nullable().optional(),
         position: z.number().int().optional(),
-        mode: z.enum(['auto', 'manual']).optional(),
-        auto_order: z.string().optional(),
-        auto_exclude: z.string().optional(),
       })
       .strict(),
     output: z.any(),
   },
   'presets.delete': { input: z.object({ id: z.string() }).strict(), output: resultSchema },
-  // Read-only: each preset's mode and lanes with why each is there, local outcome counts, and the catalog reads behind them.
-  'auto.view': { input: z.null(), output: z.any() },
-  // Read-only: the whole catalog graded (with the basis, context and which presets could route to each), filtered and sorted.
-  'catalog.grades': { input: z.object({ grade: z.enum(['super-smart', 'smart', 'average', 'lightweight', 'ungraded']).nullable().optional(), provider: z.string().nullable().optional(), query: z.string().max(80).nullable().optional(), minContext: z.number().int().min(0).nullable().optional(), sort: z.enum(['context', 'grade', 'name']).optional(), offset: z.number().int().min(0).optional(), limit: z.number().int().min(1).max(200).optional() }).strict(), output: z.any() },
-  'grades.set': { input: z.object({ provider: z.string().min(1), model: z.string().min(1), grade: z.enum(['super-smart', 'smart', 'average', 'lightweight']).nullable() }).strict(), output: resultSchema },
-  'outcomes.record': { input: z.object({ threadId: z.string().min(1), kind: z.enum(SIGNAL_KINDS) }).strict(), output: resultSchema },
   recheck: { input: z.null(), output: resultSchema },
   // Read-only: the account pools, why a thread waits, and what a change would do (nothing applies).
   pools: { input: z.null(), output: z.any() },
@@ -230,6 +205,7 @@ export const rpcContract = defineRpcContract({
 
 // ------------------------------------------------------------------ Cloudroom port
 
+/** The governor's view of Cloudroom, through the plugin SDK. */
 /** This machine's room: memory and swap from /proc/meminfo on Linux, load on every system. */
 export async function readOwnPressure(): Promise<HostPressure | null> {
   const cores = availableParallelism();
@@ -263,7 +239,6 @@ function ownMachineCheck(bb: RoomPluginApi) {
   };
 }
 
-/** The governor's view of Cloudroom, through the plugin SDK. */
 export function sdkPort(bb: RoomPluginApi, clock: Clock = systemClock, readRoom: (() => Promise<HostPressure | null>) | null = readOwnPressure): CloudroomPort {
   const isOwnMachine = ownMachineCheck(bb);
   const usage = new UsageSource({
@@ -300,9 +275,6 @@ export function sdkPort(bb: RoomPluginApi, clock: Clock = systemClock, readRoom:
     },
     async threadParent(threadId) {
       return (await bb.sdk.threads.get({ threadId })).parentThreadId ?? null;
-    },
-    async waiterState(threadId) {
-      return bb.sdk.threads.get({ threadId, signal: AbortSignal.timeout(4_000) });
     },
     async tokenCounters(threadId) {
       const rows = await bb.sdk.threads.events.list({ threadId, types: ['thread/tokenUsage/updated'], order: 'desc', limit: '1' });
@@ -357,9 +329,8 @@ export function sdkPort(bb: RoomPluginApi, clock: Clock = systemClock, readRoom:
     async updateThread(threadId, providerId, model, effort) {
       if (!model) throw new Error(`no model to pick on ${providerId}`);
       const current = (await bb.sdk.threads.get({ threadId })) as { providerId?: string | null; status?: string | null };
-      // A thread whose first turn hasn't run yet (pending) can't be switched at all: Cloudroom answers
-      // 409 "Wait until the agent finishes, then switch" for as long as its first message waits, so
-      // asking only fills the log (rupa, Dec 24: every few seconds for three held cards). Say so here.
+      // A thread whose first turn hasn't run yet (pending) can't be switched at all: Cloudroom answers 409 for as long as its first message
+      // waits, so asking only fills the log (rupa, Dec 24). Say so here, with no HTTP call.
       if (current?.status === 'pending') throw new Error(PENDING_SWITCH);
       const sameHarness = !current?.providerId || current.providerId === providerId;
       // The move to another harness goes without idleSessionOnly, which is what refused a busy
@@ -414,7 +385,7 @@ export function sdkPort(bb: RoomPluginApi, clock: Clock = systemClock, readRoom:
     },
     async models(providerId) {
       const r = (await bb.sdk.providers.models({ providerId })) as {
-        models?: { model: string; displayName?: string; isDefault?: boolean; parameterCount?: string; modelInfo?: { vision?: boolean; contextWindow?: number; parameters?: string; creator?: string }; localOnly?: boolean; supportedReasoningEfforts?: { reasoningEffort: string }[] }[];
+        models?: { model: string; displayName?: string; isDefault?: boolean; modelInfo?: { vision?: boolean; contextWindow?: number }; localOnly?: boolean; supportedReasoningEfforts?: { reasoningEffort: string }[] }[];
       };
       return (r.models ?? []).map(
         (m): CatalogModel => ({
@@ -423,8 +394,6 @@ export function sdkPort(bb: RoomPluginApi, clock: Clock = systemClock, readRoom:
           isDefault: m.isDefault ?? null,
           vision: m.modelInfo?.vision ?? null,
           contextWindow: m.modelInfo?.contextWindow ?? null,
-          parameters: m.modelInfo?.parameters ?? m.parameterCount ?? null,
-          creator: m.modelInfo?.creator ?? null,
           localOnly: m.localOnly ?? null,
           efforts: (m.supportedReasoningEfforts ?? []).map((e) => e.reasoningEffort),
         }),
@@ -471,13 +440,6 @@ export function sdkPort(bb: RoomPluginApi, clock: Clock = systemClock, readRoom:
     async latestTurnRequestId(threadId) {
       const rows = await bb.sdk.threads.events.list({ threadId, types: ['client/turn/requested'], order: 'desc', limit: '20' });
       return turnRequestIdFrom(rows);
-    },
-    async contextUsage(threadId) {
-      const rows = (await bb.sdk.threads.events.list({ threadId, types: ['thread/contextWindowUsage/updated'], order: 'desc', limit: '1' })) as { data?: { contextWindowUsage?: { snapshot?: { categories?: { kind?: string; tokens?: number }[] } } } }[];
-      const cats = rows[0]?.data?.contextWindowUsage?.snapshot?.categories;
-      if (!Array.isArray(cats)) return null;
-      const used = cats.filter((c) => c.kind === 'used' && typeof c.tokens === 'number').reduce((n, c) => n + (c.tokens ?? 0), 0);
-      return used > 0 ? used : null;
     },
     async turnWaitingOn(threadId) {
       const [thread, pending] = await Promise.all([bb.sdk.threads.get({ threadId }), bb.sdk.threads.interactions.list({ threadId })]);
@@ -778,26 +740,17 @@ export function findCapacity(core: GovernorCore, m: MachineCatalog, mode: string
 
 // ------------------------------------------------------------------ plugin factory
 
-/** How many paid-key secrets Optimus can hold. Cloudroom plugin settings are declared up front, so each key names one slot. */
-export { KEY_SECRET_SLOTS };
-
 export interface PluginOptions {
-  /** Reads the secret in a key's slot (tests pass a fake). Default: this plugin's own secret settings. */
-  keySecret?: (slot: string) => Promise<string | undefined>;
   /** How long the dispatch checkpoint may take before it defers the message (default 6 s; Cloudroom's own limit is 10 s). Tests shorten it. */
   dispatchDeadlineMs?: number;
   /** Jitter source for deferrals (tests pass a fixed one). */
   rand?: () => number;
-  /** The HTTP call to a provider's key endpoint (tests pass a fake). Default: fetch. */
-  keyFetch?: FetchLike;
   clock?: Clock;
   port?: (bb: RoomPluginApi) => CloudroomPort;
   /** The model call Ask uses (tests pass a fake). Default: Cloudroom's completion service, when the host has it. */
   complete?: Complete | null;
   /** The policies a new install starts with (tests seed an example fleet). Default: SEED_POLICIES. */
   seedPolicies?: readonly SeedPolicy[];
-  /** Tests only: fixture rows written once the database is open (catalog reads, outcome counts). */
-  seed?: (db: DB) => void;
   /** Reads the server's own machine's room (tests pass null, so the test machine's load never counts). Default: readOwnPressure. */
   hostRoom?: (() => Promise<HostPressure | null>) | null;
 }
@@ -816,7 +769,6 @@ function hostComplete(bb: RoomPluginApi): Complete | null {
  * token only it knows. Reads stay open.
  */
 export const WRITE_RPCS: Record<string, string> = {
-  'keys.refresh': 'Reading a paid key',
   'policies.upsert': 'Changing a lane',
   'policies.delete': 'Deleting a lane',
   'settings.update': 'Changing settings',
@@ -829,8 +781,6 @@ export const WRITE_RPCS: Record<string, string> = {
   'threads.setPreset': "Changing a thread's preset",
   'threads.chooseModel': "Changing a thread's model",
   'models.tag': 'Tagging a model',
-  'grades.set': 'Correcting a model\'s grade',
-  'outcomes.record': 'Recording feedback or a verified result for a model',
   'presets.upsert': 'Changing a preset',
   'presets.delete': 'Deleting a preset',
   'changes.apply': 'A change',
@@ -914,8 +864,7 @@ export function createPlugin(options: PluginOptions = {}) {
     const db = bb.storage.database();
     bb.storage.migrate(db, MIGRATIONS);
     seedPolicies(db, clock.now(), options.seedPolicies);
-    options.seed?.(db);
-    const port = boundPort(options.port ? options.port(bb) : sdkPort(bb, clock, options.hostRoom));
+    const port = boundPort(options.port ? options.port(bb) : sdkPort(bb, clock, options.hostRoom === undefined ? readOwnPressure : options.hostRoom));
     async function descendants(threadId: string) {
       const r = await bb.sdk.threads.experimental_listDescendants({ threadIds: [threadId], includeArchived: true, includeHidden: true });
       const family = r.threads.find(t => t.threadId === threadId);
@@ -1044,7 +993,6 @@ export function createPlugin(options: PluginOptions = {}) {
             }
           }
         }
-        await withTimeout(() => syncKeyFps(), 4_000, 'key fingerprints');
         const d = await core.decide(toDispatchInput(ctx, metadata, originMetadata));
         changed();
         return d;
@@ -1052,18 +1000,6 @@ export function createPlugin(options: PluginOptions = {}) {
       // Cloudroom fails a message whose wait reason is over 200 characters: never send one.
         return decision.action === 'wait' ? { ...decision, reason: clipReason(decision.reason) } : decision;
       } catch (err) {
-        // Fail open for ordinary work, so a governor bug never stalls the fleet. Not for work a route or a paid key
-        // decides, any tier and any retry: if its eligibility cannot be checked, it waits and is asked again.
-        let guarded = true;
-        try {
-          guarded = core.eligibilityGoverned(toDispatchInput(ctx, null, null));
-        } catch {
-          guarded = true;
-        }
-        if (guarded) {
-          bb.log.error(`dispatch decision failed, holding a route- or key-governed message: ${msg(err)}`);
-          return { action: 'wait', reason: clipReason(`${REASON_PREFIX}: its route or paid budget could not be checked, so it waits`), sendAt: clock.now() + 60_000 };
-        }
         bb.log.error(`dispatch decision failed, letting the message through: ${msg(err)}`);
         return { action: 'proceed' };
       }
@@ -1112,64 +1048,6 @@ export function createPlugin(options: PluginOptions = {}) {
       changed();
     });
 
-    // Paid keys: each key's secret sits in one of this plugin's own secret settings (only this server code can read it).
-    let secretSettings: { get(): Promise<Record<string, unknown>> } | null = null;
-    if (!options.keySecret) {
-      try {
-        secretSettings = bb.settings.define(
-          Object.fromEntries(
-            KEY_SECRET_SLOTS.map((slot, n) => [slot, { type: 'string', label: `Paid key secret ${n + 1} (the inference key itself)`, secret: true, description: 'Paste the exact API key your harness uses for inference. The provider reports usage for each key separately, so a different key would report different spend. Optimus only reads the key\'s own usage with it, never to run models. Name this slot on the key in Settings.' }]),
-          ) as Record<string, { type: 'string'; label: string; secret: true; description: string }>,
-        ) as unknown as { get(): Promise<Record<string, unknown>> };
-      } catch (err) {
-        bb.log.warn(`paid-key secret settings are unavailable: ${msg(err)}`);
-      }
-    }
-    const keySecret = options.keySecret ?? (async (slot: string) => {
-      const v = (await secretSettings?.get())?.[slot];
-      return typeof v === 'string' && v ? v : undefined;
-    });
-    const keyFetch: FetchLike = options.keyFetch ?? ((url, init) => fetch(url, init) as unknown as ReturnType<FetchLike>);
-    /** Reads one key's spend: from its provider (with the secret held only here), or from Optimus's own estimate. */
-    const refreshKey = async (id: string): Promise<KeyReading | null> => {
-      const key = getKey(db, id);
-      if (!key || !key.enabled) return null;
-      await syncKeyFps();
-      const now = clock.now();
-      let reading: KeyReading | null = null;
-      if (key.reader === 'estimate') reading = estimateReading(db, id, now);
-      else if (key.reader === 'openrouter') {
-        const secret = key.secret_slot ? await keySecret(key.secret_slot).catch(() => undefined) : undefined;
-        reading = secret
-          ? { ...(await readOpenRouterKey(keyFetch, secret, id, now, AbortSignal.timeout(5000))), secret_fp: fingerprint(secret) }
-          : { ...estimateReading(db, id, now), origin: 'provider', usage_daily: null, usage_weekly: null, usage_monthly: null, error: key.secret_slot ? `no secret is set in Optimus's ${key.secret_slot} setting` : 'no secret slot is named for this key' };
-      }
-      if (reading) saveReading(db, reading);
-      return reading;
-    };
-    /** What each secret slot holds right now, as one-way fingerprints, so a changed or shared secret is noticed before any reading is trusted. */
-    const syncKeyFps = async () => {
-      const fps = new Map<string, string | null>();
-      if (listKeys(db).some((k) => k.reader === 'openrouter')) {
-        for (const slot of KEY_SECRET_SLOTS) {
-          const secret = await keySecret(slot).catch(() => undefined);
-          fps.set(slot, secret ? fingerprint(secret) : null);
-        }
-      }
-      core.setKeyFingerprints(fps);
-    };
-    let keysPolledAt = 0;
-    const pollKeys = async () => {
-      const now = clock.now();
-      const st = getSettings(db);
-      // Readings must be taken more often than they go stale, whatever the two settings say.
-      const every = Math.min(st.quota_poll_ms, Math.max(10_000, Math.floor(st.quota_stale_ms / 2)));
-      if (now - keysPolledAt < every) return;
-      keysPolledAt = now;
-      await syncKeyFps();
-      for (const k of listKeys(db)) await refreshKey(k.id).catch((err) => bb.log.warn(`reading paid key ${k.id} failed: ${msg(err)}`));
-    };
-
     bb.background.service('control-loop', {
       async start(signal) {
         // Proposals from before Optimus decided changes itself are settled once, at the start.
@@ -1184,7 +1062,6 @@ export function createPlugin(options: PluginOptions = {}) {
           try {
             await knowMachines(bb, core, 5 * 60_000);
             await core.tick();
-            await pollKeys();
             changed();
           } catch (err) {
             bb.log.warn(`control loop pass failed: ${msg(err)}`);
@@ -1306,7 +1183,7 @@ export function createPlugin(options: PluginOptions = {}) {
             const start = choice ? { mode: choice.mode, ok: room_agent && choice.mode !== null, why: choice.mode === null ? choice.why : room_agent ? null : c.usable ? 'has no room for an agent’s work now' : c.why } : undefined;
             return { ...c, kind: core.laneKind(c.lane), room: c.usable && laneOpen(core, c.lane, '', 1, null).ok, room_agent, modes, ...(start ? { start } : {}) };
           });
-          const pick = request ? pickPresetLane(lanes_detail.filter((l) => l.start?.ok)) : undefined;
+          const pick = request ? lanes_detail.find((l) => !l.stepDown && l.start?.ok) ?? lanes_detail.find((l) => l.start?.ok) : undefined;
           return { ...p, lanes_detail, ...(request ? { pick: pick ? { lane: pick.lane, mode: pick.start!.mode } : null, wait: pick ? null : lanes_detail.length ? `No lane can start now: ${lanes_detail.map((l) => `${l.lane.provider}${l.lane.model ? `:${l.lane.model}` : ''} ${l.start?.why ?? ''}`.trim()).join('; ')}` : 'the preset has no lanes' } : {}) };
         }),
       }),
@@ -1317,23 +1194,6 @@ export function createPlugin(options: PluginOptions = {}) {
         ready: [...(core.readyProviderList() ?? [])],
         providers: core.providerInfoList ?? [],
       }),
-      'keys.list': async () => {
-        await syncKeyFps();
-        const now = clock.now();
-        const stale = getSettings(db).quota_stale_ms;
-        return {
-          now,
-          staleMs: stale,
-          keys: listKeys(db).map((key) => ({ key, reading: ((r) => (r ? JSON.parse(JSON.stringify({ ...r, secret_fp: undefined })) : null))(getReading(db, key.id)), status: keyStatus(key, core.readingOf(key, now), now, { inflight: core.keyInflight(key), staleMs: stale }) })),
-        };
-      },
-      'routes.list': () => ({ routes: listRoutes(db) }),
-      'keys.refresh': async ({ id }) => {
-        if (!getKey(db, id)) return { ok: false, error: 'no such key' };
-        const r = await refreshKey(id);
-        changed();
-        return { ok: true, error: r?.error ?? null };
-      },
       'sources.list': () => ({
         sources: listSources(db).map((u) => ({ ...u, label: sourceLabel(u.source.id) })),
         kinds: SOURCE_KINDS,
@@ -1344,26 +1204,6 @@ export function createPlugin(options: PluginOptions = {}) {
         await core.recheck();
         changed();
         return { ok: true, error: null };
-      },
-      'auto.view': () => core.autoView(),
-      'catalog.grades': (f) => gradeCatalog(db, f as GradeFilter),
-      'grades.set': async ({ provider, model, grade }) => {
-        try {
-          await fromPage(`Set the grade of ${model}`, [{ kind: 'modelGrade', provider, model, grade }]);
-          return { ok: true, error: null };
-        } catch (err) {
-          if (err instanceof ChangeError) return { ok: false, error: err.message };
-          throw err;
-        }
-      },
-      'outcomes.record': async ({ threadId, kind }) => {
-        try {
-          const r = await core.recordOutcomeSignal(threadId, kind, 'operator');
-          changed();
-          return r.result === 'recorded' ? { ok: true, error: null } : { ok: false, error: 'That result is already recorded for this thread\'s latest turn.' };
-        } catch (err) {
-          return { ok: false, error: msg(err) };
-        }
       },
       'presets.upsert': async (input) => {
         try {
@@ -1416,14 +1256,10 @@ export function createPlugin(options: PluginOptions = {}) {
         const listed = [...byId.values()];
         const classOf = db.prepare(`SELECT title, provider, model, priority, preset, host_id FROM thread_class WHERE thread_id = ?`);
         const held = new Map<string, { governed: 'running' | 'waiting' | 'stopping'; since: number }>();
-        const turnOf = new Map<string, { provider: string | null; model: string | null }>();
-        for (const l of db.prepare(`SELECT thread_id, status, acquired_at, turn_provider, turn_model FROM leases`).all() as { thread_id: string; status: string; acquired_at: number; turn_provider: string | null; turn_model: string | null }[]) {
+        for (const l of db.prepare(`SELECT thread_id, status, acquired_at FROM leases`).all() as { thread_id: string; status: string; acquired_at: number }[])
           held.set(l.thread_id, { governed: l.status === 'preempting' ? 'stopping' : 'running', since: l.acquired_at });
-          if (l.turn_provider) turnOf.set(l.thread_id, { provider: l.turn_provider, model: l.turn_model });
-        }
         const waitReason = new Map<string, string | null>();
-        const kinds = waitInfo(db, core.settings().waiter_stale_ms, core.clock.now());
-        for (const w of db.prepare(`SELECT thread_id, first_seen_at, reason, stuck FROM waiters`).all() as { thread_id: string; first_seen_at: number; reason: string | null; stuck: number }[]) {
+        for (const w of db.prepare(`SELECT thread_id, first_seen_at, reason FROM waiters`).all() as { thread_id: string; first_seen_at: number; reason: string | null }[]) {
           if (!held.has(w.thread_id)) held.set(w.thread_id, { governed: 'waiting', since: w.first_seen_at });
           waitReason.set(w.thread_id, w.reason);
         }
@@ -1454,17 +1290,6 @@ export function createPlugin(options: PluginOptions = {}) {
             // Cloudroom waits on the person (a question or a permission to grant).
             needsYou: (t as { hasPendingInteraction?: boolean } | null)?.hasPendingInteraction === true,
             reason: h?.governed === 'waiting' ? (waitReason.get(id) ?? null) : null,
-            stuck: h?.governed === 'waiting' && kinds.get(id)?.kind === 'stuck',
-            // The lane this turn was requested on, which the thread's own setting (provider, model) may differ from.
-            turnProvider: turnOf.get(id)?.provider ?? null,
-            turnModel: turnOf.get(id)?.model ?? null,
-            retry: h?.governed === 'waiting' && kinds.get(id)?.kind === 'retry',
-            unverified: h?.governed === 'waiting' && kinds.get(id)?.kind === 'unverified',
-            moving: h?.governed === 'waiting' && kinds.get(id)?.kind === 'moving',
-            refusals: h?.governed === 'waiting' ? (kinds.get(id)?.refusals ?? 0) : 0,
-            retryAt: h?.governed === 'waiting' ? (kinds.get(id)?.nextAt ?? null) : null,
-            ahead: h?.governed === 'waiting' && kinds.get(id)?.kind === 'capacity' ? kinds.get(id)!.ahead : null,
-            ignored: h?.governed === 'waiting' && kinds.get(id)?.kind === 'capacity' ? kinds.get(id)!.ignored : null,
             permissionMode: core.threadPermissionMode(id),
             failure: t?.status === 'error' ? (failures.get(id) ?? null) : null,
           };
@@ -2042,41 +1867,6 @@ export function buildCli(bb: RoomPluginApi, core: GovernorCore, clock: Clock, ho
           return { exitCode: 0, stdout: `deleted ${positionals.id}\n` };
         },
       }),
-      outcome: cliCommand({
-        summary: 'Record operator feedback or a verified test/review result for the model a thread ran on (counts only, no text is kept)',
-        positionals: [
-          { name: 'thread', description: 'Thread id the result is about', required: true },
-          { name: 'kind', description: `One of ${SIGNAL_KINDS.join(', ')}`, required: true },
-        ] as const,
-        async run({ positionals }, ctx) {
-          const kind = positionals.kind as (typeof SIGNAL_KINDS)[number];
-          if (!(SIGNAL_KINDS as readonly string[]).includes(kind)) throw new PluginCliError(`kind is one of ${SIGNAL_KINDS.join(', ')}`, { code: 'invalid_kind' });
-          // A thread may report a verified test or review of another thread, never praise (or blame) itself or give feedback.
-          if (ctx.threadId) {
-            if (kind.startsWith('feedback')) operatorOnly(ctx, 'Operator feedback');
-            if (positionals.thread === ctx.threadId) operatorOnly(ctx, 'A result about its own work');
-            // And only about work it started: a thread cannot score a thread it has no part in.
-            let up: string | null = positionals.thread;
-            let startedIt = false;
-            for (let depth = 0; up && depth < 8 && !startedIt; depth++) {
-              const got = (await bb.sdk.threads.get({ threadId: up }).catch(() => null)) as { parentThreadId?: string | null } | null;
-              const parent: string | null = got?.parentThreadId ?? null;
-              startedIt = parent === ctx.threadId;
-              up = parent;
-            }
-            if (!startedIt) operatorOnly(ctx, 'A result about a thread it did not start');
-          }
-          try {
-            const r = await core.recordOutcomeSignal(positionals.thread, kind, ctx.threadId ?? 'operator');
-            if (r.result === 'duplicate') return { exitCode: 0, stdout: `already recorded: ${kind} for this turn of ${positionals.thread} counts once\n` };
-            if (r.result === 'capped') throw new PluginCliError(`this thread already added the most reports allowed today for ${r.provider}:${r.model}`, { code: 'rate_limited' });
-            return { exitCode: 0, stdout: `recorded ${kind} for ${r.provider}:${r.model} (${r.task})\n` };
-          } catch (err) {
-            if (err instanceof PluginCliError) throw err;
-            throw new PluginCliError(msg(err), { code: 'no_model' });
-          }
-        },
-      }),
       'thread-preset': cliCommand({
         summary: "Set a thread's preset (or none); the governor then picks its model from it on its next start",
         positionals: [
@@ -2136,11 +1926,10 @@ export function buildCli(bb: RoomPluginApi, core: GovernorCore, clock: Clock, ho
           minutes: { type: 'integer', min: 1, max: 600, description: 'Expected length; it lapses after twice this', required: true },
           holder: { type: 'string', description: 'Who holds it, e.g. hermes:coder', required: true },
           priority: { type: 'integer', min: 0, max: 3, description: 'Tier (default 2)' },
-          project: { type: 'string', description: 'The project the work is for (its route and paid keys apply; a paid account needs it)' },
         },
         async run({ options }, ctx) {
           if (options.priority === 0) operatorOnly(ctx, 'A P0 reservation');
-          const r = await core.reserve({ pool: options.pool, minutes: options.minutes, holder: options.holder, priority: (options.priority ?? 2) as Priority, project: options.project ?? null });
+          const r = await core.reserve({ pool: options.pool, minutes: options.minutes, holder: options.holder, priority: (options.priority ?? 2) as Priority });
           if (!r.ok) return { exitCode: 75, stdout: `${JSON.stringify(r)}\n` };
           return json(r);
         },
@@ -2180,10 +1969,10 @@ export function buildCli(bb: RoomPluginApi, core: GovernorCore, clock: Clock, ho
         },
       }),
       spawn: cliCommand({
-        summary: 'Start a thread at a chosen tier. With --preset, require an open lane first.',
+        summary: 'Start a thread at a chosen tier (it waits for a slot like any other)',
         options: {
           project: { type: 'string', description: 'Project id (default: the calling thread\'s project)' },
-          provider: { type: 'string', description: 'Provider id (optional with --preset)' },
+          provider: { type: 'string', description: 'Provider id, e.g. opencode, claude-code, codex', required: true },
           model: { type: 'string', description: 'Model id' },
           priority: { type: 'integer', min: 0, max: 3, description: 'Tier 0-3 (0 needs trust_metadata_p0)', required: true },
           role: { type: 'enum', values: ROLES, description: 'Role to record' },
@@ -2191,7 +1980,7 @@ export function buildCli(bb: RoomPluginApi, core: GovernorCore, clock: Clock, ho
           prompt: { type: 'string', description: 'The task', required: true },
           'parent-self': { type: 'boolean', description: 'Make the calling thread its parent' },
           tag: { type: 'string', description: 'Label to find the thread later (cleanup --tag)' },
-          preset: { type: 'string', description: 'Pick a lane with room before creating the thread' },
+          preset: { type: 'string', description: 'Preset: the governor picks the model from it (leave out --model to let it)' },
           hidden: { type: 'boolean', description: 'Start as a hidden background thread' },
           json: { type: 'boolean', description: 'Print JSON' },
         },
@@ -2202,39 +1991,15 @@ export function buildCli(bb: RoomPluginApi, core: GovernorCore, clock: Clock, ho
           const metadata: Record<string, string | number> = { priority: options.priority };
           if (options.role) metadata.role = options.role;
           if (options.tag) metadata.tag = options.tag;
-          let { provider, model } = options;
           if (options.preset) {
-            const preset = getPreset(db, options.preset);
-            if (!preset) throw new PluginCliError(`no preset named ${options.preset}`, { code: 'invalid_preset' });
-            // A pending first turn cannot switch. Check the same lanes as presets.list at the requested tier.
-            const priority = options.priority as Priority;
-            const lanes = core.presetCandidates(preset).flatMap((c) => {
-              if (!c.usable || c.lane.model) return [c];
-              // A provider-only entry covers the requested model as well as the provider's default.
-              const fallback = { ...c, lane: { ...c.lane, model: defaultModel(db, c.lane.provider) } };
-              if (!model || provider !== c.lane.provider) return [fallback];
-              const lane = { provider, model };
-              if (!laneFits(db, lane, []).ok || core.laneKind(lane) === 'unverified') return [fallback];
-              return [{ ...c, lane }, ...(fallback.lane.model ? [fallback] : [])];
-            });
-            const open = lanes.filter((c) => c.usable && laneOpen(core, c.lane, '', priority, null).ok);
-            const preferred = open.find(({ lane }) => (!provider || provider === lane.provider) && (!model || model === lane.model));
-            const pick = pickPresetLane(open, preferred);
-            if (!pick) {
-              const first = lanes.find((c) => c.usable) ?? lanes[0];
-              const why = first ? `${laneName(first.lane)} ${first.why ?? core.laneWhyNot(first.lane, '', priority) ?? laneOpen(core, first.lane, '', priority, null).why}` : 'the preset has no lanes';
-              throw new PluginCliError(`No ${preset.name} lane has room for P${priority}. ${why}. No thread created. Retry in 30 seconds or when a lane opens.`, { code: 'no_room' });
-            }
-            provider = pick.lane.provider;
-            model = pick.lane.model ?? undefined;
+            if (!getPreset(db, options.preset)) throw new PluginCliError(`no preset named ${options.preset}`, { code: 'invalid_preset' });
             metadata.preset = options.preset;
           }
-          if (!provider) throw new PluginCliError('--provider is required without --preset', { code: 'no_provider' });
           const thread = await bb.sdk.threads.spawn({
             projectId,
             environment: { type: 'project-default' },
-            providerId: provider,
-            ...(model ? { model } : {}),
+            providerId: options.provider,
+            ...(options.model ? { model: options.model } : {}),
             ...(options.title ? { title: options.title } : {}),
             ...(options['parent-self'] && ctx.threadId ? { parentThreadId: ctx.threadId } : {}),
             ...(options.hidden ? { visibility: 'hidden' as const } : {}),

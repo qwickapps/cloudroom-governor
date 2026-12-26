@@ -20,12 +20,6 @@ export interface Preset {
   /** A preset this one may step down to when none of its own lanes has room; null: never. */
   step_down: string | null;
   position: number;
-  /** auto: lanes are maintained from the catalogs; manual: the list is used as written. */
-  mode: 'auto' | 'manual';
-  /** Ordered overrides (comma-separated provider:model): tried first, in this order, in auto mode. */
-  auto_order: string;
-  /** Lanes (provider:model) auto mode never uses. */
-  auto_exclude: string;
   updated_at: number;
 }
 
@@ -72,10 +66,6 @@ export function validatePreset(db: DB, p: Omit<Preset, 'updated_at'>): string[] 
     else if (!getPreset(db, p.step_down)) errs.push(`step_down names no preset: ${p.step_down}`);
   }
   if (!Number.isInteger(p.position)) errs.push('position must be a whole number');
-  if (p.mode !== 'auto' && p.mode !== 'manual') errs.push('mode must be auto or manual');
-  for (const [k, v] of [['auto_order', p.auto_order], ['auto_exclude', p.auto_exclude]] as const) {
-    if (typeof v !== 'string' || parseLanes(v).some((l) => !l.model || !/^[a-z0-9][a-z0-9._-]*$/i.test(l.provider))) errs.push(`${k} must be comma-separated provider:model entries`);
-  }
   return errs;
 }
 
@@ -89,9 +79,6 @@ export function upsertPreset(db: DB, input: PresetInput, now: number): Preset {
     needs: '',
     step_down: null,
     position: (db.prepare(`SELECT COALESCE(MAX(position), -1) + 1 AS n FROM presets`).get() as { n: number }).n,
-    mode: 'manual',
-    auto_order: '',
-    auto_exclude: '',
     ...(existing ?? {}),
     ...Object.fromEntries(Object.entries(input).filter(([, v]) => v !== undefined)),
   } as Omit<Preset, 'updated_at'>;
@@ -100,11 +87,11 @@ export function upsertPreset(db: DB, input: PresetInput, now: number): Preset {
   const errs = validatePreset(db, merged);
   if (errs.length) throw new PresetError(errs.join('; '));
   db.prepare(
-    `INSERT INTO presets (id, name, description, lanes, effort, needs, step_down, position, mode, auto_order, auto_exclude, updated_at)
-     VALUES (@id, @name, @description, @lanes, @effort, @needs, @step_down, @position, @mode, @auto_order, @auto_exclude, @updated_at)
+    `INSERT INTO presets (id, name, description, lanes, effort, needs, step_down, position, updated_at)
+     VALUES (@id, @name, @description, @lanes, @effort, @needs, @step_down, @position, @updated_at)
      ON CONFLICT(id) DO UPDATE SET name = excluded.name, description = excluded.description, lanes = excluded.lanes,
        effort = excluded.effort, needs = excluded.needs, step_down = excluded.step_down, position = excluded.position,
-       mode = excluded.mode, auto_order = excluded.auto_order, auto_exclude = excluded.auto_exclude, updated_at = excluded.updated_at`,
+       updated_at = excluded.updated_at`,
   ).run({ ...merged, updated_at: now });
   return getPreset(db, input.id)!;
 }
@@ -133,9 +120,6 @@ export interface CatalogModel {
   isDefault?: boolean | null;
   /** Permission modes its harness supports on this machine, when known. */
   permissionModes?: string[] | null;
-  /** The advertised parameter count ("70B"), when the catalog gives one. */
-  parameters?: string | null;
-  creator?: string | null;
 }
 
 export interface ModelCaps {
@@ -150,8 +134,6 @@ export interface ModelCaps {
   observed_at: number | null;
   display_name: string | null;
   is_default: number | null;
-  parameters: string | null;
-  creator: string | null;
 }
 
 /** Store a provider's catalog. Models it no longer lists stay, marked not in the catalog; tags you set stay. */
@@ -159,15 +141,14 @@ export function recordCatalog(db: DB, provider: string, models: CatalogModel[], 
   db.transaction(() => {
     db.prepare(`UPDATE model_caps SET in_catalog = 0 WHERE provider = ?`).run(provider);
     const put = db.prepare(
-      `INSERT INTO model_caps (provider, model, in_catalog, vision, context_window, local_only, efforts, observed_at, display_name, is_default, observed_from, parameters, creator)
-       VALUES (?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `INSERT INTO model_caps (provider, model, in_catalog, vision, context_window, local_only, efforts, observed_at, display_name, is_default, observed_from)
+       VALUES (?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(provider, model) DO UPDATE SET in_catalog = 1, vision = excluded.vision, context_window = excluded.context_window,
          local_only = excluded.local_only, efforts = excluded.efforts, observed_at = excluded.observed_at,
-         display_name = excluded.display_name, is_default = excluded.is_default, observed_from = excluded.observed_from,
-         parameters = excluded.parameters, creator = excluded.creator`,
+         display_name = excluded.display_name, is_default = excluded.is_default, observed_from = excluded.observed_from`,
     );
     const b = (v: boolean | null | undefined) => (v === true ? 1 : v === false ? 0 : null);
-    for (const m of models) put.run(provider, m.model, b(m.vision), m.contextWindow ?? null, b(m.localOnly), m.efforts?.length ? m.efforts.join(',') : null, now, m.displayName?.trim() || null, b(m.isDefault), from, m.parameters?.trim() || null, m.creator?.trim() || null);
+    for (const m of models) put.run(provider, m.model, b(m.vision), m.contextWindow ?? null, b(m.localOnly), m.efforts?.length ? m.efforts.join(',') : null, now, m.displayName?.trim() || null, b(m.isDefault), from);
   })();
 }
 

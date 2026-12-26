@@ -51,29 +51,6 @@ describe('Machines grouped (#24)', () => {
     expect(groups()).toEqual(['Claude Code on Machine A', 'Codex on Machine A', 'Team gateway on Machine A']);
   });
 
-  it('has a Pi filter of its own, so Pi is not buried under Others', async () => {
-    const b = await backend({
-      hosts: { a: makeHostResponse({ id: 'host-a', name: 'Machine A' }) },
-      hostProviders: { 'host-a': [{ id: 'codex', displayName: 'Codex' }, { id: 'pi', displayName: 'Pi' }, { id: 'gateway', displayName: 'Team gateway' }] },
-      hostModels: {
-        'host-a': {
-          codex: ok('codex', [{ model: 'gpt-6-astra', displayName: 'Astra' }]),
-          pi: ok('pi', [{ model: 'openrouter/acme/big', displayName: 'Big' }, { model: 'openrouter/acme/small:free', displayName: 'Small (free)' }, { model: 'openrouter/openrouter/free', displayName: 'Free Models Router' }]),
-          gateway: ok('gateway', [{ model: 'team/coder', displayName: 'Team Coder' }]),
-        },
-      },
-    });
-    await open('machines/host-a', b);
-    await screen.findByRole('list', { name: 'Pi on Machine A' });
-    const harness = within(screen.getByRole('group', { name: 'Harness' }));
-    expect(harness.getAllByRole('radio').map((r) => (r as HTMLInputElement).parentElement?.textContent)).toEqual(['All', 'Claude', 'Codex', 'Hermes', 'Pi', 'Others']);
-    fireEvent.click(harness.getByRole('radio', { name: 'Pi' }));
-    expect(groups()).toEqual(['Pi on Machine A']);
-    expect(within(screen.getByRole('list', { name: 'Pi on Machine A' })).getAllByRole('listitem')).toHaveLength(3);
-    fireEvent.click(harness.getByRole('radio', { name: 'Others' }));
-    expect(groups()).toEqual(['Team gateway on Machine A']);
-  });
-
   it('combines the harness and availability filters with search, and clears them', async () => {
     await open('machines/host-a', await fleet());
     await screen.findByRole('list', { name: 'Codex on Machine A' });

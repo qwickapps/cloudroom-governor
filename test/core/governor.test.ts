@@ -130,7 +130,7 @@ describe('spec 7.6: 4x P2 + 2x P0 on local Qwen (max 4, 1 kept for P0)', () => {
     // p2-3 stops: its slot goes to the P0, and it is asked to carry on.
     clock.advance(1000);
     await core.threadEnded('p2-3', 'thread idle');
-    expect(cloud.sent).toEqual([{ threadId: 'p2-3', text: expect.stringMatching(new RegExp(`^${core.settings().resume_message.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\n\\n\\(Paused at .+Z\\.\\)$`)) }]);
+    expect(cloud.sent).toEqual([{ threadId: 'p2-3', text: core.settings().resume_message }]);
     expect(cloud.rechecks).toBeGreaterThan(0);
     expect(await core.decide(input('p0-2', P0))).toEqual({ action: 'proceed' });
 

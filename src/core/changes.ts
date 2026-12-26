@@ -10,10 +10,7 @@ import { deletePolicy, getPolicy, PolicyError, upsertPolicy, type Lane } from '.
 import { deletePreset, getPreset, PresetError, upsertPreset, type PresetInput } from './presets.js';
 import { SettingsError, updateSettings, type GovernorSettings } from './settings.js';
 import type { PolicyInput, Priority } from './types.js';
-import { getModelGrade, GRADE_NAMES, GRADES, setModelGrade, type Grade } from './grades.js';
 import { getSource, setSource, SOURCE_KINDS, sourceLabel, SourceError, type SourceKind } from './upstreams.js';
-import { deleteKey, getKey, KeyError, normalizeKey, setKey, type PaidKey } from './keys.js';
-import { deleteRoute, getRoute, normalizeRoute, RouteError, setRoute, type Route, type RouteInput } from './routes.js';
 
 export type ChangeOp =
   | { kind: 'settings'; patch: Record<string, unknown> }
@@ -25,23 +22,7 @@ export type ChangeOp =
   | { kind: 'threadPreset'; threadId: string; preset: string | null }
   /** `was` is set only on the undo of a move: the pin and home to put back. A move asked for pins the thread. */
   | { kind: 'threadMove'; threadId: string; provider: string; model: string | null; was?: HandState }
-  | { kind: 'source'; id: string; sourceKind: SourceKind; quota_provider?: string | null }
-  | { kind: 'modelGrade'; provider: string; model: string; grade: Grade | null }
-  | { kind: 'paidKey'; input: PaidKeyInput }
-  | { kind: 'paidKeyDelete'; id: string }
-  | { kind: 'route'; input: RouteInput }
-  | { kind: 'routeDelete'; id: string };
-
-type PaidKeyInput = Partial<PaidKey> & { id: string; source: string };
-
-const usdWords = (n: number | null) => (n === null ? 'none' : `$${n}`);
-const keyWords = (k: Partial<PaidKey>) =>
-  `${k.source ?? '?'}: daily ${usdWords(k.daily_usd ?? null)}, weekly ${usdWords(k.weekly_usd ?? null)}, monthly ${usdWords(k.monthly_usd ?? null)}${k.enabled === false ? ' (off)' : ''}`;
-function routeFromInput(input: RouteInput): Route {
-  // Validates the way saving does, without saving.
-  return { ...normalizeRoute(input), updated_at: 0 };
-}
-const routeWords = (r: Route) => `${r.exclusive ? 'only these: ' : ''}${r.steps.map((s) => `${s.label}${s.kind === 'normal' ? '' : ` (${s.kind})`}`).join(' → ')}`;
+  | { kind: 'source'; id: string; sourceKind: SourceKind; quota_provider?: string | null };
 
 export type ChangeStatus = 'proposed' | 'applied' | 'undone' | 'discarded';
 export type ChangeWho = 'you' | 'agent' | 'optimus';
@@ -172,9 +153,6 @@ export function describe(core: GovernorCore, ops: ChangeOp[]): ChangeLine[] {
         if (op.input.effort !== undefined && op.input.effort !== p.effort) lines.push({ label: `${name}: reasoning effort`, before: p.effort ?? 'as set', after: op.input.effort ?? 'as set' });
         if (op.input.needs !== undefined && op.input.needs !== p.needs) lines.push({ label: `${name}: needs`, before: p.needs || 'none', after: op.input.needs || 'none' });
         if (op.input.step_down !== undefined && op.input.step_down !== p.step_down) lines.push({ label: `${name}: may step down to`, before: p.step_down ?? 'never', after: op.input.step_down ?? 'never' });
-        if (op.input.mode !== undefined && op.input.mode !== p.mode) lines.push({ label: `${name}: lanes`, before: p.mode === 'auto' ? 'kept up to date from the catalogs' : 'as listed by hand', after: op.input.mode === 'auto' ? 'kept up to date from the catalogs' : 'as listed by hand' });
-        if (op.input.auto_order !== undefined && op.input.auto_order !== p.auto_order) lines.push({ label: `${name}: ordered overrides`, before: lanesText(p.auto_order) || 'none', after: lanesText(op.input.auto_order) || 'none' });
-        if (op.input.auto_exclude !== undefined && op.input.auto_exclude !== p.auto_exclude) lines.push({ label: `${name}: never used`, before: lanesText(p.auto_exclude) || 'none', after: lanesText(op.input.auto_exclude) || 'none' });
         break;
       }
       case 'presetDelete':
@@ -194,31 +172,6 @@ export function describe(core: GovernorCore, ops: ChangeOp[]): ChangeLine[] {
       case 'threadMove': {
         const before = core.threadLane(op.threadId);
         lines.push({ label: `${title(op.threadId)}: model`, before: before ? laneLabel(before) : 'unknown', after: laneLabel({ provider: op.provider, model: op.model }) });
-        break;
-      }
-      case 'paidKey': {
-        const before = getKey(db, op.input.id);
-        lines.push({ label: `Paid key ${op.input.label ?? op.input.id}`, before: before ? keyWords(before) : 'not set', after: keyWords({ ...(before ?? {}), ...op.input } as PaidKey) });
-        break;
-      }
-      case 'paidKeyDelete': {
-        const before = getKey(db, op.id);
-        lines.push({ label: `Paid key ${before?.label ?? op.id}`, before: before ? keyWords(before) : 'not set', after: 'removed' });
-        break;
-      }
-      case 'route': {
-        const before = getRoute(db, op.input.id);
-        lines.push({ label: `Route ${op.input.label ?? op.input.id}`, before: before ? routeWords(before) : 'not set', after: routeWords(routeFromInput(op.input)) });
-        break;
-      }
-      case 'routeDelete': {
-        const before = getRoute(db, op.id);
-        lines.push({ label: `Route ${before?.label ?? op.id}`, before: before ? routeWords(before) : 'not set', after: 'removed' });
-        break;
-      }
-      case 'modelGrade': {
-        const before = getModelGrade(db, op.provider, op.model);
-        lines.push({ label: `${op.model} on ${op.provider}: grade`, before: before ? `${GRADE_NAMES[before]} (set by you)` : 'worked out from the catalog', after: op.grade ? `${GRADE_NAMES[op.grade]} (set by you)` : 'worked out from the catalog' });
         break;
       }
       case 'source': {
@@ -314,39 +267,6 @@ export function validateOps(core: GovernorCore, ops: unknown): ChangeOp[] {
         if (typeof raw.provider !== 'string' || !raw.provider) throw new ChangeError('a move needs a provider');
         out.push({ kind, threadId: raw.threadId as string, provider: raw.provider, model: typeof raw.model === 'string' && raw.model ? raw.model : null });
         break;
-      case 'paidKey': {
-        const input = raw.input as PaidKeyInput | undefined;
-        if (!input || typeof input.id !== 'string' || typeof input.source !== 'string') throw new ChangeError('a paid key needs an id and the source it pays for');
-        try {
-          normalizeKey(input, 0);
-        } catch (err) {
-          throw new ChangeError(err instanceof Error ? err.message : 'that paid key is not valid');
-        }
-        out.push({ kind, input });
-        break;
-      }
-      case 'paidKeyDelete':
-      case 'routeDelete':
-        if (typeof raw.id !== 'string' || !raw.id) throw new ChangeError('a removal needs the id');
-        out.push({ kind, id: raw.id });
-        break;
-      case 'route': {
-        const input = raw.input as RouteInput | undefined;
-        if (!input || typeof input.id !== 'string' || !Array.isArray(input.steps)) throw new ChangeError('a route needs an id and its steps');
-        try {
-          routeFromInput(input);
-        } catch (err) {
-          throw new ChangeError(err instanceof Error ? err.message : 'that route is not valid');
-        }
-        out.push({ kind, input });
-        break;
-      }
-      case 'modelGrade': {
-        if (typeof raw.provider !== 'string' || typeof raw.model !== 'string' || !raw.provider || !raw.model) throw new ChangeError('a grade change needs the provider and the model');
-        if (raw.grade !== null && raw.grade !== undefined && !(GRADES as readonly string[]).includes(raw.grade as string)) throw new ChangeError(`a grade is one of ${GRADES.join(', ')}, or empty to clear it`);
-        out.push({ kind, provider: raw.provider, model: raw.model, grade: (raw.grade ?? null) as Grade | null });
-        break;
-      }
       case 'source':
         if (typeof raw.id !== 'string' || !raw.id) throw new ChangeError('a source change needs its id');
         if (!SOURCE_KINDS.includes(raw.sourceKind as SourceKind)) throw new ChangeError(`a source is one of ${SOURCE_KINDS.join(', ')}`);
@@ -409,23 +329,9 @@ function inverseOf(core: GovernorCore, op: ChangeOp): ChangeOp | null {
       const l = core.threadLane(op.threadId);
       return l ? { kind: 'threadMove', threadId: op.threadId, provider: l.provider, model: l.model, was: core.handState(op.threadId) } : null;
     }
-    case 'modelGrade':
-      return { kind: 'modelGrade', provider: op.provider, model: op.model, grade: getModelGrade(db, op.provider, op.model) };
     case 'source': {
       const prev = getSource(db, op.id);
       return { kind: 'source', id: op.id, sourceKind: prev?.kind ?? 'unknown', quota_provider: prev?.quota_provider ?? null };
-    }
-    case 'paidKey':
-    case 'paidKeyDelete': {
-      const id = op.kind === 'paidKey' ? op.input.id : op.id;
-      const prev = getKey(db, id);
-      return prev ? { kind: 'paidKey', input: prev } : { kind: 'paidKeyDelete', id };
-    }
-    case 'route':
-    case 'routeDelete': {
-      const id = op.kind === 'route' ? op.input.id : op.id;
-      const prev = getRoute(db, id);
-      return prev ? { kind: 'route', input: prev } : { kind: 'routeDelete', id };
     }
   }
 }
@@ -459,30 +365,15 @@ function applySync(core: GovernorCore, op: ChangeOp, by: string): void {
       break;
     case 'threadMove':
       break; // async, after the rest
-    case 'modelGrade':
-      setModelGrade(db, op.provider, op.model, op.grade, now);
-      break;
     case 'source':
       setSource(db, { id: op.id, kind: op.sourceKind, quota_provider: op.quota_provider ?? null }, now);
-      break;
-    case 'paidKey':
-      setKey(db, op.input, now);
-      break;
-    case 'paidKeyDelete':
-      deleteKey(db, op.id);
-      break;
-    case 'route':
-      setRoute(db, op.input, now);
-      break;
-    case 'routeDelete':
-      deleteRoute(db, op.id);
       break;
   }
 }
 
 function wrap(err: unknown): never {
   if (err instanceof ChangeError) throw err;
-  if (err instanceof PolicyError || err instanceof PresetError || err instanceof SettingsError || err instanceof SourceError || err instanceof KeyError || err instanceof RouteError || (err instanceof Error && /^no preset named/.test(err.message))) throw new ChangeError(err.message);
+  if (err instanceof PolicyError || err instanceof PresetError || err instanceof SettingsError || err instanceof SourceError || (err instanceof Error && /^no preset named/.test(err.message))) throw new ChangeError(err.message);
   throw err;
 }
 

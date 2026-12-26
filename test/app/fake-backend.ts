@@ -3,7 +3,6 @@
 import { createFakePluginHost, makeHostResponse, makeMessageDispatchHookContext, makeThreadResponse } from '@cloudroom-dev/plugin-sdk/testing';
 import type { PluginRpcTestHandlers } from '@cloudroom-dev/plugin-sdk/testing/app';
 import { createPlugin, type rpcContract } from '../../server.js';
-import type { FetchLike } from '../../src/core/keys.js';
 import { FakeClock } from '../helpers.js';
 import type { Complete } from '../../src/core/ask.js';
 import { TEST_POLICIES } from '../fixtures/example-policies.js';
@@ -46,13 +45,6 @@ type BackendOptions = {
   beforeListPage?: (offset: number, listed: Record<string, unknown>[]) => void;
   /** The email Codex's usage reading names (the same account on every machine). Default: none. */
   accountEmail?: string;
-  /** A paid key's secret and the HTTP call to its provider (fakes; never a real key or call). */
-  keySecret?: (slot: string) => Promise<string | undefined>;
-  keyFetch?: FetchLike;
-  /** Fixture rows written once the database is open. */
-  seed?: (db: import('../../src/core/schema.js').DB) => void;
-  /** Claude Code lists a replacement of Sonnet 5.5 (5.6) in its catalog. */
-  claudeModels?: boolean;
   /** The server's own machine's room (none read by default). */
   room?: { memAvailFrac: number | null; swapUsedFrac: number | null; loadPerCpu: number | null };
 };
@@ -62,16 +54,13 @@ async function backend(opts: BackendOptions = {}) {
   const clock = new FakeClock(Date.now());
   // Cloudroom's GET /threads: ThreadResponse-shaped entries plus the picked model (domain/thread.ts threadListEntrySchema).
   const listed: Record<string, unknown>[] = [...(opts.listed ?? [])];
-  const queued = new Set<string>();
   const host = createFakePluginHost({
     pluginId: 'usage-governor',
     sdk: {
       threads: {
         get: ({ threadId }) => {
           if (opts.removed?.has(threadId)) throw new Error('404 thread not found');
-          const waiting = queued.has(threadId);
-          const status = opts.threadStatus ?? (waiting ? 'idle' : 'active');
-          return { ...makeThreadResponse({ id: threadId, status: status as 'idle' | 'active', queuedMessageCount: waiting ? 1 : 0, dispatchingMessageCount: 0 }), ...(opts.machine ? { environmentId: 'env-worker', projectId: 'project-worker' } : {}) };
+          return { ...makeThreadResponse({ id: threadId, status: (opts.threadStatus ?? 'active') as 'active' }), ...(opts.machine ? { environmentId: 'env-worker', projectId: 'project-worker' } : {}) };
         },
         experimental_listDescendants: ({threadIds}) => ({threads: threadIds.map(threadId => ({threadId, descendantIds: [...listed.filter(t => t.parentThreadId === threadId).map(t => String(t.id)), ...(opts.hiddenDescendants?.[threadId] ?? [])]}))}),
         archive: async (args) => { if (opts.actionDelayMs) await new Promise((r) => setTimeout(r, opts.actionDelayMs)); opts.actions?.push(['archive', args]); if (opts.keptLive) return { ok: true, archivedThreadIds: [], keptLiveThreadIds: [args.threadId] }; return { ok: true, archivedThreadIds: [args.threadId] }; },
@@ -110,8 +99,6 @@ async function backend(opts: BackendOptions = {}) {
           if (opts.machine && environmentId === 'env-worker' && projectId === 'project-worker')
             // Codex's real list there leaves codex-mini out; an empty list would prove nothing.
             return { providers: [{ id: providerId, available: true }], modelLoadError: null, models: providerId === 'gateway' ? [{ model: 'litellm/qwen', isDefault: true, routeProviderId: 'litellm' }] : providerId === 'codex' ? [{ model: 'gpt-6-astra', isDefault: true }] : [], selectedOnlyModels: [] };
-          if (opts.claudeModels && providerId === 'claude-code')
-            return { models: [{ model: 'claude-opus-5-5', displayName: 'Opus 5.5', contextWindow: 1_000_000 }, { model: 'claude-sonnet-5-6', displayName: 'Sonnet 5.6', contextWindow: 200_000 }, { model: 'claude-haiku-5-5', displayName: 'Haiku 5.5', contextWindow: 200_000 }] };
           if (providerId === 'codex')
             return { models: [
               { model: 'gpt-6-astra', displayName: '6.3-Astra', isDefault: true },
@@ -167,12 +154,12 @@ async function backend(opts: BackendOptions = {}) {
       } as never,
     },
   });
-  await createPlugin({ clock, complete: opts.complete ?? null, seedPolicies: TEST_POLICIES, hostRoom: opts.room ? async () => opts.room! : null, ...(opts.keySecret ? { keySecret: opts.keySecret } : {}), ...(opts.seed ? { seed: opts.seed } : {}), ...(opts.keyFetch ? { keyFetch: opts.keyFetch } : {}) })(host.bb);
+  await createPlugin({ clock, complete: opts.complete ?? null, seedPolicies: TEST_POLICIES, hostRoom: opts.room ? async () => opts.room! : null })(host.bb);
   const hook = host.harness.registrations.hooks['message.dispatch']!;
-  const dispatch = async (id: string, over: { parent?: string; origin?: string; title?: string; permissionMode?: 'accept-edits' | 'auto' | 'full'; host?: string } = {}) => {
+  const dispatch = (id: string, over: { parent?: string; origin?: string; title?: string; permissionMode?: 'accept-edits' | 'auto' | 'full'; host?: string } = {}) => {
     if (!listed.some((t) => t.id === id))
       listed.push({ ...makeThreadResponse({ id, title: over.title ?? `Thread ${id}`, status: 'active', providerId: 'opencode' }), parentThreadId: over.parent ?? null, model: 'qwen3-coder-30b' });
-    const decision = await hook(
+    return hook(
       makeMessageDispatchHookContext({
         thread: { id, title: over.title ?? `Thread ${id}`, parentThreadId: over.parent ?? null, originPluginId: over.origin ?? null },
         requestedExecution: { providerId: 'opencode', model: 'qwen3-coder-30b', ...(over.permissionMode ? { permissionMode: over.permissionMode } : {}) },
@@ -181,9 +168,6 @@ async function backend(opts: BackendOptions = {}) {
         ...(over.host ? { host: makeHostResponse({ id: over.host }) } : {}),
       } as never),
     );
-    if (decision.action === 'wait') queued.add(id);
-    else queued.delete(id);
-    return decision;
   };
   const methods = host.harness.registrations.rpcMethods;
   const rpc = Object.fromEntries(methods.map((m) => [m, (input: unknown) => host.harness.callRpc(m, input)])) as unknown as PluginRpcTestHandlers<typeof rpcContract>;

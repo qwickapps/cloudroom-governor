@@ -1,4 +1,3 @@
-import { markUseful } from './star.js';
 import { useState } from 'react';
 import type { ChangeLine, ChangeRecord, Forecast } from '../core/changes.js';
 import { shortTitle } from '../core/labels.js';
@@ -108,7 +107,6 @@ export function ChangeCard({ change, onDone, onAdjust, compact = false, readback
       if (!r.ok) setError(r.error);
       else {
         setSaved(r.readback ?? []);
-        if (what === 'apply') markUseful(); // something the person approved worked: the one-time star offer
         onDone?.(r.change);
       }
     } catch (err) {
@@ -135,9 +133,7 @@ export function ChangeCard({ change, onDone, onAdjust, compact = false, readback
             {whoText(change)} · {when(change.at)}
           </span>
         </div>
-        <div data-redact>
-          <ChangeLines lines={change.lines} />
-        </div>
+        <ChangeLines lines={change.lines} />
       </div>
       {!compact && change.status === 'proposed' && change.forecast && <ForecastView forecast={change.forecast} />}
       {change.note && <p className="op-small">{change.note}</p>}

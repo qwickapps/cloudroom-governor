@@ -15,9 +15,8 @@ async function load() {
   const clock = new FakeClock();
   const threads = new Map<
     string,
-    { status: Status; queued?: number; dispatching?: number; tokens: number | null; cached: number; metadata: Record<string, unknown>; goal?: string; requestId?: string; openItem?: { id: string; type: string } }
+    { status: Status; tokens: number | null; cached: number; metadata: Record<string, unknown>; goal?: string; requestId?: string; openItem?: { id: string; type: string } }
   >();
-  const reads: string[] = [];
   const sent: { threadId: string; text: string }[] = [];
   const retries: { threadId: string; turnRequestId?: string; sendAt?: number; reason?: string }[] = [];
   const usage: Record<string, unknown> = {};
@@ -30,11 +29,7 @@ async function load() {
     pluginId: 'usage-governor',
     sdk: {
       threads: {
-        get: ({ threadId }) => {
-          reads.push(threadId);
-          const t = thread(threadId);
-          return makeThreadResponse({ id: threadId, status: t.status, queuedMessageCount: t.queued ?? 0, dispatchingMessageCount: t.dispatching ?? 0 });
-        },
+        get: ({ threadId }) => makeThreadResponse({ id: threadId, status: thread(threadId).status }),
         stop: ({ threadId }) => {
           thread(threadId).status = 'idle';
           return { ok: true };
@@ -96,7 +91,7 @@ async function load() {
     await host.harness.emitThreadEvent('thread.idle', { thread: makeThreadResponse({ id, status: 'idle' }) } as never);
   };
   const status = async () => (await host.harness.callRpc('status')) as StatusSnapshot;
-  return { host, harness: host.harness, clock, threads, thread, reads, sent, retries, dispatch, idle, status, usage, hostProviders };
+  return { host, harness: host.harness, clock, threads, thread, sent, retries, dispatch, idle, status, usage, hostProviders };
 }
 
 /** One pass of the control loop. */
@@ -239,68 +234,6 @@ describe('checkpoint details', () => {
 });
 
 describe('control loop', () => {
-  it('drops paced waiters that started by steer or emptied their queue and keeps the next queued thread', async () => {
-    const { dispatch, harness, clock, thread, status } = await plugin();
-    await dispatch('first');
-    for (const id of ['steered', 'empty', 'next']) {
-      clock.advance(10);
-      thread(id).status = 'idle';
-      thread(id).queued = 1;
-      expect(await dispatch(id)).toMatchObject({ action: 'wait', reason: expect.stringContaining('pacing launches') });
-    }
-    thread('steered').status = 'active';
-    thread('steered').queued = 0;
-    expect(await dispatch('steered', { join: true })).toEqual({ action: 'proceed' });
-    thread('empty').queued = 0;
-    clock.advance(5000);
-    expect(await dispatch('next')).toMatchObject({ reason: expect.stringContaining('waiting behind earlier work') });
-
-    await loop(harness);
-    expect((await status()).waiting.map(w => w.thread_id)).toEqual(['next']);
-    expect(await dispatch('next')).toEqual({ action: 'proceed' });
-  });
-
-  it.each([
-    { status: 'idle', queued: 0, dispatching: 1 },
-    { status: 'active', queued: 1, dispatching: 0 },
-  ] as const)('keeps FIFO when $status with $queued queued and $dispatching claimed', async state => {
-    const { dispatch, harness, clock, thread } = await plugin();
-    await dispatch('first');
-    Object.assign(thread('held'), state);
-    expect((await dispatch('held')).action).toBe('wait');
-    clock.advance(10);
-    thread('later').status = 'idle';
-    thread('later').queued = 1;
-    expect((await dispatch('later')).action).toBe('wait');
-
-    clock.advance(5000);
-    await loop(harness);
-    thread('held').status = 'idle';
-    expect(await dispatch('held')).toEqual({ action: 'proceed' });
-  });
-
-  it('checks at most eight waiters per tick and reaches the rest on the next pass', async () => {
-    const { dispatch, harness, clock, thread, reads } = await plugin();
-    await dispatch('first');
-    for (let i = 0; i < 12; i++) {
-      const id = `held-${i}`;
-      thread(id).status = 'idle';
-      thread(id).queued = 1;
-      expect((await dispatch(id)).action).toBe('wait');
-    }
-    reads.length = 0;
-    const probes = () => reads.filter(id => id.startsWith('held-'));
-    clock.advance(5000);
-    await loop(harness);
-    const first = probes();
-    expect(first.length).toBeLessThanOrEqual(8);
-    reads.length = 0;
-    clock.advance(5000);
-    await loop(harness);
-    expect(probes().length).toBeLessThanOrEqual(8);
-    expect(new Set([...first, ...probes()]).size).toBe(12);
-  });
-
   it('reads token use and frees slots of threads that went idle quietly', async () => {
     const { dispatch, harness, clock, thread, status } = await plugin();
     thread('t1').tokens = 1_000_000; // used before: not charged
@@ -524,34 +457,6 @@ describe('room-cli usage-governor', () => {
     await dispatch('t5');
     expect((await status()).running[0]).toMatchObject({ thread_id: 't5', priority: 2 });
     expect((await harness.runCli(['priority', 'self', '2'])).exitCode).not.toBe(0);
-  });
-
-  it('picks before the first turn, skipping a full or unlisted lane and refusing a full preset', async () => {
-    const { harness, dispatch, clock } = await plugin();
-    for (const id of ['a', 'b', 'c']) {
-      expect((await dispatch(id, { parent: 'lead' })).action).toBe('proceed');
-      clock.advance(2000);
-    }
-    const full = 'opencode:qwen3-coder-30b';
-    const preset = async (lanes: string) => expect(await harness.callRpc('presets.upsert', { id: 'work', name: 'Work', lanes })).toMatchObject({ ok: true });
-    const spawn = (...args: string[]) => harness.runCli(['spawn', '--preset', 'work', '--priority', '2', '--prompt', 'task', ...args], { projectId: 'proj' });
-    await preset(full + ', claude-code:claude-haiku-5-5');
-    for (const args of [['--provider', 'opencode', '--model', 'qwen3-coder-30b'], [], ['--provider', 'other']]) {
-      expect((await spawn(...args)).exitCode).toBe(0);
-      expect(harness.sdk.callsTo('threads.spawn').at(-1)?.[0]).toMatchObject({ providerId: 'claude-code', model: 'claude-haiku-5-5', pluginMetadata: { priority: 2, preset: 'work' } });
-    }
-    await preset('claude-code');
-    expect((await spawn('--provider', 'claude-code', '--model', 'claude-haiku-5-5')).exitCode).toBe(0);
-    expect(harness.sdk.callsTo('threads.spawn').at(-1)?.[0]).toMatchObject({ providerId: 'claude-code', model: 'claude-haiku-5-5' });
-    await preset(full);
-    const blocked = await spawn('--provider', 'opencode');
-    expect(blocked.exitCode).not.toBe(0);
-    expect(blocked.stderr).toMatch(/P2.*slot.*retry in/i);
-    expect((await harness.runCli(['spawn', '--priority', '2', '--prompt', 'task'], { projectId: 'proj' })).stderr).toMatch(/--provider/);
-    expect(harness.sdk.callsTo('threads.spawn')).toHaveLength(4);
-    const urgent = await harness.runCli(['spawn', '--preset', 'work', '--priority', '0', '--prompt', 'urgent'], { projectId: 'proj' });
-    expect(urgent.exitCode).toBe(0); // the reserved slot
-    expect(harness.sdk.callsTo('threads.spawn').at(-1)?.[0]).toMatchObject({ providerId: 'opencode', model: 'qwen3-coder-30b' });
   });
 
   it('spawns a thread at a chosen tier with a tag', async () => {

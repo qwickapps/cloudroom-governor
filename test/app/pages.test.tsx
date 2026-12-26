@@ -7,14 +7,12 @@ import { VERSION } from '../../src/version.js';
 import app, { parseRoute } from '../../app.js';
 import { WRITE_RPCS } from '../../server.js';
 import type { Complete } from '../../src/core/ask.js';
-import { markUseful, resetStar } from '../../src/ui/star.js';
 import { familyState } from '../../src/ui/Threads.js';
 import { backend, open, readQuota } from './backend.js';
 
 afterEach(() => {
   cleanup();
   sessionStorage.clear();
-  resetStar();
 });
 
 const ok = (id: string, models: { model: string; displayName: string; isDefault?: boolean }[], selected: { model: string; displayName: string }[] = []) => ({
@@ -674,8 +672,8 @@ describe('threads', () => {
     await screen.findByTestId('optimus-threads');
     // The heading names the thread; the sentence under it says why it waits.
     await waitFor(() => expect(screen.getByRole('heading', { level: 2, name: 'Thread d' })).toBeTruthy());
-    // The sentence comes from its own request (threads.explain) and can land after the heading: wait for it.
-    expect(await screen.findByText(/shared slots|slots/i, { selector: '.op-lead' }, { timeout: 8000 })).toBeTruthy();
+    // The explanation loads after the heading (which can come from the thread list), so wait for it.
+    expect(await screen.findByText(/shared slots|slots/i, { selector: '.op-lead' })).toBeTruthy();
     // A list line in plain words, not policy and priority names.
     expect(screen.getAllByText(/^Waiting (a moment|\d+ min) for room/).length).toBeGreaterThan(0);
     expect(screen.getByText('What you can do')).toBeTruthy();
@@ -704,7 +702,7 @@ describe('threads', () => {
     expect(screen.getByText(long)).toBeTruthy();
     // The list: the short title and one plain line, no policy or priority jargon.
     const row = screen.getByRole('button', { name: /^Can you look at the failing CI/ });
-    expect(row.textContent).toMatch(/(Working on .+ for|Admitted for .+ ·) (a moment|\d+ min)/);
+    expect(row.textContent).toMatch(/Working on .+ for (a moment|\d+ min)/);
     expect(row.textContent).not.toMatch(/priority/);
   });
 });
@@ -1143,20 +1141,6 @@ describe('settings', () => {
     });
   });
 
-  it("lists OpenRouter, paid and free apart, for models seen on Pi, so each can be told where it is spent", async () => {
-    const paid = { ...makeThreadResponse({ id: 'p1', title: 'Pi paid', status: 'idle', providerId: 'pi' }), model: 'openrouter/acme/big-model' };
-    const free = { ...makeThreadResponse({ id: 'p2', title: 'Pi free', status: 'idle', providerId: 'pi' }), model: 'openrouter/acme/small-model:free' };
-    const b = await backend({ listed: [paid, free] });
-    await readQuota(b.host);
-    await open('settings', b);
-    await screen.findByTestId('optimus-settings');
-    const paidSelect = await screen.findByLabelText('Where OpenRouter is spent', {}, { timeout: 8000 });
-    const freeSelect = await screen.findByLabelText('Where OpenRouter free models is spent');
-    // Paid is never assumed; free starts as free.
-    expect((paidSelect as HTMLSelectElement).value).toBe('unknown');
-    expect((freeSelect as HTMLSelectElement).value).toBe('free');
-  });
-
   it('sets how hard to use each account', async () => {
     const b = await backend();
     await open('settings', b);
@@ -1326,14 +1310,6 @@ describe('accessibility (axe, WCAG 2.1 AA)', () => {
     ['presets', 'presets'],
     ['machines', 'machines/host-b'],
     ['machines-offline', 'machines/host-c'],
-    ['feedback-open', '', async () => {
-      fireEvent.click(await screen.findByRole('button', { name: /Send feedback/ }));
-      await screen.findByRole('dialog', { name: 'Send feedback about Optimus' });
-    }],
-    ['star-offer', '', async () => {
-      markUseful();
-      await screen.findByRole('region', { name: 'Star Optimus on GitHub' });
-    }],
     ['family-collapsed', 'threads', async () => {
       fireEvent.click(await screen.findByRole('button', { name: /^Family: Lead/ }));
     }],

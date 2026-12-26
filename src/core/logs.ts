@@ -8,8 +8,8 @@ import type { EventKind, GovernorEvent } from './types.js';
 export const LOG_GROUPS: Record<string, { name: string; kinds: EventKind[] }> = {
   starts: { name: 'Starts', kinds: ['admitted', 'released'] },
   waits: { name: 'Waits', kinds: ['held'] },
-  moves: { name: 'Model moves', kinds: ['rerouted', 'reroute_stuck', 'returned', 'reroute_failed', 'no_lane', 'moved_by_hand', 'lane_manual'] },
-  stops: { name: 'Stops', kinds: ['preempted', 'resumed', 'hard_stop', 'stop_failed', 'resume_failed', 'resume_deferred'] },
+  moves: { name: 'Model moves', kinds: ['rerouted', 'returned', 'reroute_failed', 'no_lane', 'moved_by_hand', 'lane_manual'] },
+  stops: { name: 'Stops', kinds: ['preempted', 'resumed', 'hard_stop', 'stop_failed', 'resume_failed'] },
   limits: { name: 'Limits', kinds: ['rate_limited', 'quota_unavailable', 'quota_paused'] },
   retries: { name: 'Retries', kinds: ['retry_scheduled', 'recovery_escalated'] },
   stalls: { name: 'Stalls', kinds: ['stall_restarted', 'stall_escalated', 'stall_left', 'director_stalled'] },

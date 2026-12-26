@@ -189,7 +189,7 @@ export function Machines({ go, selected }: { go: Go; selected: string | null }) 
   );
 }
 
-const HARNESSES = ['All', 'Claude', 'Codex', 'Hermes', 'Pi', 'Others'] as const;
+const HARNESSES = ['All', 'Claude', 'Codex', 'Hermes', 'Others'] as const;
 type Harness = (typeof HARNESSES)[number];
 const AVAILABILITY = [
   ['all', 'All'],
@@ -201,7 +201,7 @@ type Availability = (typeof AVAILABILITY)[number][0];
 /** Which harness filter a provider falls under. */
 export function harnessOf(id: string): Exclude<Harness, 'All'> {
   const l = id.toLowerCase();
-  return l.includes('claude') ? 'Claude' : l.includes('codex') ? 'Codex' : l.includes('hermes') ? 'Hermes' : /^(acp-)?pi$/.test(l) ? 'Pi' : 'Others';
+  return l.includes('claude') ? 'Claude' : l.includes('codex') ? 'Codex' : l.includes('hermes') ? 'Hermes' : 'Others';
 }
 
 /** "it isn't installed on this machine" as "it isn't installed there", for a question. */

@@ -47,7 +47,6 @@ room-cli usage-governor propose --title "Docs work on the local model first" \
 room-cli usage-governor changes --status proposed                   # changes waiting for the OK
 room-cli usage-governor sources           # where each harness model is spent (account, local, free, api)
 room-cli usage-governor priority self 3   # mark this thread as background loop work
-room-cli usage-governor spawn --preset smart --priority 2 --prompt "…"  # picks a lane with room or gives a retry time without creating a thread
 room-cli usage-governor spawn --provider opencode --model <model> --priority 2 \
   --parent-self --title "Worker 1" --prompt "…"
 ```

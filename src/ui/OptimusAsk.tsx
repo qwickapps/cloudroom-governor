@@ -164,7 +164,7 @@ function TargetTable({ t }: { t: ThreadTarget }) {
   return (
     <div className="op-ask-target">
       <table>
-        <caption className="op-small op-strong" data-redact>This change is for {t.title}</caption>
+        <caption className="op-small op-strong">This change is for {t.title}</caption>
         <thead>
           <tr>
             <th scope="col">

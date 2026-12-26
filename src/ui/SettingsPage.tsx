@@ -13,7 +13,6 @@ import { at, usedPct } from './format.js';
 import { Card, ErrorNote, Loading, Pill, useDetails, useGov, useLive, useMachineRefs } from './shared.js';
 import type { MachineRef } from '../core/machines.js';
 import { SettingsView } from './Settings.js';
-import { PaidKeys } from './PaidKeys.js';
 
 const TARGETS = [
   { name: 'Careful', reserve: 25, ends: 75 },
@@ -110,7 +109,6 @@ export function SettingsPage({ embedded = false, onLegal, onOpen }: { embedded?:
       </Card>
 
       <Sources accountProviders={accountProviders} onSet={(title, ops, done) => void apply(title, ops, done)} />
-      <PaidKeys onSet={(title, ops, done) => void apply(title, ops, done)} />
 
       <Card className="op-stack-lg" label="op-push-h">
         <div className="op-stack">
@@ -279,7 +277,7 @@ function Sources({ accountProviders, onSet }: { accountProviders: string[]; onSe
           Model sources
         </h2>
         <p className="op-small">
-          OpenCode, Hermes, Pi and other harnesses can reach many providers. Until Optimus knows what a source costs, it plays safe: threads that pick its models still run, and
+          OpenCode, Hermes and other harnesses can reach many providers. Until Optimus knows what a source costs, it plays safe: threads that pick its models still run, and
           Optimus moves no other work onto it, so nothing is spent there without someone choosing it. Say what a source is here, or tell Ask, and Optimus routes work to it too. Each
           choice holds for every harness and machine that uses that source.
         </p>
