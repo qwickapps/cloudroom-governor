@@ -290,21 +290,11 @@ const MOVED_GRACE_MS = 6 * 60_000;
 
 /** How often a machine's room is read, and when a held thread asks again. */
 export const ROOM_CHECK_MS = 30_000;
-/** While a machine is short of room, and for a while after, its starts go one at a time this far apart. */
-export const ROOM_PACE_MS = 60_000;
-const ROOM_DRAIN_MS = 15 * 60_000;
-/** A failed turn still without an outcome after this long is reported: whatever was handling it was cut off. */
-const UNFINISHED_MS = 3 * 60_000;
 
 export class GovernorCore {
   private lastPrune = 0;
   /** Machines short of room, by host id ('' for the server's own), and since when. */
   readonly busyHosts = new Map<string, { why: string; since: number }>();
-  /** Machines whose room has been read since this start; when each last got room back; when each last started a turn while pacing. */
-  private roomRead = new Set<string>();
-  private roomBackAt = new Map<string, number>();
-  private slowHosts = new Map<string, string>();
-  private pacedStartAt = new Map<string, number>();
   private lastRoomCheck = 0;
 
   constructor(
@@ -461,21 +451,10 @@ export class GovernorCore {
     if (host && !this.knownHosts.has(host)) this.pollSoon = true; // read this machine's accounts on the next tick
     // A machine short of memory or CPU takes no new agent work, whatever the account or a usage
     // reset allows. A person's own message and urgent work still start; nothing running stops.
-    // Read a machine before its first start since the plugin came up: after a restart everything asks at once, ahead of the first tick.
-    if (settings.room_guard && !this.roomRead.has(host ?? '')) await this.readRoomOf(host ?? '', now, settings);
     const busy = settings.room_guard ? this.busyHosts.get(host ?? '') : undefined;
-    // Only what a person types here, and urgent work, goes past. A message sent from another thread is agent work, whatever its initiator says.
-    if (busy && priority > 0 && !input.fromComposer) {
+    if (busy && priority > 0 && !input.fromComposer && input.initiator !== 'user') {
       const waiter = this.touchWaiter(input.threadId, primary.id, priority, cls.role, now);
       return this.hold(waiter, `${this.roomName(host ?? '')} is short of room (${busy.why}); new work there starts once it has room`, now + ROOM_CHECK_MS, now);
-    }
-    const slow = this.slowHosts.get(host ?? '');
-    const paced = settings.room_guard && (!!busy || !!slow || now - (this.roomBackAt.get(host ?? '') ?? -Infinity) < ROOM_DRAIN_MS);
-    const lastPaced = this.pacedStartAt.get(host ?? '') ?? -Infinity;
-    if (paced && !input.fromComposer && now - lastPaced < ROOM_PACE_MS) {
-      const waiter = this.touchWaiter(input.threadId, primary.id, priority, cls.role, now);
-      const short = slow ? `is getting short of room (${slow})` : 'was short of room';
-      return this.hold(waiter, `${this.roomName(host ?? '')} ${short}: threads there start one at a time, a minute apart`, lastPaced + ROOM_PACE_MS, now);
     }
     const checks = policies.map((policy) => {
       const load = this.load(policy, now, settings, host);
@@ -524,7 +503,6 @@ export class GovernorCore {
         }
       }
       this.acquire(input.threadId, policies, priority, cls.role, now, host);
-      if (paced && !input.fromComposer) this.pacedStartAt.set(host ?? '', now);
       // On a provider back from a pause, this turn is its one try (unless another turn already is).
       this.claimTrial({ provider: input.providerId, model: input.model }, host, input.threadId, now, settings);
       await this.setBaseline(input.threadId);
@@ -1768,31 +1746,6 @@ export class GovernorCore {
     }
   }
 
-  /** A failure whose handling never finished (a restart or a hung call cut it off) is told, not left silent. */
-  private async finishUnhandled(now: number): Promise<void> {
-    const rows = this.db
-      .prepare(`SELECT request_id, thread_id, policy_id, detail FROM recovery_attempts WHERE action = 'pending' AND failure != 'stall' AND at <= ? AND at >= ?`)
-      .all(now - UNFINISHED_MS, now - 86_400_000) as { request_id: string; thread_id: string; policy_id: string | null; detail: string | null }[];
-    for (const r of rows) {
-      let status: string | null;
-      try {
-        status = await this.port.threadStatus(r.thread_id);
-      } catch {
-        continue;
-      }
-      const set = (action: string, detail: string) =>
-        this.db.prepare(`UPDATE recovery_attempts SET action = ?, detail = ? WHERE request_id = ? AND action = 'pending'`).run(action, detail, r.request_id).changes;
-      if (status !== 'error') {
-        set('superseded', `the thread moved on; ${r.detail}`);
-        continue;
-      }
-      const detail = `${r.detail}; Optimus did not finish handling it, left for you`;
-      if (!set('escalated', detail)) continue; // its handler finished meanwhile
-      this.event('recovery_escalated', { policy_id: r.policy_id, thread_id: r.thread_id, detail });
-      await this.tellParent(r.thread_id, `${r.detail}. Optimus did not finish handling it: look at the thread, then run it again or archive it.`, now);
-    }
-  }
-
   /** Close the lane a turn answered signed out, gone or out of quota on. */
   private closeFailedLane(kind: BlockKind, lane: Lane, host: string | null, threadId: string, now: number, s: GovernorSettings, windows: RateLimitWindow[]): LaneBlock {
     const policy = this.policiesFor(lane.provider, lane.model)[0];
@@ -2298,7 +2251,6 @@ export class GovernorCore {
     if (s.stop_at_hard_stop) await this.enforceHardStops(now, s);
     await this.checkStalls(now, s, active);
 
-    await this.finishUnhandled(now);
     this.db.prepare(`DELETE FROM waiters WHERE last_asked_at < ?`).run(now - s.waiter_stale_ms);
     const waiting = (this.db.prepare(`SELECT COUNT(*) AS n FROM waiters`).get() as { n: number }).n;
     if (waiting > 0 || released > 0) await this.recheck();
@@ -2322,36 +2274,28 @@ export class GovernorCore {
       .all() as { host_id: string }[])
       hosts.add(r.host_id);
     for (const key of this.busyHosts.keys()) hosts.add(key);
-    for (const key of hosts) await this.readRoomOf(key, now, s);
-  }
-
-  private async readRoomOf(key: string, now: number, s: GovernorSettings): Promise<void> {
-    if (!this.port.hostPressure) return;
-    this.roomRead.add(key);
-    let p: HostPressure | null = null;
-    try {
-      p = s.room_guard ? await this.port.hostPressure(key || null) : null;
-    } catch (err) {
-      this.log('warn', `reading the room on ${key || 'the server'} failed: ${msg(err)}`);
-      return; // a machine too busy to answer stays as it was
-    }
-    const was = this.busyHosts.get(key);
-    const room = p ? judgeRoom(p, !!was) : { tight: false, why: null, slow: null };
-    if (room.slow) this.slowHosts.set(key, room.slow);
-    else this.slowHosts.delete(key);
-    const name = this.roomName(key);
-    if (room.tight && !was) {
-      this.busyHosts.set(key, { why: room.why!, since: now });
-      this.event('host_busy', { detail: `${name}: ${room.why}; new agent work there waits` });
-      this.noteDecision(`Held new agent work on ${name}: it is short of room`, `${name}: ${room.why}. Running threads carry on; new agent work there waits until it has room, then starts on its own.`, now);
-    } else if (room.tight && was) {
-      this.busyHosts.set(key, { why: room.why!, since: was.since });
-    } else if (!room.tight && was) {
-      this.busyHosts.delete(key);
-      this.roomBackAt.set(key, now);
-      const mins = Math.max(1, Math.round((now - was.since) / 60_000));
-      this.event('host_ok', { detail: `${name} has room again after ${mins} min; held work starts a thread a minute` });
-      this.noteDecision(`Let new work start on ${name} again`, p ? `${name} has room again after ${mins} min, so the work that waited starts, one thread a minute.` : `Optimus can no longer read ${name}'s room, so it holds nothing there.`, now);
+    for (const key of hosts) {
+      let p: HostPressure | null = null;
+      try {
+        p = s.room_guard ? await this.port.hostPressure(key || null) : null;
+      } catch (err) {
+        this.log('warn', `reading the room on ${key || 'the server'} failed: ${msg(err)}`);
+      }
+      const was = this.busyHosts.get(key);
+      const room = p ? judgeRoom(p, !!was) : { tight: false, why: null };
+      const name = this.roomName(key);
+      if (room.tight && !was) {
+        this.busyHosts.set(key, { why: room.why!, since: now });
+        this.event('host_busy', { detail: `${name}: ${room.why}; new agent work there waits` });
+        this.noteDecision(`Held new agent work on ${name}: it is short of room`, `${name}: ${room.why}. Running threads carry on; new agent work there waits until it has room, then starts on its own.`, now);
+      } else if (room.tight && was) {
+        this.busyHosts.set(key, { why: room.why!, since: was.since });
+      } else if (!room.tight && was) {
+        this.busyHosts.delete(key);
+        const mins = Math.max(1, Math.round((now - was.since) / 60_000));
+        this.event('host_ok', { detail: `${name} has room again after ${mins} min; held work starts` });
+        this.noteDecision(`Let new work start on ${name} again`, p ? `${name} has room again after ${mins} min, so the work that waited starts.` : `Optimus can no longer read ${name}'s room, so it holds nothing there.`, now);
+      }
     }
   }
 

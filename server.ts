@@ -212,7 +212,7 @@ export async function readOwnPressure(): Promise<HostPressure | null> {
   const load = loadavg()[1] ?? 0;
   // Windows reports a load of 0 always: no reading.
   const loadPerCpu = cores > 0 && load > 0 ? load / cores : null;
-  let mem: Pick<HostPressure, 'memAvailFrac' | 'swapUsedFrac' | 'memAvailBytes'> = { memAvailFrac: null, swapUsedFrac: null };
+  let mem: Pick<HostPressure, 'memAvailFrac' | 'swapUsedFrac'> = { memAvailFrac: null, swapUsedFrac: null };
   if (platform() === 'linux') {
     try {
       mem = fromMeminfo(await readFile('/proc/meminfo', 'utf8'));
