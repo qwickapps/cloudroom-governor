@@ -140,6 +140,7 @@ export type EventKind =
   | 'director_stalled'
   | 'host_busy'
   | 'host_ok'
+  | 'lane_closed'
   | 'provider_down'
   | 'provider_up';
 

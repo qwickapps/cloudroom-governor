@@ -344,6 +344,19 @@ export const MIGRATIONS: string[] = [
     pinned INTEGER NOT NULL DEFAULT 0,
     saved_at INTEGER NOT NULL
   )`,
+  // 1.1.8: lanes closed by what a turn answered there (blocks.ts), and what a parent was already told.
+  `CREATE TABLE IF NOT EXISTS lane_blocks (
+    provider TEXT NOT NULL,
+    model TEXT NOT NULL DEFAULT '',
+    host_id TEXT NOT NULL DEFAULT '',
+    account TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    until INTEGER NOT NULL,
+    strikes INTEGER NOT NULL DEFAULT 1,
+    since INTEGER NOT NULL,
+    PRIMARY KEY (provider, model, host_id)
+  )`,
+  `CREATE TABLE IF NOT EXISTS parent_told (key TEXT PRIMARY KEY, at INTEGER NOT NULL)`,
 ];
 
 /** One policy as seeded. */

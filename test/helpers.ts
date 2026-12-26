@@ -44,7 +44,14 @@ export class FakeCloudroom implements CloudroomPort {
     if (this.failSend) throw new Error('send refused');
     this.sent.push({ threadId, text });
   }
+  /** Each subagent's parent. */
+  parents = new Map<string, string>();
+  async threadParent(threadId: string): Promise<string | null> {
+    return this.parents.get(threadId) ?? null;
+  }
+  failStatus = false;
   async threadStatus(threadId: string): Promise<string | null> {
+    if (this.failStatus) throw new Error('timed out after 4000 ms');
     return this.status.has(threadId) ? (this.status.get(threadId) ?? null) : 'active';
   }
   async tokenCounters(threadId: string): Promise<TokenCounters | null> {
@@ -93,8 +100,11 @@ export class FakeCloudroom implements CloudroomPort {
   }
   retries: { threadId: string; turnRequestId: string; sendAt: number; reason: string }[] = [];
   failRetry = false;
+  /** Cloudroom's refusal, in its own words, when a retry is asked for. */
+  retryError: string | null = null;
   async retryTurn(threadId: string, turnRequestId: string, sendAt: number, reason: string): Promise<void> {
     if (this.failRetry) throw new Error('retry refused');
+    if (this.retryError) throw new Error(this.retryError);
     this.retries.push({ threadId, turnRequestId, sendAt, reason });
   }
   compacted: string[] = [];

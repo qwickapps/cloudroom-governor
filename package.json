@@ -1,6 +1,6 @@
 {
   "name": "room-plugin-usage-governor",
-  "version": "1.1.7",
+  "version": "1.1.8",
   "private": true,
   "type": "module",
   "description": "Keep every agent busy without hitting your usage limits: Optimus paces each account and keeps room for urgent work.",

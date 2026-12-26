@@ -36,7 +36,7 @@ describe('classifyFailure', () => {
     ['internal', 'transient', true],
     ['rate-limit', 'rate-limit', true],
     ['context-window-exceeded', 'context', true],
-    ['unauthorized', 'fatal', false],
+    ['unauthorized', 'signed-out', false],
     ['billing', 'fatal', false],
     ['bad-request', 'fatal', false],
     ['too-many-failed-attempts', 'fatal', false],
@@ -50,7 +50,7 @@ describe('classifyFailure', () => {
   it('goes by the HTTP status when there is no category', () => {
     expect(classifyFailure(fail({ category: null, httpStatus: 503 })).cls).toBe('transient');
     expect(classifyFailure(fail({ category: null, httpStatus: 429 })).cls).toBe('rate-limit');
-    expect(classifyFailure(fail({ category: null, httpStatus: 401 })).cls).toBe('fatal');
+    expect(classifyFailure(fail({ category: null, httpStatus: 401 })).cls).toBe('signed-out');
     expect(classifyFailure(fail({ category: null, httpStatus: null })).cls).toBe('unknown');
   });
 
@@ -109,9 +109,9 @@ describe('turnFailed', () => {
 
   it("doesn't retry a failure a retry can't fix", async () => {
     const { core, cloud } = await failedAgent();
-    await core.turnFailed(fail({ category: 'unauthorized' }));
+    await core.turnFailed(fail({ category: 'billing' }));
     expect(cloud.retries).toEqual([]);
-    expect(events(core, 'recovery_escalated')[0]!.detail).toMatch(/not retried: retrying won't help \(unauthorized\)/);
+    expect(events(core, 'recovery_escalated')[0]!.detail).toMatch(/not retried: retrying won't help \(billing\)/);
   });
 
   it("leaves a person's own thread (P1) alone unless allowed", async () => {
