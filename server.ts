@@ -15,7 +15,7 @@ import { availableParallelism, hostname, loadavg, platform } from 'node:os';
 import { z } from 'zod';
 import { fromMeminfo, type HostPressure } from './src/core/hostload.js';
 import { DispatchGate, boundPort, withTimeout } from './src/core/dispatch-deadline.js';
-import { clipReason, GovernorCore, msg, PENDING_SWITCH, REASON_PREFIX, systemClock, type Clock, type CloudroomPort, type DispatchInput, type ListedThread } from './src/core/governor.js';
+import { clipReason, GovernorCore, laneName, msg, PENDING_SWITCH, REASON_PREFIX, systemClock, type Clock, type CloudroomPort, type DispatchInput, type ListedThread } from './src/core/governor.js';
 import { ask, type AskTurn, type Complete } from './src/core/ask.js';
 import type { SeenThread } from './src/core/find.js';
 import { liveFrom, type ItemEvent } from './src/core/activity.js';
@@ -30,7 +30,7 @@ import { listRoutes } from './src/core/routes.js';
 import { LOG_GROUPS, queryLogs } from './src/core/logs.js';
 import { chooseMode } from './src/core/modes.js';
 import { fixForCode, loadErrorWords, machineNames, machineSummary, nameMachines, needsAttention, poolWords, threadFits, type CapacityFit, type MachineCatalog, type MachineProvider, type MachineRef } from './src/core/machines.js';
-import { deletePreset, EFFORTS, getPreset, knownContext, laneFits, listPresets, presetLanes, PresetError, tagModel, upsertPreset, type CatalogModel } from './src/core/presets.js';
+import { defaultModel, deletePreset, EFFORTS, getPreset, knownContext, laneFits, listPresets, presetLanes, PresetError, tagModel, upsertPreset, type CatalogModel } from './src/core/presets.js';
 import { windowWords } from './src/core/quota.js';
 import { STORE_MAX_AGE_MS, STORE_METHOD, STORE_PLUGIN, UsageSource } from './src/core/cloudroom-usage.js';
 import type { FailedTurn } from './src/core/recovery.js';
@@ -47,6 +47,11 @@ import { type DB, MIGRATIONS, seedPolicies, type SeedPolicy } from './src/core/s
 import { DEFAULT_SETTINGS, getSettings, parseSettingValue, SETTING_KEYS, SettingsError, updateSettings } from './src/core/settings.js';
 import { snapshot } from './src/core/stats.js';
 import { PRIORITY_LABELS, ROLES, type Priority, type Role } from './src/core/types.js';
+
+// Only step down when none of the preset's own lanes can start.
+function pickPresetLane<T extends { stepDown: boolean }>(open: T[], preferred?: T): T | undefined {
+  return preferred && !preferred.stepDown ? preferred : open.find((c) => !c.stepDown) ?? preferred ?? open[0];
+}
 
 /** Realtime channel the pages listen on; the payload is only a nudge to refetch. */
 export const CHANGED_CHANNEL = 'changed';
@@ -1245,7 +1250,7 @@ export function createPlugin(options: PluginOptions = {}) {
             const start = choice ? { mode: choice.mode, ok: room_agent && choice.mode !== null, why: choice.mode === null ? choice.why : room_agent ? null : c.usable ? 'has no room for an agent’s work now' : c.why } : undefined;
             return { ...c, kind: core.laneKind(c.lane), room: c.usable && laneOpen(core, c.lane, '', 1, null).ok, room_agent, modes, ...(start ? { start } : {}) };
           });
-          const pick = request ? lanes_detail.find((l) => !l.stepDown && l.start?.ok) ?? lanes_detail.find((l) => l.start?.ok) : undefined;
+          const pick = request ? pickPresetLane(lanes_detail.filter((l) => l.start?.ok)) : undefined;
           return { ...p, lanes_detail, ...(request ? { pick: pick ? { lane: pick.lane, mode: pick.start!.mode } : null, wait: pick ? null : lanes_detail.length ? `No lane can start now: ${lanes_detail.map((l) => `${l.lane.provider}${l.lane.model ? `:${l.lane.model}` : ''} ${l.start?.why ?? ''}`.trim()).join('; ')}` : 'the preset has no lanes' } : {}) };
         }),
       }),
@@ -2114,10 +2119,10 @@ export function buildCli(bb: RoomPluginApi, core: GovernorCore, clock: Clock, ho
         },
       }),
       spawn: cliCommand({
-        summary: 'Start a thread at a chosen tier (it waits for a slot like any other)',
+        summary: 'Start a thread at a chosen tier. With --preset, require an open lane first.',
         options: {
           project: { type: 'string', description: 'Project id (default: the calling thread\'s project)' },
-          provider: { type: 'string', description: 'Provider id, e.g. opencode, claude-code, codex', required: true },
+          provider: { type: 'string', description: 'Provider id (optional with --preset)' },
           model: { type: 'string', description: 'Model id' },
           priority: { type: 'integer', min: 0, max: 3, description: 'Tier 0-3 (0 needs trust_metadata_p0)', required: true },
           role: { type: 'enum', values: ROLES, description: 'Role to record' },
@@ -2125,7 +2130,7 @@ export function buildCli(bb: RoomPluginApi, core: GovernorCore, clock: Clock, ho
           prompt: { type: 'string', description: 'The task', required: true },
           'parent-self': { type: 'boolean', description: 'Make the calling thread its parent' },
           tag: { type: 'string', description: 'Label to find the thread later (cleanup --tag)' },
-          preset: { type: 'string', description: 'Preset: the governor picks the model from it (leave out --model to let it)' },
+          preset: { type: 'string', description: 'Pick a lane with room before creating the thread' },
           hidden: { type: 'boolean', description: 'Start as a hidden background thread' },
           json: { type: 'boolean', description: 'Print JSON' },
         },
@@ -2136,15 +2141,39 @@ export function buildCli(bb: RoomPluginApi, core: GovernorCore, clock: Clock, ho
           const metadata: Record<string, string | number> = { priority: options.priority };
           if (options.role) metadata.role = options.role;
           if (options.tag) metadata.tag = options.tag;
+          let { provider, model } = options;
           if (options.preset) {
-            if (!getPreset(db, options.preset)) throw new PluginCliError(`no preset named ${options.preset}`, { code: 'invalid_preset' });
+            const preset = getPreset(db, options.preset);
+            if (!preset) throw new PluginCliError(`no preset named ${options.preset}`, { code: 'invalid_preset' });
+            // A pending first turn cannot switch. Check the same lanes as presets.list at the requested tier.
+            const priority = options.priority as Priority;
+            const lanes = core.presetCandidates(preset).flatMap((c) => {
+              if (!c.usable || c.lane.model) return [c];
+              // A provider-only entry covers the requested model as well as the provider's default.
+              const fallback = { ...c, lane: { ...c.lane, model: defaultModel(db, c.lane.provider) } };
+              if (!model || provider !== c.lane.provider) return [fallback];
+              const lane = { provider, model };
+              if (!laneFits(db, lane, []).ok || core.laneKind(lane) === 'unverified') return [fallback];
+              return [{ ...c, lane }, ...(fallback.lane.model ? [fallback] : [])];
+            });
+            const open = lanes.filter((c) => c.usable && laneOpen(core, c.lane, '', priority, null).ok);
+            const preferred = open.find(({ lane }) => (!provider || provider === lane.provider) && (!model || model === lane.model));
+            const pick = pickPresetLane(open, preferred);
+            if (!pick) {
+              const first = lanes.find((c) => c.usable) ?? lanes[0];
+              const why = first ? `${laneName(first.lane)} ${first.why ?? core.laneWhyNot(first.lane, '', priority) ?? laneOpen(core, first.lane, '', priority, null).why}` : 'the preset has no lanes';
+              throw new PluginCliError(`No ${preset.name} lane has room for P${priority}. ${why}. No thread created. Retry in 30 seconds or when a lane opens.`, { code: 'no_room' });
+            }
+            provider = pick.lane.provider;
+            model = pick.lane.model ?? undefined;
             metadata.preset = options.preset;
           }
+          if (!provider) throw new PluginCliError('--provider is required without --preset', { code: 'no_provider' });
           const thread = await bb.sdk.threads.spawn({
             projectId,
             environment: { type: 'project-default' },
-            providerId: options.provider,
-            ...(options.model ? { model: options.model } : {}),
+            providerId: provider,
+            ...(model ? { model } : {}),
             ...(options.title ? { title: options.title } : {}),
             ...(options['parent-self'] && ctx.threadId ? { parentThreadId: ctx.threadId } : {}),
             ...(options.hidden ? { visibility: 'hidden' as const } : {}),
