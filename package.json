@@ -53,7 +53,7 @@
     "test": "vitest run",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "lint": "eslint .",
-    "check:release": "node scripts/vendor-shared-plugin/check.mjs --plugin-id usage-governor --ignore-before 1.0.0",
+    "check:release": "node scripts/check-installed.mjs && node scripts/vendor-shared-plugin/check.mjs --plugin-id usage-governor --ignore-before 1.0.0",
     "a11y": "A11Y_SNAPSHOT_DIR=.a11y vitest run test/app/pages.test.tsx -t accessibility && node test/e2e/a11y.e2e.mjs .a11y",
     "e2e:family": "node test/e2e/family-collapse.e2e.mjs"
   },

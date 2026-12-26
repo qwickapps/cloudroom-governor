@@ -12,6 +12,10 @@
 - **Paid keys and project routes.** Set spending limits and choose which models a project can use. Automatic presets can rank available models using catalog data and local outcomes.
 - **Resuming after a hard stop.** A paused thread waits for budget and receives one resume message per pause. Stopping it by hand cancels the resume.
 
+## 1.1.10
+
+- A computer with less than 1 GB of memory free, or swap over 80% full, now starts agent threads one at a time, a minute apart. Under 700 MB, or with swap 90% full, only urgent threads and what you type start, and for a while after it recovers the held ones start one a minute. Messages sent from other threads no longer count as yours. A failed turn that still has no outcome after 3 minutes is reported to the parent.
+
 ## 1.1.9
 
 - A person's or lead's own thread whose agent did not start, or that ended in an empty internal error, is now run again after 2 and then 10 minutes. Other errors on your own threads are still left to you.
