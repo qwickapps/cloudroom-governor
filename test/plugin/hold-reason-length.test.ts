@@ -30,7 +30,7 @@ async function load() {
       } as never,
     },
   });
-  await createPlugin({ clock, complete: null, seedPolicies: TEST_POLICIES })(host.bb);
+  await createPlugin({ clock, complete: null, seedPolicies: TEST_POLICIES, hostRoom: null })(host.bb);
   const rpc = (m: string, input: unknown) => host.harness.callRpc(m, input) as Promise<Record<string, unknown>>;
   expect(await rpc('policies.upsert', { id: 'claude-code', display_name: 'Claude Code Max subscription (shared engineering team account)', provider: 'claude-code', model_pattern: '*', quota_provider: 'claude-code' })).toMatchObject({ ok: true });
   const svc = host.harness.runService('control-loop');

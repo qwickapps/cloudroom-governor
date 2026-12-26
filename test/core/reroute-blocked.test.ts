@@ -27,17 +27,19 @@ const step = async (w: ReturnType<typeof setup>, ms = 6_000) => {
 describe('a move Cloudroom refuses (HTTP 409: the thread has a pending or running turn)', () => {
   it('never starts the message off its preset, says why, and does not retry or log every few seconds', async () => {
     const w = await fleet();
-    w.cloud.failUpdate = true; // updateThread throws 'HTTP 409: Wait until the agent finishes, then switch.'
+    w.cloud.failUpdate = true;
+    w.cloud.failWith = 'HTTP 409: Wait until the agent finishes, then switch.';
     w.core.setThreadPreset('a', 'lightweight');
     const decisions = [];
-    for (let i = 0; i < 12; i++) {
+    for (let i = 0; i < 62; i++) { // six minutes of checks, including the third refusal
       await step(w);
       decisions.push(await w.core.decide(agent('a', 'claude-opus-5-6')));
     }
     expect(leases(w)).toEqual([]); // Opus is not in Lightweight: it never ran there
     expect(decisions.every((d) => d.action === 'wait')).toBe(true);
-    expect(decisions.at(-1)).toMatchObject({ reason: expect.stringMatching(/Cloudroom will not switch a thread while its turn is pending/) });
-    expect(count(w, 'reroute_failed', 'a')).toBeLessThanOrEqual(4); // backed off, not every pass
+    expect(decisions.at(-1)).toMatchObject({ reason: expect.stringMatching(/new thread on claude-code.*haiku-5-5.*cannot switch a pending first turn.*Recheck at/) });
+    expect(w.cloud.tried).toBe(3);
+    expect(count(w, 'reroute_failed', 'a')).toBe(1);
     expect(count(w, 'reroute_stuck', 'a')).toBe(1); // and asks for a pick once
   });
 
@@ -95,7 +97,7 @@ describe('a queued message that keeps asking for another model after the thread 
     expect(count(w, 'admitted', 'ok')).toBe(1);
     expect(leases(w)).toEqual(['ok']);
     const last = await w.core.decide(agent('q', 'claude-opus-5-6'));
-    expect(last).toMatchObject({ action: 'wait', reason: expect.stringMatching(/remove it and send it again: the thread is set to .*haiku-5-5.*this queued message asks for .*opus-5-6.*Cloudroom cannot change it/) });
+    expect(last).toMatchObject({ action: 'wait', reason: expect.stringMatching(/Stays held.*new thread on .*haiku-5-5.*Queued .*opus-5-6.*cannot switch to/) });
   });
 });
 

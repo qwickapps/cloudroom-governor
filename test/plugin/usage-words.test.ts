@@ -33,7 +33,7 @@ beforeAll(async () => {
   });
   await createPlugin({
     clock,
-    seedPolicies: TEST_POLICIES,
+    seedPolicies: TEST_POLICIES, hostRoom: null,
     complete: async (a) => {
       out.ask = a.prompt;
       return { reply: 'ok', threadId: null, change: null };

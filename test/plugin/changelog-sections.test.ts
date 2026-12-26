@@ -32,8 +32,8 @@ describe('the changelog is read by release, not by position', () => {
     expect(licenceNoteProblem('# Changelog\n\n## 1.0.0\n\n- First release.\n')).toMatch(/has no section for 1\.0\.1/);
   });
 
-  it('the real CHANGELOG.md passes, and still has its Unreleased entry for the family fold', () => {
+  it('the real CHANGELOG.md passes, and still has its release entry for the family fold', () => {
     expect(licenceNoteProblem(real)).toBeNull();
-    expect(real.split('\n## ')[1]).toMatch(/^Unreleased[\s\S]*folded Family/);
+    expect(sectionFor(real, '1.2.0')).toMatch(/folded Family/);
   });
 });

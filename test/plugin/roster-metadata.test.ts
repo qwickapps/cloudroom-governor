@@ -34,7 +34,7 @@ async function load(opts: { trusted?: string[] } = { trusted: ['roster'] }) {
       system: { providerStates: () => ({ providers: [{ providerId: 'opencode', status: 'ready' }] }), usageLimits: () => ({}) } as never,
     },
   });
-  await createPlugin({ clock, complete: null, seedPolicies: TEST_POLICIES })(host.bb);
+  await createPlugin({ clock, complete: null, seedPolicies: TEST_POLICIES, hostRoom: null })(host.bb);
   if (opts.trusted?.length) {
     const r = (await host.harness.callRpc('settings.update', { tier_metadata_plugins: opts.trusted })) as { ok: boolean; error: string | null };
     expect(r).toMatchObject({ ok: true });

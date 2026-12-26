@@ -2142,6 +2142,10 @@
   background: var(--op-accent-bg);
   color: var(--op-accent-ink);
 }
+.op-chips .op-chip:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
 .op-chips .op-chip:focus-visible {
   outline: 2px solid var(--op-accent);
   outline-offset: 2px;

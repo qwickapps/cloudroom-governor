@@ -70,6 +70,21 @@ function hostMigrate(db: Database.Database, statements: string[]): void {
 const shipped = JSON.parse(readFileSync(join(import.meta.dirname, '..', 'fixtures', 'shipped-migrations.json'), 'utf8')) as { builds: Record<string, number>; statements: string[] };
 
 describe('upgrading an installed build', () => {
+  it('adds the saved refusal count without losing an existing switch deadline', () => {
+    const db = new Database(':memory:');
+    const at = MIGRATIONS.findIndex(sql => sql.includes('ADD COLUMN refusal_count'));
+    expect(at).toBeGreaterThan(0);
+    hostMigrate(db, MIGRATIONS.slice(0, at));
+    db.exec(`INSERT INTO reroute_guard (thread_id, target, count, first_at, last_at, reason, next_at)
+             VALUES ('t', 'p:m', 2, 0, 60000, 'refused', 360000)`);
+    hostMigrate(db, MIGRATIONS);
+    hostMigrate(db, MIGRATIONS);
+    expect(db.prepare('SELECT * FROM reroute_guard').get()).toMatchObject({
+      target: 'p:m', reason: 'refused', count: 2, next_at: 360000, refusal_count: 0,
+    });
+    db.close();
+  });
+
   it('keeps every migration a shipped build recorded, word for word, and only appends', () => {
     expect(MIGRATIONS.length).toBeGreaterThanOrEqual(shipped.statements.length);
     shipped.statements.forEach((sql, i) => expect(MIGRATIONS[i], `migration ${i}`).toBe(sql));

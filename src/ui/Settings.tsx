@@ -165,7 +165,7 @@ const POLICY_GROUPS: [string, (keyof ModelPolicy)[]][] = [
 const SETTING_GROUPS: [string, (keyof GovernorSettings)[]][] = [
   [
     'Pacing each account',
-    ['pace_line_enabled', 'pace_reserve_pct', 'min_slack_pct', 'account_day_cap_pct', 'thread_day_cap_pct', 'turn_estimate_ms', 'inflight_reserve', 'hold_new_work', 'p0_stop_pct', 'use_resets', 'reset_use_at_pct', 'reset_use_within_ms'],
+    ['pace_line_enabled', 'pace_reserve_pct', 'min_slack_pct', 'account_day_cap_pct', 'thread_day_cap_pct', 'turn_estimate_ms', 'inflight_reserve', 'hold_new_work', 'p0_stop_pct', 'use_resets', 'reset_use_at_pct', 'reset_use_within_ms', 'room_guard'],
   ],
   ['Who goes first', ['default_priority', 'subagent_priority', 'composer_priority', 'p0_origin_plugins', 'p3_origin_plugins', 'tier_metadata_plugins', 'trust_metadata_p0', 'default_preset']],
   ['Urgent work and stopping', ['preemption_enabled', 'preemptible_min_priority', 'preempt_timeout_ms', 'resume_after_preemption', 'resume_message', 'stop_at_hard_stop']],

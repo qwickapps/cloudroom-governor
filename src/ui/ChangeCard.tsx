@@ -128,7 +128,8 @@ export function ChangeCard({ change, onDone, onAdjust, compact = false, readback
       <div className="op-change">
         <div className="op-change-head">
           <span>
-            {change.status === 'proposed' ? 'Proposed change' : change.status === 'applied' ? 'Applied' : change.status === 'undone' ? 'Undone' : 'Discarded'} · {n} {n === 1 ? 'setting' : 'settings'}
+            {change.status === 'proposed' ? 'Proposed change' : change.status === 'applied' ? 'Applied' : change.status === 'undone' ? 'Undone' : 'Discarded'}
+            {n > 0 ? ` · ${n} ${n === 1 ? 'setting' : 'settings'}` : ''}
           </span>
           <span>
             {whoText(change)} · {when(change.at)}

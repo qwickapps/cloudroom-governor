@@ -83,6 +83,7 @@ export function heldLine(t: { governed: string | null; since: number | null; pro
   if (t.governed === 'waiting' && t.stuck) return `Stuck for ${span}, not waiting for room: it will not start by itself`;
   if (t.governed === 'waiting' && t.moving) return `Switching its model (${span}): the thread was just moved to its preset's model; a queued message cannot follow a model change, so it is checked again in a moment and marked stuck if it still asks for another model`;
   if (t.governed === 'waiting' && t.unverified) return `Held ${span}: its preset's models can't be verified, so it does not start on the model it asked for; asking again${t.retryAt ? ` at ${new Date(t.retryAt).toISOString().slice(11, 16)} UTC` : ' shortly'}`;
+  if (t.governed === 'waiting' && t.retry && t.refusals === 0) return `Model switch failed. Retrying${t.retryAt ? ` at ${new Date(t.retryAt).toISOString().slice(11, 16)} UTC` : ' shortly'}`;
   if (t.governed === 'waiting' && t.retry) return `Switch refused for ${span}: asking again${t.retryAt ? ` at ${new Date(t.retryAt).toISOString().slice(11, 16)} UTC` : ' shortly'}`;
   if (t.governed === 'waiting') {
     const line = where ? `Waiting ${span} for room on ${where}` : `Waiting ${span} for room`;
@@ -133,6 +134,8 @@ export interface ListedRow {
   hostId?: string | null;
   /** Cloudroom waits on the person: a question to answer or a permission to grant. */
   needsYou?: boolean;
+  /** Why its last turn failed and what Optimus does next. */
+  failure?: string | null;
   /** Why Optimus holds it, when it waits. */
   reason?: string | null;
   /** It is held, but not for capacity: it needs a resend or a pick. */
@@ -236,14 +239,14 @@ function families(rows: ListedRow[], matches: ListedRow[]) {
 }
 
 type Show = 'all' | StateKey;
-/** Every state has a count, so they add up to All; Stopping and Failed show only when there are some. */
+/** Every state has a count, so they add up to All; Stopping shows only when there are some. */
 const SHOW: { id: Show; label: string; always: boolean }[] = [
   { id: 'all', label: 'All', always: true },
   { id: 'needs', label: 'Needs you', always: true },
   { id: 'waiting', label: 'Waiting', always: true },
+  { id: 'failed', label: 'Failed', always: true },
   { id: 'running', label: 'Running', always: true },
   { id: 'stopping', label: 'Stopping', always: false },
-  { id: 'failed', label: 'Failed', always: false },
   { id: 'idle', label: 'Idle', always: true },
 ];
 
@@ -275,7 +278,7 @@ function writeFolded(ids: string[]): void {
 export function Threads({ go, selected }: { go: Go; selected: string | null }) {
   const rpc = useGov();
   const nav = useBbNavigate();
-  const all = useLive(async () => (await rpc.call('threads.all', null)) as { threads: ListedRow[]; more?: boolean }, [rpc], 5_000, 'threads.all');
+  const all = useLive(async () => (await rpc.call('threads.all', null)) as { threads: ListedRow[]; more?: boolean; blocks?: string[] }, [rpc], 5_000, 'threads.all');
   const machines = useMachines();
   const presets = useLive(async () => ((await rpc.call('presets.list', null)) as { presets: Preset[] }).presets, [rpc], 0, 'threads.presets');
   const [find, setFind] = useState('');
@@ -380,6 +383,7 @@ export function Threads({ go, selected }: { go: Go; selected: string | null }) {
   shownPick.current = current;
   const now = Date.now();
   const counts = Object.fromEntries(SHOW.map(({ id }) => [id, id === 'all' ? rows.length : rows.filter((t) => showOf(t) === id).length])) as Record<Show, number>;
+  const blocks = all.data.blocks ?? [];
   // What needs the person: a question, a failed turn, then threads Optimus holds.
   const attention = (['needs', 'failed', 'waiting'] as const).flatMap((k) => rows.filter((t) => stateOf(t) === k));
   // Its listed descendants, each once (a parent cycle or a self-parent is counted once, never forever).
@@ -408,6 +412,9 @@ export function Threads({ go, selected }: { go: Go; selected: string | null }) {
     const g = groups.find((x) => x.rows.some((r) => r.row.id === current));
     if (g) document.querySelector<HTMLButtonElement>(`[data-family="${CSS.escape(g.root.id)}"]`)?.focus();
   };
+  // The families on screen that can fold (none while searching, filtering or with grouping off).
+  const roots = searching ? [] : groups.filter((g) => g.rows.length > 1).map((g) => g.root.id);
+  const allFolded = roots.length > 0 && roots.every((id) => collapsed.includes(id));
   return (
     <main className="op-main" data-testid="optimus-threads">
       {notice && (
@@ -427,11 +434,16 @@ export function Threads({ go, selected }: { go: Go; selected: string | null }) {
           </button>
         ))}
       </div>
-      {attention.length > 0 && (
+      {(attention.length > 0 || blocks.length > 0) && (
         <section className="op-card op-stack op-attn" aria-labelledby="op-attn-h">
           <h2 id="op-attn-h" className="op-h2">
             Needs attention
           </h2>
+          {blocks.map((line) => (
+            <p key={line} className="op-small">
+              {line}.
+            </p>
+          ))}
           <ul className="op-stack" style={{ gap: 10 }}>
             {attention.slice(0, attnAll ? attention.length : 3).map((t) => {
               const name = shortTitle(t.title) ?? 'Untitled thread';
@@ -443,13 +455,17 @@ export function Threads({ go, selected }: { go: Go; selected: string | null }) {
                       {stateOf(t) === 'needs'
                         ? 'Waiting for your answer in Cloudroom: open the thread to reply.'
                         : stateOf(t) === 'failed'
-                          ? 'Its last turn failed in Cloudroom: open the thread to see why and try again.'
+                          ? t.failure
+                            ? `Its last turn failed: ${t.failure}.`
+                            : 'Its last turn failed in Cloudroom: open the thread to see why and try again.'
                           : t.stuck
                             ? `Stuck, not waiting for capacity${t.reason ? `: ${t.reason}` : ''}. It will not start by itself: remove the message and send it again.`
                             : t.moving
                               ? `${heldLine(t, now)}. If it is marked stuck, remove the message and send it again.`
                               : t.unverified
                               ? `${heldLine(t, now)}${t.reason ? `: ${t.reason}` : ''}. Nothing is wrong with the thread, and it holds nobody else up. It is asked again when a preset model can be verified; if its queued message still asks for a model the preset does not list, it will be marked stuck and needs a resend.`
+                              : t.retry && t.refusals === 0
+                              ? `${heldLine(t, now)}. ${t.reason ?? ''}`
                               : t.retry
                               ? `${heldLine(t, now)}${t.reason ? `: ${t.reason}` : ''}. It is asked again. If the switch is accepted but the queued message still asks for another model, it is marked stuck and needs a resend; after three refusals it is marked stuck too, because the pending turn may be this message itself.`
                               : `${heldLine(t, now) ?? 'Waiting for room'}${t.reason ? `: ${t.reason}` : ''}. It starts by itself when there is room.`}
@@ -506,6 +522,14 @@ export function Threads({ go, selected }: { go: Go; selected: string | null }) {
             ))}
             <button type="button" className="op-chip" aria-pressed={grouped} onClick={() => setGrouped((v) => !v)}>
               Group by parent
+            </button>
+            <button
+              type="button"
+              className="op-chip"
+              disabled={!roots.length}
+              onClick={() => setCollapsed((c) => (allFolded ? c.filter((x) => !roots.includes(x)) : [...new Set([...c, ...roots])]))}
+            >
+              {allFolded ? 'Open all' : 'Collapse all'}
             </button>
           </div>
           {shown.length === 0 && (

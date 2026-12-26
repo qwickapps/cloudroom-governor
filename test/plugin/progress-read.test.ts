@@ -79,7 +79,7 @@ describe('a turn that failed or was replaced leaves no step open (#32)', () => {
 
 async function live(events: Ev[]) {
   const { h, calls } = host(events);
-  await createPlugin({ clock: new FakeClock(), complete: null, seedPolicies: TEST_POLICIES })(h.bb);
+  await createPlugin({ clock: new FakeClock(), complete: null, seedPolicies: TEST_POLICIES, hostRoom: null })(h.bb);
   const r = (await h.harness.callRpc('threads.live', { threadIds: ['t'] })) as { live: Record<string, { doing: string | null; active: boolean; feed: { text: string; active: boolean }[] } | null> };
   return { l: r.live.t!, calls };
 }
