@@ -45,26 +45,14 @@ describe('a queued message whose model its preset no longer lists', () => {
     }
   });
 
-  it('holds up nobody: once asked again, later work on the same lane starts while it is held', async () => {
+  it('holds up nobody: later work on the same lane starts while it is held', async () => {
     const w = await fleet();
     upsertPolicy(w.db, { id: 'claude-code', max_concurrent: 2 }, w.clock.t); // one shared slot and one for P0: a queue matters
     w.core.setThreadPreset('lead', 'leader');
     await w.core.decide(msg('lead', 'claude-sonnet-5-5'));
     w.clock.advance(1_000);
-    await w.core.decide(msg('lead', 'claude-sonnet-5-5')); // Cloudroom asks again at the time it was given: the message still cannot start
-    const first = await w.core.decide(msg('later', 'claude-sonnet-5-6'));
+    const first = await w.core.decide(msg('later', 'claude-sonnet-5-6')); // straight after the move, before the held one is asked again
     expect(first.action).toBe('proceed');
-  });
-
-  it('a moved thread Cloudroom never asks about again stops holding the lane after a few minutes', async () => {
-    const w = await fleet();
-    upsertPolicy(w.db, { id: 'claude-code', max_concurrent: 2 }, w.clock.t);
-    w.core.setThreadPreset('lead', 'leader');
-    await w.core.decide(msg('lead', 'claude-sonnet-5-5'));
-    w.clock.advance(1_000);
-    expect((await w.core.decide(msg('later', 'claude-sonnet-5-6'))).action).toBe('wait');
-    w.clock.advance(6 * 60_000);
-    expect((await w.core.decide(msg('later', 'claude-sonnet-5-6'))).action).toBe('proceed');
   });
 
   it('a message sent again with the listed model starts', async () => {

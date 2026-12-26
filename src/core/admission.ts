@@ -148,7 +148,7 @@ export function admit(policy: ModelPolicy, load: ModelLoad, now = 0): Admission 
     tighten(
       1,
       'pace',
-      `${load.slackLabel ?? 'usage'} window is at ${round1(load.slackUsed ?? 0)}%${load.slackCommitted ? ` (${round1(load.slackCommitted)} more forecast for running work and this start)` : ''}; its pace line allows ${round1(load.slackAllowance ?? 0)}% by now, less ${minSlack} points kept spare${opens !== null ? `; P2 and P3 start again at ${utcWhen(opens)}` : ''}`,
+      `${load.slackLabel ?? 'usage'} window is at ${round1(load.slackUsed ?? 0)}%${load.slackCommitted ? ` (${round1(load.slackCommitted)} more forecast for running work and this start)` : ''}; its pace line allows ${round1(load.slackAllowance ?? 0)}% by now, less ${minSlack} points kept spare${opens !== null ? `; P2 and P3 start again at ${hhmm(opens)}` : ''}`,
       opens !== null ? Math.max(1000, opens - now) : null,
     );
   }
@@ -202,8 +202,6 @@ function secs(ms: number): string {
   return ms < 1000 ? `${ms} ms` : `${Math.ceil(ms / 1000)} s`;
 }
 
-/** "Dec 29 13:00 UTC": hold messages name the day, not only the time. */
-export function utcWhen(t: number): string {
-  const d = new Date(t);
-  return `${d.toLocaleString('en-US', { month: 'short', timeZone: 'UTC' })} ${d.getUTCDate()} ${d.toISOString().slice(11, 16)} UTC`;
+function hhmm(t: number): string {
+  return new Date(t).toISOString().slice(11, 16) + ' UTC';
 }

@@ -280,9 +280,6 @@ export function isAcp(provider: string): boolean {
 /** A running turn's reservation never drops below this share of a turn: turns often run long. */
 export const RESERVATION_FLOOR = 0.25;
 
-/** How long a moved thread may stay unasked and still hold its place; the replay checks every five minutes. */
-const MOVED_GRACE_MS = 6 * 60_000;
-
 /** How often a machine's room is read, and when a held thread asks again. */
 export const ROOM_CHECK_MS = 30_000;
 
@@ -337,15 +334,9 @@ export class GovernorCore {
    * The lane a thread was last moved to, while the queued message still asks for another one. The checkpoint cannot rewrite a message's model and
    * Cloudroom cannot change a queued message's model, so moving again changes nothing: it ran every few seconds and never started (Dec 25).
    */
-  private movedTo = new Map<string, { target: string; count: number; lastAt: number; asked?: boolean }>();
+  private movedTo = new Map<string, { target: string; count: number; lastAt: number }>();
   /** Threads whose hold is about their own message, not about room: they are never "earlier work" for anyone else. */
   private offQueue = new Set<string>();
-
-  /** A moved thread Cloudroom has not asked about again, long after it should have: it stops counting as earlier work. */
-  private neverAskedAgain(threadId: string, now: number): boolean {
-    const r = this.movedTo.get(threadId);
-    return !!r && !r.asked && now - r.lastAt > MOVED_GRACE_MS;
-  }
 
   /** Whether this thread was already moved to this lane for the message it is still asking with. */
   private wasMoved(threadId: string, target: Lane, now: number): boolean {
@@ -382,12 +373,10 @@ export class GovernorCore {
     return this.hold(waiter, `remove it and send it again: ${laneName({ provider: input.providerId, model: input.model })} is not on its ${preset.name} preset and Cloudroom will not switch the thread now`, next, now);
   }
 
-  /**
-   * The thread was just moved. It is asked again in about a second, and only then is it known whether its message can start: one that cannot is
-   * put off the queue there. Skipping every moved thread before that let later work jump ahead of ones that could start.
-   */
+  /** The thread was just moved: its queued message is not ahead of anyone while it may still ask for its old model. */
   private noteMoved(threadId: string, target: Lane, now: number): void {
     this.movedTo.set(threadId, { target: `${target.provider}:${target.model}`, count: 1, lastAt: now });
+    this.offQueue.add(threadId);
   }
 
   // ---------------------------------------------------------------- dispatch checkpoint
@@ -418,8 +407,6 @@ export class GovernorCore {
   private async decideNow(input: DispatchInput): Promise<Decision> {
     const now = this.clock.now();
     this.offQueue.delete(input.threadId); // set again below only if this ask is still about the message itself
-    const moved = this.movedTo.get(input.threadId);
-    if (moved) moved.asked = true;
     const settings = this.settings();
     if (input.permissionMode) this.permissionModes.set(input.threadId, input.permissionMode);
     const src = sourceOf(input.providerId, input.model);
@@ -712,7 +699,7 @@ export class GovernorCore {
     for (const w of candidates) {
       // Ahead of nobody: a thread held over its own message (just moved, or asking for a model its preset dropped) and a thread with no lane of
       // its preset free. Neither can start as it is on the lane it sits on.
-      if (!w.c_provider || this.offQueue.has(w.thread_id) || this.neverAskedAgain(w.thread_id, now) || this.noRoom.has(w.thread_id)) continue;
+      if (!w.c_provider || this.offQueue.has(w.thread_id) || this.noRoom.has(w.thread_id)) continue;
       const theirs = this.policiesFor(w.c_provider, w.c_model, enabled);
       if (!theirs.some((p) => p.id === policy.id)) continue;
       if (theirs.every((p) => allows(admit(p, this.load(p, now, settings, w.c_host), now), w.priority))) return w;
