@@ -328,57 +328,6 @@ export class GovernorCore {
     if (count === 1) this.event('reroute_failed', { thread_id: input.threadId, priority, detail: `to ${laneName(target)}: ${msg(err)}` });
   }
 
-  // ---------------------------------------------------------------- moved, but the message keeps its model
-
-  /**
-   * The lane a thread was last moved to, while the queued message still asks for another one. The checkpoint cannot rewrite a message's model and
-   * Cloudroom cannot change a queued message's model, so moving again changes nothing: it ran every few seconds and never started (Dec 25).
-   */
-  private movedTo = new Map<string, { target: string; count: number; lastAt: number }>();
-  /** Threads whose hold is about their own message, not about room: they are never "earlier work" for anyone else. */
-  private offQueue = new Set<string>();
-
-  /** Whether this thread was already moved to this lane for the message it is still asking with. */
-  private wasMoved(threadId: string, target: Lane, now: number): boolean {
-    return this.recentMove(threadId, now)?.target === `${target.provider}:${target.model}`;
-  }
-
-  /** The lane a thread was moved to in the last ten minutes, or null. */
-  private recentMove(threadId: string, now: number): { target: string; count: number; lastAt: number } | null {
-    const r = this.movedTo.get(threadId);
-    return r && now - r.lastAt < 10 * 60_000 ? r : null;
-  }
-
-  /**
-   * The hold for a thread that was moved and whose queued message still asks for a model its preset does not list. No further move can make this
-   * message start (even to another listed lane), so it is not moved again: it says what to do, is asked rarely and holds nobody up.
-   */
-  private movedAlready(input: DispatchInput, moved: { target: string; count: number; lastAt: number }, waiter: WaiterRow, now: number): Decision {
-    moved.count += 1;
-    moved.lastAt = now;
-    const delay = [5_000, 15_000, 60_000, 300_000][Math.min(moved.count - 2, 3)]!;
-    const [provider, ...model] = moved.target.split(':');
-    const set = laneName({ provider: provider!, model: model.join(':') || null });
-    this.offQueue.add(input.threadId);
-    return this.hold(waiter, `remove it and send it again: the thread is set to ${set}, this queued message asks for ${laneName({ provider: input.providerId, model: input.model })} and Cloudroom cannot change it`, now + delay, now);
-  }
-
-  /**
-   * A message for a model its preset does not list, whose thread Cloudroom will not switch now (a turn pending or running, or the first message still
-   * waiting): it does not start on the old model, it says what to do, and it holds nobody up.
-   */
-  private offPresetRefused(input: DispatchInput, preset: { name: string }, waiter: WaiterRow, now: number): Decision {
-    this.offQueue.add(input.threadId);
-    const next = this.refusedMoves.get(input.threadId)?.nextAt ?? now + 60_000;
-    return this.hold(waiter, `remove it and send it again: ${laneName({ provider: input.providerId, model: input.model })} is not on its ${preset.name} preset and Cloudroom will not switch the thread now`, next, now);
-  }
-
-  /** The thread was just moved: its queued message is not ahead of anyone while it may still ask for its old model. */
-  private noteMoved(threadId: string, target: Lane, now: number): void {
-    this.movedTo.set(threadId, { target: `${target.provider}:${target.model}`, count: 1, lastAt: now });
-    this.offQueue.add(threadId);
-  }
-
   // ---------------------------------------------------------------- dispatch checkpoint
 
   /**
@@ -406,7 +355,6 @@ export class GovernorCore {
 
   private async decideNow(input: DispatchInput): Promise<Decision> {
     const now = this.clock.now();
-    this.offQueue.delete(input.threadId); // set again below only if this ask is still about the message itself
     const settings = this.settings();
     if (input.permissionMode) this.permissionModes.set(input.threadId, input.permissionMode);
     const src = sourceOf(input.providerId, input.model);
@@ -697,9 +645,7 @@ export class GovernorCore {
     if (!candidates.length) return undefined;
     const enabled = listPolicies(this.db, { enabledOnly: true });
     for (const w of candidates) {
-      // Ahead of nobody: a thread held over its own message (just moved, or asking for a model its preset dropped) and a thread with no lane of
-      // its preset free. Neither can start as it is on the lane it sits on.
-      if (!w.c_provider || this.offQueue.has(w.thread_id) || this.noRoom.has(w.thread_id)) continue;
+      if (!w.c_provider) continue;
       const theirs = this.policiesFor(w.c_provider, w.c_model, enabled);
       if (!theirs.some((p) => p.id === policy.id)) continue;
       if (theirs.every((p) => allows(admit(p, this.load(p, now, settings, w.c_host), now), w.priority))) return w;
@@ -749,7 +695,6 @@ export class GovernorCore {
         .run(threadId, primary.id, role, now);
       this.removeWaiter(threadId);
     })();
-    this.movedTo.delete(threadId); // the thread ran: a later move is a new one
     this.event('admitted', { policy_id: primary.id, thread_id: threadId, priority, detail: policies.length > 1 ? `counts against ${policies.map((p) => p.id).join(', ')}` : null });
   }
 
@@ -854,11 +799,6 @@ export class GovernorCore {
       return null;
     }
     target = pick;
-    // Already moved there for this message, which still asks for its own lane: it waits for room on that lane like any other, and is not moved again.
-    if (this.wasMoved(input.threadId, target, now)) {
-      this.offQueue.add(input.threadId); // its thread now sits on the new lane, where this message cannot start: it is ahead of nobody there
-      return null;
-    }
     // a move Cloudroom refused is not asked again before its time (it ran at every check before)
     if (this.moveWaits(input.threadId, target, now)) return null;
     try {
@@ -868,7 +808,6 @@ export class GovernorCore {
       return null;
     }
     this.refusedMoves.delete(input.threadId);
-    this.noteMoved(input.threadId, target, now);
     // Its next start comes on the new lane: until then it must not hold up work on the old one.
     this.db.prepare(`UPDATE thread_class SET provider = ?, model = ? WHERE thread_id = ?`).run(target.provider, target.model, input.threadId);
     const back = sameLane(target, home);
@@ -972,7 +911,6 @@ export class GovernorCore {
     const candidates = this.presetCandidates(preset, host, catalog, current, input.permissionMode ?? null);
     if (catalog && !catalog.get(current.provider)?.length && candidates.some(c => covers(c.lane, current))) return null;
     const cands = candidates.filter(c => c.usable);
-    const offPreset = !candidates.some((c) => covers(c.lane, current));
     if (!cands.length) return null;
     const own = cands.filter((c) => !c.stepDown);
     const first = (own[0] ?? cands[0])!.lane;
@@ -985,32 +923,8 @@ export class GovernorCore {
     });
     let target: Lane | null = null;
     let why = '';
-    if (here) this.noRoom.delete(input.threadId);
-    const moved = here ? null : this.recentMove(input.threadId, now);
-    if (moved) return this.movedAlready(input, moved, waiter, now);
     if (!here) {
-      // Presets list every suitable model, never the current limits: the thread takes the first listed lane that has room for it now. A lane
-      // that is rate limited, at its hard stop or past its pace line for this tier is skipped (a P0 may use the reserve, but never a rate limited
-      // lane). When no lane has room the thread is not moved to one that cannot take it, and it does not start off its preset either.
-      const room = (l: Lane) => has(l) || (priority === 0 && this.laneOpensP0(l, input.threadId, now, s, host, !!catalog));
-      const pick = own.find((c) => room(c.lane)) ?? cands.find((c) => room(c.lane));
-      if (!pick) {
-        const waits = [30_000, 60_000, 120_000, 300_000];
-        // Looked at again at every check (a lane may free up), but the timer grows only when it runs out, and the same words are said until then.
-        const g = this.noRoom.get(input.threadId);
-        const running = !!g && now < g.nextAt;
-        const count = running ? g!.count : g ? g.count + 1 : 1;
-        const delay = waits[Math.min(count - 1, waits.length - 1)]!;
-        const nextAt = running ? g!.nextAt : now + delay;
-        if (!running) this.noRoom.set(input.threadId, { count, nextAt });
-        const firstLane = own[0] ?? cands[0];
-        const whyNot = firstLane ? this.laneWhyNot(firstLane.lane, input.threadId, priority, now, s, host, !!catalog) : null;
-        const detail = `no ${preset.name} model has room now${whyNot ? ` (${laneName(firstLane!.lane)}: ${whyNot.replace(/ for \d+ ?[a-z]+$/, '')})` : ''}`;
-        const barred = offPreset ? `not started on ${laneName(current)}, which ${preset.name} does not list` : `${laneName(current)} cannot take it now`;
-        return this.hold(waiter, `${detail}; ${barred}. Looked at again at every check and on a timer of up to 5 minutes`, nextAt, now);
-      }
-      this.noRoom.delete(input.threadId);
-      target = pick.lane;
+      target = (own.find((c) => has(c.lane)) ?? own[0] ?? cands.find((c) => has(c.lane)) ?? cands[0])!.lane;
       why = `its preset is ${preset.name}`;
     } else if (capacityHold || overCap) {
       const next = own.find((c) => !covers(c.lane, current) && has(c.lane)) ?? cands.find((c) => c.stepDown && !covers(c.lane, current) && has(c.lane));
@@ -1037,21 +951,14 @@ export class GovernorCore {
       return null;
     }
     target = pick;
-    // A lane the preset lists, already moved on for lack of room, takes its normal checks where it is and is not moved there again.
-    if (this.wasMoved(input.threadId, target, now) && here) {
-      this.offQueue.add(input.threadId);
-      return null;
-    }
-    // On a lane the preset lists, a refused or waiting move leaves the message to run where it is. Off the preset it must not run at all.
-    if (this.moveWaits(input.threadId, target, now)) return here ? null : this.offPresetRefused(input, preset, waiter, now);
+    if (this.moveWaits(input.threadId, target, now)) return null;
     try {
       await this.port.updateThread(input.threadId, target.provider, target.model, preset.effort);
     } catch (err) {
       this.moveRefused(input, priority, target, err, now);
-      return here ? null : this.offPresetRefused(input, preset, waiter, now);
+      return null;
     }
     this.refusedMoves.delete(input.threadId);
-    this.noteMoved(input.threadId, target, now);
     // Its next start comes on the new lane: until then it must not hold up work on the old one.
     this.db.prepare(`UPDATE thread_class SET provider = ?, model = ? WHERE thread_id = ?`).run(target.provider, target.model, input.threadId);
     if (sameLane(target, first)) {
@@ -1214,34 +1121,6 @@ export class GovernorCore {
    * `measured` is false when an account it spends records no use: it may have room, but nothing
    * shows it, so it gets no score and ranks after every lane whose room is known.
    */
-  /** Threads with no lane of their preset free: how many looks in a row, and when the timer runs out. In memory, like the refused moves. */
-  private noRoom = new Map<string, { count: number; nextAt: number }>();
-
-  /** Why a lane cannot take work of this tier now (rate limited, past its line, at its hard stop, down), or null when it has room: the words behind laneCapacity. */
-  laneWhyNot(lane: Lane, threadId: string, priority: Priority, now = this.clock.now(), s = this.settings(), host: string | null = null, scoped = false): string | null {
-    if (!scoped && this.readyProviders && !this.readyProviders.has(lane.provider)) return `${lane.provider} is not ready`;
-    const down = this.providerBlock(lane.provider, threadId, now, s);
-    if (down) return down.why;
-    const tier: Priority = priority === 0 ? 1 : priority;
-    for (const policy of this.policiesFor(lane.provider, lane.model)) {
-      const load = this.load(policy, now, s, host);
-      const adm = admit(policy, { ...load, active: 0, activeP0: 0, msSinceLastLaunch: Number.MAX_SAFE_INTEGER, intervalFactor: 1 }, now);
-      if (!allows(adm, tier)) return adm.holdReason ?? 'no room';
-      const q = this.accountOf(policy, host);
-      if (q && !openReset(s, q, now) && threadDayBurn(this.db, threadId, q, now).pct >= s.thread_day_cap_pct) return `this thread used its daily share of ${q}`;
-    }
-    return null;
-  }
-
-  /** Whether an urgent (P0) start could use this lane's reserve now: never a lane that is rate limited, down or exhausted. */
-  laneOpensP0(lane: Lane, threadId: string, now: number, s: GovernorSettings, host: string | null, scoped: boolean): boolean {
-    if (!scoped && this.readyProviders && !this.readyProviders.has(lane.provider)) return false;
-    if (this.providerBlock(lane.provider, threadId, now, s)) return false;
-    const policies = this.policiesFor(lane.provider, lane.model);
-    if (!policies.length) return false;
-    return policies.every((policy) => admit(policy, { ...this.load(policy, now, s, host), active: 0, activeP0: 0, msSinceLastLaunch: Number.MAX_SAFE_INTEGER, intervalFactor: 1 }, now).p0);
-  }
-
   laneCapacity(lane: Lane, threadId: string, priority: Priority, now = this.clock.now(), s = this.settings(), host: string | null = null, scoped = false): { ok: boolean; score: number | null; measured: boolean } {
     const no = { ok: false, score: null, measured: true };
     if (!scoped && this.readyProviders && !this.readyProviders.has(lane.provider)) return no;
@@ -1469,9 +1348,6 @@ export class GovernorCore {
     }
     if (opts.gone) {
       this.refusedMoves.delete(threadId);
-      this.movedTo.delete(threadId);
-      this.offQueue.delete(threadId);
-      this.noRoom.delete(threadId);
       // A thread that is gone can't finish a provider's try; let another turn try it.
       this.db.prepare(`UPDATE provider_health SET trial_thread = NULL, trial_until = 0 WHERE trial_thread = ?`).run(threadId);
       this.db.transaction(() => {

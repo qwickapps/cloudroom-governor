@@ -18,16 +18,6 @@ export const CHANGELOG: Changelog = {
           "kind": "fixed",
           "title": "A refused move is no longer asked again at every check",
           "body": "When Cloudroom would not switch a waiting thread to another lane (its turn was pending or running), Optimus asked again every few seconds and filled the log. It now asks again after a minute, then 5 and 15 minutes, says so once, and never starts anything off the lane meanwhile."
-        },
-        {
-          "kind": "fixed",
-          "title": "A message with a dropped model no longer stalls a lane",
-          "body": "After a preset changed, a waiting message that still named the old model made Optimus move its thread every few seconds without ever starting it, and everything behind it on that account waited. The thread is now moved once, the message asks you to send it again, and it holds nobody else up."
-        },
-        {
-          "kind": "fixed",
-          "title": "A preset skips a lane that cannot take the thread",
-          "body": "Presets list every suitable model, never the current limits, and Optimus picks by availability. A thread whose lane is not on its preset used to be moved to the first listed lane even when that lane was rate limited, at its hard stop or past its pace line. It now takes the first listed lane that has room for it now, an urgent thread may use a reserve but never a rate limited lane, and with no lane free it waits where it is, says which lane is closed and why, and does not start off its preset."
         }
       ]
     },

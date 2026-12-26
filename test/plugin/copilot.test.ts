@@ -23,7 +23,7 @@ const nextMonth = (t: number) => {
   return new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 1)).toISOString();
 };
 
-async function load(o: { preset?: string; spread?: string; usage?: boolean | 'error'; policyQuota?: boolean; source?: 'free' | null; codexUsed?: number } = {}) {
+async function load(o: { preset?: string; spread?: string; usage?: boolean | 'error'; policyQuota?: boolean; source?: 'free' | null } = {}) {
   const clock = new FakeClock();
   const reset = clock.t + 4.5 * DAY;
   const moves: { threadId: string; providerId: string; model: string }[] = [];
@@ -64,7 +64,7 @@ async function load(o: { preset?: string; spread?: string; usage?: boolean | 'er
         // Claude over its pace line and Codex nearly full: held agent work looks for another lane.
         usageLimits: () => ({
           'claude-code': week(40),
-          codex: week(o.codexUsed ?? 95),
+          codex: week(95),
           // Copilot's one monthly window, resetting at the first second of next month.
           ...(o.usage === 'error' && failing ? { [CP]: { status: 'error', message: 'usage endpoint failed' } } : o.usage ? { [CP]: { status: 'ok', accountEmail: null, planLabel: null, windows: [{ label: 'Chat messages', usedPercent: 2.9, resetsAt: nextMonth(clock.t) }] } } : {}),
         }),
@@ -123,8 +123,8 @@ describe('Copilot as a preset lane', () => {
     expect(t.moves).toEqual([{ threadId: 'r', providerId: CP, model: 'auto' }]);
   });
 
-  it("is 'Could not verify' on minibox, where its CLI isn't installed, and the thread goes to the next lane that has room", async () => {
-    const t = await load({ preset: lanes, codexUsed: 30 });
+  it("is 'Could not verify' on minibox, where its CLI isn't installed, and the thread goes to the next lane", async () => {
+    const t = await load({ preset: lanes });
     await t.rpc('threads.setPreset', { threadId: 'm', preset: 'cp' });
     await t.dispatch('m', MACMINI, 'accept-edits');
     expect(t.moves).toEqual([{ threadId: 'm', providerId: 'codex', model: 'gpt-6-astra' }]);
@@ -133,7 +133,7 @@ describe('Copilot as a preset lane', () => {
   });
 
   it('never takes an auto-mode thread', async () => {
-    const t = await load({ preset: lanes, codexUsed: 30 }); // codex has room, so the thread goes there; a full codex would be skipped
+    const t = await load({ preset: lanes });
     await t.rpc('threads.setPreset', { threadId: 'a', preset: 'cp' });
     await t.dispatch('a', RUPA, 'auto');
     expect(t.moves).toEqual([{ threadId: 'a', providerId: 'codex', model: 'gpt-6-astra' }]);

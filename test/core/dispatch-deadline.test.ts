@@ -110,7 +110,7 @@ describe('DispatchGate: transient failures', () => {
     const fail = async () => { throw new Error('timed out'); };
     const g = gate();
     for (let i = 0; i < 25; i++) expect((await g.answer('u', fail)).action).toBe('wait');
-    const slow = () => new Promise<Decision>(() => undefined); // never decided, however slow the machine
+    const slow = async () => { await tick(100); return PROCEED; };
     const h = gate({ deadlineMs: 5 });
     for (let i = 0; i < 12; i++) expect((await h.answer('s', slow)).action).toBe('wait');
   });
