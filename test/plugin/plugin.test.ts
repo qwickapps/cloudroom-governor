@@ -15,7 +15,7 @@ async function load() {
   const clock = new FakeClock();
   const threads = new Map<
     string,
-    { status: Status; tokens: number | null; cached: number; metadata: Record<string, unknown>; goal?: string; requestId?: string; openItem?: { id: string; type: string } }
+    { status: Status; queued?: number; tokens: number | null; cached: number; metadata: Record<string, unknown>; goal?: string; requestId?: string; openItem?: { id: string; type: string } }
   >();
   const sent: { threadId: string; text: string }[] = [];
   const retries: { threadId: string; turnRequestId?: string; sendAt?: number; reason?: string }[] = [];
@@ -29,7 +29,7 @@ async function load() {
     pluginId: 'usage-governor',
     sdk: {
       threads: {
-        get: ({ threadId }) => makeThreadResponse({ id: threadId, status: thread(threadId).status }),
+        get: ({ threadId }) => makeThreadResponse({ id: threadId, status: thread(threadId).status, queuedMessageCount: thread(threadId).queued ?? 0 }),
         stop: ({ threadId }) => {
           thread(threadId).status = 'idle';
           return { ok: true };
@@ -234,6 +234,26 @@ describe('checkpoint details', () => {
 });
 
 describe('control loop', () => {
+  it('drops paced waiters that started by steer or emptied their queue and keeps the next queued thread', async () => {
+    const { dispatch, harness, clock, thread, status } = await plugin();
+    await dispatch('first');
+    for (const id of ['steered', 'empty', 'next']) {
+      clock.advance(10);
+      thread(id).status = 'idle';
+      thread(id).queued = 1;
+      expect(await dispatch(id)).toMatchObject({ action: 'wait', reason: expect.stringContaining('pacing launches') });
+    }
+    thread('steered').status = 'active'; // A follow-up is queued, but the turn is already running.
+    expect(await dispatch('steered', { join: true })).toEqual({ action: 'proceed' });
+    thread('empty').queued = 0;
+    clock.advance(5000);
+    expect(await dispatch('next')).toMatchObject({ reason: expect.stringContaining('waiting behind earlier work') });
+
+    await loop(harness);
+    expect((await status()).waiting.map(w => w.thread_id)).toEqual(['next']);
+    expect(await dispatch('next')).toEqual({ action: 'proceed' });
+  });
+
   it('reads token use and frees slots of threads that went idle quietly', async () => {
     const { dispatch, harness, clock, thread, status } = await plugin();
     thread('t1').tokens = 1_000_000; // used before: not charged

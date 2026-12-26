@@ -83,6 +83,8 @@ export interface CloudroomPort {
   sendMessage(threadId: string, text: string): Promise<void>;
   /** The thread's status (`active`, `idle`, `error`, ...), or null when it no longer exists. */
   threadStatus(threadId: string): Promise<string | null>;
+  /** Status and queue depth from the same thread snapshot. */
+  waiterState?(threadId: string): Promise<{ status: string; queuedMessageCount: number }>;
   /**
    * The thread's cumulative token counters from its latest usage report (total, and the cached
    * input part of it), or null when the provider hasn't reported any.
@@ -2492,6 +2494,18 @@ export class GovernorCore {
     await this.checkStalls(now, s, active);
 
     this.db.prepare(`DELETE FROM waiters WHERE last_asked_at < ?`).run(now - s.waiter_stale_ms);
+    // A steer can start a held turn without a lease or another dispatch check.
+    if (this.port.waiterState) {
+      const rows = this.db.prepare(`SELECT thread_id, last_asked_at FROM waiters`).all() as Pick<WaiterRow, 'thread_id' | 'last_asked_at'>[];
+      const unchanged = this.db.prepare(`SELECT 1 FROM waiters WHERE thread_id = ? AND last_asked_at = ?`);
+      await Promise.all(rows.map(async w => {
+        const t = await this.port.waiterState!(w.thread_id).catch(() => null);
+        // Keep the place of an unreadable thread or one that asked again during the read.
+        if ((t?.status === 'active' || t?.queuedMessageCount === 0) && unchanged.get(w.thread_id, w.last_asked_at)) {
+          this.removeWaiter(w.thread_id);
+        }
+      }));
+    }
     const waiting = (this.db.prepare(`SELECT COUNT(*) AS n FROM waiters`).get() as { n: number }).n;
     if (waiting > 0 || released > 0) await this.recheck();
     if (now - this.lastPrune > 3_600_000) {

@@ -256,6 +256,9 @@ export function sdkPort(bb: RoomPluginApi, clock: Clock = systemClock): Cloudroo
         throw err;
       }
     },
+    async waiterState(threadId) {
+      return bb.sdk.threads.get({ threadId, signal: AbortSignal.timeout(4_000) });
+    },
     async tokenCounters(threadId) {
       const rows = await bb.sdk.threads.events.list({ threadId, types: ['thread/tokenUsage/updated'], order: 'desc', limit: '1' });
       const data = (rows[0] as { data?: { tokenUsage?: { total?: Record<string, unknown> } } } | undefined)?.data;
