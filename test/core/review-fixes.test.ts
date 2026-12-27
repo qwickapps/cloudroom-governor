@@ -239,7 +239,7 @@ describe('budget from the account usage windows', () => {
     expect(b.source).toBe('account');
     expect(b.peak).toBeCloseTo(0.85);
     // Day 5 of the week: the line allows 64.3%, plus the 10-point reserve for P1: 85% is past both.
-    expect(await core.decide(cl('w'))).toMatchObject({ action: 'wait', reason: expect.stringContaining('past its pace line and the reserve') });
+    expect(await core.decide(cl('w'))).toMatchObject({ action: 'wait', reason: expect.stringMatching(/past its pace line and the reserve; only P0 starts; P1 starts again at .+, P2 and P3 at /) });
     expect((await core.decide(cl('boss', P0))).action).toBe('proceed');
   });
 

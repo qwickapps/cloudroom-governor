@@ -166,7 +166,7 @@ export function admit(policy: ModelPolicy, load: ModelLoad, now = 0): Admission 
   }
   if (load.p1Slack !== null && load.p1Slack !== undefined && load.p1Slack < 0) {
     const opens = load.p1OpensAt ?? null;
-    tighten(0, 'pace', `${load.slackLabel ?? 'usage'} window is at ${round1(load.slackUsed ?? 0)}%, past its pace line and the reserve; only P0 starts${opens !== null ? `; P1 starts again at ${utcWhen(opens)}` : ''}`, opens !== null ? Math.max(1000, opens - now) : null);
+    tighten(0, 'pace', `${load.slackLabel ?? 'usage'} window is at ${round1(load.slackUsed ?? 0)}%, past its pace line and the reserve; only P0 starts${opens !== null ? `; P1 starts again at ${utcWhen(opens)}` : ''}${load.opensAt != null ? `, P2 and P3 at ${utcWhen(load.opensAt)}` : ''}`, opens !== null ? Math.max(1000, opens - now) : null);
   }
   const pace = load.paceMaxPriority ?? 3;
   if (pace < st.max) tighten(pace, 'pace', load.paceReason ?? 'usage pace too high', null);
