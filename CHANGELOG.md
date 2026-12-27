@@ -3,7 +3,7 @@
 ## 1.2.6
 
 - **Let an account run ahead of pace.** Set this on the command line and choose how much to save for emergencies.
-- **Long conversations.** Chats may wait for a model that fits. If none fit, an eligible parent gets one alert.
+- **Long conversations.** Chats may wait for a model that fits. If none fit, the thread that started it is told once, if it is active or idle and has not been stopped.
 - **Fewer warnings.** If provider status can’t be read, Optimus warns once per computer per UTC day.
 
 ## 1.2.5

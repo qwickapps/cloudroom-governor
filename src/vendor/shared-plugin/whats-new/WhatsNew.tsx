@@ -58,7 +58,7 @@ export function WhatsNew({ pluginId, pluginName, version, changelog, userKey, st
     }
   });
   if (!known) return null;
-  const history = historyUpTo(changelog, version);
+  const history = historyUpTo(changelog, version).filter((e) => !entry || e.version !== entry.version);
   return (
     <div className="qa-wn">
       {entry ? (

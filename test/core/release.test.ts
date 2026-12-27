@@ -14,6 +14,13 @@ const lock = JSON.parse(read('package-lock.json')) as { version: string; package
 const json = JSON.parse(read('changelog.json')) as unknown;
 
 describe('the release', () => {
+  it('explains who is told when no model fits in plain words', () => {
+    const body = CHANGELOG.entries.find(e => e.version === '1.2.6')?.highlights.find(h => h.title === 'Long conversations')?.body;
+    expect(body).toContain('the thread that started it is told once');
+    expect(body).toContain('active or idle');
+    expect(body).toContain('has not been stopped');
+    expect(body).not.toContain('eligible parent');
+  });
   it('names one version everywhere', () => {
     expect(VERSION).toBe(pkg.version);
     expect(lock.version).toBe(pkg.version);
