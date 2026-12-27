@@ -504,10 +504,23 @@ export function sdkPort(bb: RoomPluginApi, clock: Clock = systemClock, readRoom:
       return turnRequestIdFrom(rows);
     },
     async contextUsage(threadId) {
-      const rows = (await bb.sdk.threads.events.list({ threadId, types: ['thread/contextWindowUsage/updated'], order: 'desc', limit: '1' })) as { data?: { contextWindowUsage?: { snapshot?: { categories?: { kind?: string; tokens?: number }[] } } } }[];
-      const cats = rows[0]?.data?.contextWindowUsage?.snapshot?.categories;
-      if (!Array.isArray(cats)) return null;
-      const used = cats.filter((c) => c.kind === 'used' && typeof c.tokens === 'number').reduce((n, c) => n + (c.tokens ?? 0), 0);
+      const rows = await bb.sdk.threads.events.list({ threadId, types: ['thread/contextWindowUsage/updated'], order: 'desc', limit: '1' });
+      const latest = rows[0] as { seq?: number; data?: { contextWindowUsage?: { snapshot?: { categories?: { kind?: string; tokens?: number }[] } } } } | undefined;
+      const cats = latest?.data?.contextWindowUsage?.snapshot?.categories;
+      let used = Array.isArray(cats) ? cats.filter((c) => c.kind === 'used' && typeof c.tokens === 'number' && Number.isFinite(c.tokens)).reduce((n, c) => n + Math.max(0, c.tokens ?? 0), 0) : 0;
+      // Include every completed item after the usage snapshot (or all history when no snapshot
+      // exists). Paging is essential: a long conversation must never be measured by its tail.
+      let after = latest?.seq;
+      for (;;) {
+        const items = await bb.sdk.threads.events.list({ threadId, types: ['item/completed'], order: 'asc', limit: '100', ...(after !== undefined ? { afterSeq: String(after) } : {}) });
+        for (const event of items) {
+          const item = (event as { data?: { item?: unknown } }).data?.item;
+          if (item) used += Math.ceil(JSON.stringify(item).length / 4);
+        }
+        const last = items.at(-1)?.seq;
+        if (items.length < 100 || last === undefined || (after !== undefined && last <= after)) break;
+        after = last;
+      }
       return used > 0 ? used : null;
     },
     async turnWaitingOn(threadId) {
@@ -748,6 +761,7 @@ export function toDispatchInput(ctx: MessageDispatchHookContext, metadata: Recor
     initiator: ctx.initiator ?? null,
     hostId: ctx.host?.id ?? null,
     permissionMode: ctx.requestedExecution.permissionMode ?? null,
+    messageTokens: Math.ceil(ctx.input.text.length / 4),
   };
 }
 
@@ -1075,7 +1089,6 @@ export function createPlugin(options: PluginOptions = {}) {
     const gate = new DispatchGate({ now: () => clock.now(), deadlineMs: options.dispatchDeadlineMs, rand: options.rand, onLateEnded: (id, e) => core.threadEnded(id, 'ended while its dispatch was being decided', e), log: (level, text) => (level === 'warn' ? bb.log.warn(text) : bb.log.info(text)) });
     bb.experimental_hooks.on('message.dispatch', async (ctx): Promise<MessageDispatchHookDecision> => {
       try {
-        if (ctx.attempt === 'join-turn') return { action: 'proceed' };
         const decision = await gate.answer(ctx.thread.id, async () => {
         let metadata: Record<string, unknown> | null = null;
         let originMetadata: DispatchInput['originMetadata'] = null;

@@ -79,3 +79,12 @@ lets Codex run ahead of its pace line while keeping 20% of every window for emer
 Claude follows its line with a 10% reserve. `keep_pct` must be a whole number from 0 to 50.
 `settings get account_pace` and `changes` describe these choices in plain words.
 Set `account_pace` to `{}` to restore global pacing for every account. Entries replace the whole map.
+
+Conversation size: starts and model moves check the whole conversation plus the new input
+(estimated at one token per four characters). Models too small are skipped without cutting
+or compacting text. Pi's `qwickapps/macstudio/qwen4` prompt limit is 131000 tokens; other
+limits use model listings or known family limits. Unknown limits are learned from refusals.
+A fitting model that is busy waits with its reset time, or a check time when release is unknown.
+If every allowed model is too small, the parent hears once to start a fresh helper with a short
+brief. `logs --find context_give_up` finds these give-ups; their event timestamps support daily
+counts. Refusal sizes are internal numeric facts in existing storage, not extra settings.

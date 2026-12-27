@@ -11,7 +11,7 @@ export const LOG_GROUPS: Record<string, { name: string; kinds: EventKind[] }> = 
   moves: { name: 'Model moves', kinds: ['rerouted', 'reroute_stuck', 'returned', 'reroute_failed', 'no_lane', 'moved_by_hand', 'lane_manual'] },
   stops: { name: 'Stops', kinds: ['preempted', 'resumed', 'hard_stop', 'stop_failed', 'resume_failed', 'resume_deferred'] },
   limits: { name: 'Limits', kinds: ['rate_limited', 'quota_unavailable', 'quota_paused'] },
-  retries: { name: 'Retries', kinds: ['retry_scheduled', 'recovery_escalated'] },
+  retries: { name: 'Retries', kinds: ['retry_scheduled', 'recovery_escalated', 'context_give_up'] },
   stalls: { name: 'Stalls', kinds: ['stall_restarted', 'stall_escalated', 'stall_left', 'director_stalled'] },
   outages: { name: 'Outages', kinds: ['lane_closed', 'provider_down', 'provider_up', 'host_busy', 'host_ok'] },
   changes: {

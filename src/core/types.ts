@@ -131,6 +131,7 @@ export type EventKind =
   | 'reserve_released'
   | 'retry_scheduled'
   | 'recovery_escalated'
+  | 'context_give_up'
   | 'change_proposed'
   | 'change_applied'
   | 'change_undone'

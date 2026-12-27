@@ -26,6 +26,10 @@ export class FakeCloudroom implements CloudroomPort {
   /** Cached input included in the total, per thread. */
   cached = new Map<string, number>();
   quota = new Map<string, QuotaReading>();
+  context = new Map<string, number>();
+  async contextUsage(threadId: string): Promise<number | null> {
+    return this.context.get(threadId) ?? null;
+  }
   quotaReads: string[] = [];
   stopped: string[] = [];
   /** A machine's room; none by default, as on a host that can't be read. */

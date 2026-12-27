@@ -35,7 +35,7 @@ describe('classifyFailure', () => {
     ['overloaded', 'transient', true],
     ['internal', 'transient', true],
     ['rate-limit', 'rate-limit', true],
-    ['context-window-exceeded', 'context', true],
+    ['context-window-exceeded', 'too-big', false],
     ['unauthorized', 'signed-out', false],
     ['billing', 'fatal', false],
     ['bad-request', 'fatal', false],
@@ -59,8 +59,8 @@ describe('classifyFailure', () => {
     expect(classifyFailure(fail({ category: null, interruptionReason: 'host-daemon-restarted', turnStartedBeforeBoot: true })).retry).toBe(false);
   });
 
-  it('allows one retry for a full context and an unknown failure', () => {
-    expect(classifyFailure(fail({ category: 'context-window-exceeded' })).maxRetries).toBe(1);
+  it('treats full context as a size fact and allows one retry for an unknown failure', () => {
+    expect(classifyFailure(fail({ category: 'context-window-exceeded' }))).toMatchObject({ cls: 'too-big', compact: false });
     expect(classifyFailure(fail({ category: 'something-new' })).maxRetries).toBe(1);
   });
 });
@@ -165,22 +165,12 @@ describe('turnFailed', () => {
     expect(cloud.retries).toHaveLength(2);
   });
 
-  it('compacts a full context before its one retry', async () => {
+  it('never compacts a full context or retries it blindly when its size is unknown', async () => {
     const { core, cloud } = await failedAgent();
     await core.turnFailed(fail({ category: 'context-window-exceeded' }));
-    expect(cloud.compacted).toEqual(['t1']);
-    expect(cloud.retries).toHaveLength(1);
-    await core.turnFailed(fail({ requestId: 'req-again', category: 'context-window-exceeded', attemptNumber: 2 }));
-    expect(cloud.retries).toHaveLength(1);
-    expect(events(core, 'recovery_escalated')).toHaveLength(1);
-  });
-
-  it('leaves it for a person when compacting fails', async () => {
-    const { core, cloud } = await failedAgent();
-    cloud.failCompact = true;
-    await core.turnFailed(fail({ category: 'context-window-exceeded' }));
+    expect(cloud.compacted).toEqual([]);
     expect(cloud.retries).toEqual([]);
-    expect(events(core, 'recovery_escalated')[0]!.detail).toMatch(/compacting the context failed/);
+    expect(events(core, 'recovery_escalated')[0]!.detail).toMatch(/input size is unavailable/);
   });
 
   it("doesn't resume a turn that began before the machine last booted", async () => {

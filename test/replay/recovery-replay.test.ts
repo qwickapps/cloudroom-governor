@@ -447,7 +447,7 @@ describe('a mixed day: random failures, stalls, outages and stops on 20 threads'
 
   it('went through every kind of recovery on the way', () => {
     const actions = new Set(w.attempts().map((r) => `${r.failure}:${r.action}`));
-    for (const a of ['transient:retry', 'rate-limit:retry', 'context:retry', 'fatal:escalated', 'stall:restart']) expect(actions.has(a), a).toBe(true);
+    for (const a of ['transient:retry', 'rate-limit:retry', 'too-big:escalated', 'fatal:escalated', 'stall:restart']) expect(actions.has(a), a).toBe(true);
     expect(w.events('provider_down').length).toBeGreaterThanOrEqual(2);
     expect(w.events('provider_up').length).toBeGreaterThanOrEqual(1);
     expect(w.starts.length).toBeGreaterThan(500);

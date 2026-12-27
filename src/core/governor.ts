@@ -1,3 +1,4 @@
+import { keepPromptSize, keepSize, sizeFact, promptSize, recordRefusal, refusedTokens, sizeWhyNot } from './context.js';
 import { VERSION } from '../version.js';
 import { admit, allows, CAPACITY_HOLDS, holdKindFor, type Admission, type ModelLoad } from './admission.js';
 import { laneOpen } from './insight.js';
@@ -218,6 +219,8 @@ export interface DispatchInput extends ClassifyInput {
   hostId?: string | null;
   /** The thread's permission mode (accept-edits, auto, full): a lane must support it to take the thread. */
   permissionMode?: string | null;
+  /** New input only, estimated as characters / 4 at the dispatch boundary. */
+  messageTokens?: number;
 }
 
 export type Decision = { action: 'proceed' } | { action: 'wait'; reason: string; sendAt?: number | null };
@@ -362,10 +365,10 @@ export class GovernorCore {
 
   /**
    * Answer Cloudroom's `message.dispatch` checkpoint for one attempt.
-   * Messages joining a running turn always proceed. Threads no policy governs proceed.
+   * Messages joining a running turn keep their slot, subject to prompt size.
+   * Threads no policy governs still take the size and route checks.
    */
   async decide(input: DispatchInput): Promise<Decision> {
-    if (input.attempt === 'join-turn') return { action: 'proceed' };
     // One decision at a time: the check of every matching policy and the taking of its slots are
     // one step, so starts arriving together (with awaits in between, such as a lane switch) can
     // never both pass a cap.
@@ -611,6 +614,7 @@ export class GovernorCore {
   /** A message was admitted on a keyed lane: its turn holds a reserve on the key until it ends. */
   private noteKeyTurn(input: DispatchInput, measured: boolean, now: number): void {
     this.manualStops.delete(input.threadId);
+    keepSize(this.db, `__context_used:${input.threadId}`, promptSize(this.db, input.threadId));
     // An admission ends any reroute loop (the thread ran), and a run on another model ends its run of completed turns on this one.
     this.db.prepare(`DELETE FROM reroute_guard WHERE thread_id = ?`).run(input.threadId);
     this.db.prepare(`DELETE FROM thread_streaks WHERE thread_id = ? AND NOT (provider = ? AND model IS ?)`).run(input.threadId, input.providerId, input.model);
@@ -642,6 +646,138 @@ export class GovernorCore {
     return this.permissionModes.get(threadId) ?? null;
   }
 
+  /** Refresh the whole conversation, adding only the new input. Rechecks do not add it twice. */
+  private async measurePrompt(input: { threadId: string; messageTokens?: number }): Promise<boolean> {
+    let used: number | null = null;
+    try { used = await this.port.contextUsage?.(input.threadId) ?? null; } catch { return false; }
+    if (used === null || !Number.isFinite(used) || used < 0) used = sizeFact(this.db, `__context_used:${input.threadId}`) ?? 0;
+    if (input.messageTokens !== undefined) {
+      keepSize(this.db, `__context_used:${input.threadId}`, used);
+      keepPromptSize(this.db, input.threadId, used + Math.max(0, input.messageTokens));
+    } else keepPromptSize(this.db, input.threadId, Math.max(used, promptSize(this.db, input.threadId)));
+    return true;
+  }
+
+  private contextLimits = new Map<string, Map<string, number>>();
+
+  private rememberContextLimits(threadId: string, catalog: Map<string, CatalogModel[]>): void {
+    const limits = this.contextLimits.get(threadId) ?? new Map<string, number>();
+    for (const [provider, models] of catalog) for (const model of models) {
+      const key = `${provider}:${model.model}`;
+      if (model.contextWindow && model.contextWindow > 0) limits.set(key, model.contextWindow);
+      else limits.delete(key);
+    }
+    this.contextLimits.set(threadId, limits);
+  }
+
+  private sizeWhy(lane: Lane, threadId: string): string | null {
+    const model = lane.model ?? defaultModel(this.db, lane.provider);
+    return sizeWhyNot(this.db, lane, promptSize(this.db, threadId), this.contextLimits.get(threadId)?.get(`${lane.provider}:${model}`));
+  }
+
+  /** Static permission and availability are separate from size: a busy model can still fit. */
+  private async sizeCandidates(input: DispatchInput, s: GovernorSettings): Promise<{ lane: Lane; usable: boolean; why: string | null }[]> {
+    const current = { provider: input.providerId, model: input.model };
+    if (input.pinned || this.handState(input.threadId).pinned || !s.reroute_enabled) return [{ lane: current, usable: true, why: null }];
+    const presetId = this.threadPreset(input.threadId);
+    const preset = presetId ? getPreset(this.db, presetId) : undefined;
+    if (preset) {
+      const catalog = await this.catalogForPreset(input.threadId, preset, input.hostId ?? null);
+      return this.presetCandidates(preset, input.hostId ?? null, catalog, current, input.permissionMode ?? null, input.threadId)
+        .filter(c => this.routeAllows(input, c.lane));
+    }
+    if (input.fromComposer || input.initiator === 'user') return [{ lane: current, usable: true, why: null }];
+    const policies = this.policiesFor(current.provider, current.model);
+    const lanes = [current, ...policies.flatMap(p => parseLanes(p.fallbacks)), ...parseLanes(s.spread_lanes)]
+      .filter((l, i, all) => all.findIndex(x => sameLane(x, l)) === i && this.routeAllows(input, l));
+    let catalog: Map<string, CatalogModel[]> | undefined;
+    if (this.port.threadCatalog) {
+      try { catalog = await this.port.threadCatalog(input.threadId, [...new Set(lanes.map(l => l.provider))], input.hostId ?? null); } catch { /* availability remains unverified */ }
+    }
+    if (catalog) this.rememberContextLimits(input.threadId, catalog);
+    const out: { lane: Lane; usable: boolean; why: string | null }[] = [];
+    for (const listed of lanes) {
+      const models = catalog?.get(listed.provider)?.filter(m => !m.selectedOnly);
+      const match = listed.model ? models?.find(m => m.model === listed.model) : models?.find(m => m.isDefault) ?? models?.[0];
+      const lane = match ? { provider: listed.provider, model: match.model } : await this.concreteLane(listed) ?? listed;
+      let why = this.laneKind(lane, input.hostId ?? null) === 'unverified' ? 'its account is unknown' : null;
+      if (this.port.threadCatalog && !match) why = 'could not verify the model on this machine';
+      if (match) why ??= permissionWhy(match.permissionModes, input.permissionMode ?? null);
+      if (!this.port.threadCatalog && this.readyProviders && !this.readyProviders.has(lane.provider)) why = 'its provider is not ready';
+      out.push({ lane, usable: !why, why });
+    }
+    return out;
+  }
+
+  /** Size is checked before leases, routing and joins; a refusal never closes a model for others. */
+  private async sizeGate(input: DispatchInput, priority: Priority, now: number, s: GovernorSettings): Promise<Extract<Decision, { action: 'wait' }> | null> {
+    const current = { provider: input.providerId, model: input.model };
+    const tooBig = this.sizeWhy(current, input.threadId);
+    if (!tooBig) return null;
+    const guard = this.db.prepare('SELECT target, reason FROM reroute_guard WHERE thread_id = ?').get(input.threadId) as { target: string; reason: string | null } | undefined;
+    if (guard?.reason === 'moved' && guard.target !== `${current.provider}:${current.model}`) {
+      return { action: 'wait', reason: clipReason(`${REASON_PREFIX}: queued ${laneName(current)} is too small and cannot follow the move to ${guard.target}; remove it and send it again`), sendAt: now + 60_000 };
+    }
+    const candidates = await this.sizeCandidates(input, s);
+    const fits = candidates.filter(c => !this.sizeWhy(c.lane, input.threadId));
+    this.removeWaiter(input.threadId);
+    if (!fits.length) {
+      const reason = 'too long for every allowed model, start a fresh helper with a short brief';
+      const key = `context-give-up|${input.threadId}`;
+      if (this.db.prepare('INSERT OR IGNORE INTO parent_told (key, at) VALUES (?, ?)').run(key, now).changes) {
+        this.event('context_give_up', { thread_id: input.threadId, priority, detail: `${reason}; ${tooBig}` });
+      }
+      // Parent dispatch can re-enter the same serialized checkpoint: never await it here.
+      void this.tellParent(input.threadId, reason, now, key).catch(err => this.log('warn', msg(err)));
+      return { action: 'wait', reason: clipReason(`${REASON_PREFIX}: ${reason}`), sendAt: null };
+    }
+    let opens = Infinity;
+    let waiting = 'no fitting model is free';
+    let timed = false;
+    for (const c of fits) {
+      const lane = await this.concreteLane(c.lane);
+      if (!lane || this.sizeWhy(lane, input.threadId)) continue;
+      const host = input.hostId ?? null;
+      const down = this.providerBlock(lane, host, input.threadId, now, s);
+      const checks = this.policiesFor(lane.provider, lane.model).map(p => ({ p, load: this.load(p, now, s, host) }));
+      const holds = checks.map(({ p, load }) => ({ load, adm: admit(p, load, now) })).filter(c => !allows(c.adm, priority));
+      const veto = this.gate({ ...input, providerId: lane.provider, model: lane.model }, priority, now, s);
+      if (c.usable && !down && !holds.length && !veto) {
+        try { await this.port.updateThread(input.threadId, lane.provider, lane.model, this.threadPreset(input.threadId) ? getPreset(this.db, this.threadPreset(input.threadId)!)?.effort : undefined); }
+        catch (err) { waiting = `model move waits: ${msg(err)}`; opens = Math.min(opens, now + 60_000); continue; }
+        this.db.prepare('UPDATE thread_class SET provider = ?, model = ?, set_provider = ?, set_model = ? WHERE thread_id = ?').run(lane.provider, lane.model, lane.provider, lane.model, input.threadId);
+        this.keepHome(input.threadId, current, lane, now);
+        this.noteMoved(input.threadId, `${lane.provider}:${lane.model}`, now);
+        this.event('rerouted', { thread_id: input.threadId, priority, detail: `${laneName(current)} → ${laneName(lane)}: ${tooBig}` });
+        return { action: 'wait', reason: clipReason(`${REASON_PREFIX}: moved to ${laneName(lane)}; the whole conversation fits`), sendAt: now + 1000 };
+      }
+      let at = down?.until ?? now;
+      let knownTime = !!down;
+      for (const h of holds) {
+        const policy = checks.find(c => c.load === h.load)?.p;
+        const quota = policy ? this.budget(policy, now, s, host).quota : null;
+        const threshold = policy ? h.adm.kind === 'hard_stop' ? policy.hard_stop_pct : priority === 3 ? policy.p3_pause_pct : priority === 2 ? policy.p2_pause_pct : 1 - policy.reserved_budget_pct : 1;
+        const resets = quota?.windows.filter(w => w.applies && w.resetsAt !== null && (
+          h.adm.kind === 'hard_stop' || h.adm.kind === 'budget' ? w.used >= threshold :
+          h.adm.kind === 'pace' ? priority === 3 ? w.holdsP3 : w.holdsP2 : false
+        )).map(w => w.resetsAt!) ?? [];
+        const reset = h.adm.kind === 'exhausted' ? h.load.exhausted?.until ?? null :
+          h.adm.kind === 'pace' && h.load.emergencyReserve ? h.load.emergencyReserve.until : resets.length ? Math.max(...resets) : null;
+        const due = h.adm.retryInMs !== null ? now + h.adm.retryInMs : reset;
+        if (due !== null) { at = Math.max(at, due); knownTime = true; }
+      }
+      if (!knownTime || veto || !c.usable) at = Math.max(at, now + 60_000);
+      if (at < opens) {
+        opens = at; timed = knownTime && !veto && c.usable;
+        waiting = `${laneName(lane)}: ${c.why ?? down?.why ?? veto ?? holds[0]?.adm.holdReason ?? 'busy'}`;
+      }
+    }
+    if (!Number.isFinite(opens)) opens = now + 60_000;
+    const reason = `a model fits but is held; ${timed ? 'opens' : 'check again'} at ${new Date(opens).toISOString()}: ${waiting}`;
+    this.event('held', { thread_id: input.threadId, priority, detail: reason });
+    return { action: 'wait', reason: clipReason(`${REASON_PREFIX}: ${reason}`), sendAt: opens };
+  }
+
   private async decideNow(raw: DispatchInput): Promise<Decision> {
     // A leftover key turn with no running lease means the last turn ended unseen: count its tokens before anything replaces it.
     if (this.db.prepare(`SELECT 1 FROM key_turns WHERE thread_id = ?`).get(raw.threadId)) {
@@ -659,6 +795,16 @@ export class GovernorCore {
     const primary = policies[0];
     const cls = this.classifyThread(input, primary?.id ?? null, settings, now);
     const host = input.hostId ?? null;
+    if (!await this.measurePrompt(input)) return this.routeHold(input, cls.priority, 'could not read the whole conversation size; checking again in one minute', now);
+    if (this.port.threadCatalog) {
+      try { this.rememberContextLimits(input.threadId, await this.port.threadCatalog(input.threadId, [input.providerId], host)); } catch { /* use the last known limits */ }
+    }
+    const oversized = await this.sizeGate(input, cls.priority, now, settings);
+    if (oversized) return oversized;
+    if (input.attempt === 'join-turn') {
+      keepSize(this.db, `__context_used:${input.threadId}`, promptSize(this.db, input.threadId));
+      return { action: 'proceed' };
+    }
     const harness = this.harnessHold(input.providerId, host, now, settings);
     if (harness) {
       this.removeWaiter(input.threadId);
@@ -1201,6 +1347,7 @@ export class GovernorCore {
       return null;
     }
     target = pick;
+    if (this.sizeWhy(target, input.threadId)) return null;
     // a move Cloudroom refused is not asked again before its time (it ran every tick before, Dec 24)
     const targetKey = `${target.provider}:${target.model}`;
     if (guard && guard.target === targetKey && guard.reason === 'refused' && guard.next_at !== null && now < guard.next_at) return null;
@@ -1265,6 +1412,7 @@ export class GovernorCore {
     const providers = [...new Set(lanes.map(lane => lane.provider))];
     try {
       const got = await this.port.threadCatalog(threadId, providers, hostId);
+      this.rememberContextLimits(threadId, got);
       for (const p of providers) this.noteCatalogRead(p, hostId, got.get(p)?.length ? 'ok' : 'empty', got.get(p)?.length ?? 0);
       return got;
     } catch {
@@ -1345,7 +1493,7 @@ export class GovernorCore {
     const current: Lane = { provider: input.providerId, model: input.model };
     const catalog = await this.catalogForPreset(input.threadId, preset, host);
     const candidates = this.presetCandidates(preset, host, catalog, current, input.permissionMode ?? null, input.threadId);
-    const cands = candidates.filter(c => c.usable && this.routeAllows(input, c.lane) && this.keyAllows(input, c.lane, now, s));
+    const cands = candidates.filter(c => c.usable && !this.sizeWhy(c.lane, input.threadId) && this.routeAllows(input, c.lane) && this.keyAllows(input, c.lane, now, s));
     const advice = () => this.startAdvice(input, priority, cands.map((c) => c.lane), !!catalog);
     // An unpinned message asking for a lane the preset does not list may only start once a verified, eligible preset lane exists to
     // move its thread to. A failed, empty or partial model list is missing data, never permission to run on the lane it asked for:
@@ -1463,6 +1611,7 @@ export class GovernorCore {
       return null;
     }
     target = pick;
+    if (this.sizeWhy(target, input.threadId)) return null;
     // A refusal keeps its retry deadline. A message outside the preset waits outside the queue.
     const targetKey = `${target.provider}:${target.model}`;
     if (retryAt !== null && guard?.target === targetKey) return here ? null : retry(retryAt);
@@ -1602,6 +1751,7 @@ export class GovernorCore {
       // lane is unknown. A machine that is known but answered nothing is a failure there, as is a
       // list missing for one provider while others came back.
       if (catalog && catalog.size === 0) catalog = undefined;
+      if (catalog) this.rememberContextLimits(input.threadId, catalog);
       for (const [provider, models] of catalog ?? []) if (host && models.length) this.lastLists.set(`${host} ${provider}`, models);
     }
     const asked = !!this.port.threadCatalog && host !== null;
@@ -1677,6 +1827,8 @@ export class GovernorCore {
    */
   /** Why a lane cannot take work of this tier now (rate limited, past its line, at its hard stop, down), or null when it has room: the words behind laneCapacity. */
   laneWhyNot(lane: Lane, threadId: string, priority: Priority, now = this.clock.now(), s = this.settings(), host: string | null = null, scoped = false): string | null {
+    const size = this.sizeWhy(lane, threadId);
+    if (size) return size;
     if (!scoped && this.readyProviders && !this.readyProviders.has(lane.provider)) return `${lane.provider} is not ready`;
     const down = this.providerBlock(lane, host, threadId, now, s);
     if (down) return down.why;
@@ -1693,6 +1845,7 @@ export class GovernorCore {
 
   /** Whether an urgent (P0) start could use this lane's reserve now: never a lane that is rate limited, down or exhausted. */
   laneOpensP0(lane: Lane, threadId: string, now: number, s: GovernorSettings, host: string | null, scoped: boolean): boolean {
+    if (this.sizeWhy(lane, threadId)) return false;
     if (!scoped && this.readyProviders && !this.readyProviders.has(lane.provider)) return false;
     if (this.providerBlock(lane, host, threadId, now, s)) return false;
     const policies = this.policiesFor(lane.provider, lane.model);
@@ -1702,6 +1855,7 @@ export class GovernorCore {
 
   laneCapacity(lane: Lane, threadId: string, priority: Priority, now = this.clock.now(), s = this.settings(), host: string | null = null, scoped = false): { ok: boolean; score: number | null; measured: boolean } {
     const no = { ok: false, score: null, measured: true };
+    if (this.sizeWhy(lane, threadId)) return no;
     if (!scoped && this.readyProviders && !this.readyProviders.has(lane.provider)) return no;
     if (this.providerBlock(lane, host, threadId, now, s)) return no;
     const policies = this.policiesFor(lane.provider, lane.model);
@@ -1854,7 +2008,10 @@ export class GovernorCore {
           good++;
         } catch (err) {
           missed.push(h.name);
-          this.log('warn', `listing providers on ${h.name} failed: ${msg(err)}`);
+          const day = Math.floor(now / 86_400_000) * 86_400_000;
+          const warned = this.db.prepare(`INSERT INTO parent_told (key, at) VALUES (?, ?)
+            ON CONFLICT(key) DO UPDATE SET at = excluded.at WHERE parent_told.at < ?`).run(`listing-providers|${h.id}`, now, day);
+          if (warned.changes) this.log('warn', `listing providers on ${h.name} failed: ${msg(err)}`);
         }
       }),
     );
@@ -2016,6 +2173,7 @@ export class GovernorCore {
       }
     }
     if (opts.gone) {
+      this.contextLimits.delete(threadId);
       this.manualStops.delete(threadId);
       // A thread that is gone can't finish a provider's try; let another turn try it.
       this.db.prepare(`UPDATE provider_health SET trial_thread = NULL, trial_until = 0 WHERE trial_thread = ?`).run(threadId);
@@ -2023,7 +2181,11 @@ export class GovernorCore {
         this.removeWaiter(threadId);
         this.db.prepare(`DELETE FROM reroute_guard WHERE thread_id = ?`).run(threadId);
         this.db.prepare(`DELETE FROM resume_pending WHERE thread_id = ?`).run(threadId);
-        if (opts.deleted) this.db.prepare(`DELETE FROM thread_seen WHERE thread_id = ?`).run(threadId);
+        if (opts.deleted) {
+          this.db.prepare(`DELETE FROM thread_seen WHERE thread_id = ?`).run(threadId);
+          this.db.prepare('DELETE FROM governor_settings WHERE key IN (?, ?)').run(`__context_used:${threadId}`, `__context_prompt:${threadId}`);
+          this.contextLimits.delete(threadId);
+        }
         else this.keepClass('thread_id = ?', threadId);
         this.db.prepare(`DELETE FROM thread_class WHERE thread_id = ?`).run(threadId);
       })();
@@ -2172,7 +2334,8 @@ export class GovernorCore {
   async turnFailed(f: FailedTurn, rateLimitWindows: RateLimitWindow[] = []): Promise<void> {
     const now = this.clock.now();
     if (f.failedAt !== undefined && !this.recentFailure(f.failedAt, now)) return;
-    if (f.category === 'rate-limit') this.rateLimited(f.threadId, rateLimitWindows);
+    const v = classifyFailure(f);
+    if (f.category === 'rate-limit' && v.cls !== 'too-big') this.rateLimited(f.threadId, rateLimitWindows);
     const s = this.settings();
     // A turn someone stopped on purpose (a person, a preemption, a stall restart) is not a failure
     // to retry: whoever stopped it decides what comes next.
@@ -2183,9 +2346,8 @@ export class GovernorCore {
     }
     if (this.manualStops.has(f.threadId)) return;
     // Cloudroom's own idle stop of a turn the governor is already restarting: one restart is enough.
-    if (f.interruptionReason === 'provider-turn-idle' && this.stalledLately(f.threadId, now)) return;
+    if (f.interruptionReason === 'provider-turn-idle' && v.cls !== 'too-big' && this.stalledLately(f.threadId, now)) return;
     const policyId = this.threadPolicies(f.threadId)[0] ?? null;
-    const v = classifyFailure(f);
     const claimed = this.db
       .prepare(
         `INSERT OR IGNORE INTO recovery_attempts (request_id, thread_id, policy_id, attempt, failure, action, due_at, at, detail)
@@ -2193,10 +2355,17 @@ export class GovernorCore {
       )
       .run(f.requestId, f.threadId, policyId, f.attemptNumber, v.cls, now, v.why);
     if (claimed.changes === 0) return; // already handled
-    this.noteOutcomeFailure(f, now);
+    if (v.cls !== 'too-big') this.noteOutcomeFailure(f, now);
+    if (v.cls === 'too-big') {
+      const failedLane = this.outcomeLane(f.threadId) ?? this.threadLane(f.threadId);
+      await this.measurePrompt({ threadId: f.threadId });
+      const size = refusedTokens(f.text) ?? promptSize(this.db, f.threadId);
+      if (size > promptSize(this.db, f.threadId)) keepPromptSize(this.db, f.threadId, size);
+      if (failedLane?.provider && failedLane.model) recordRefusal(this.db, { provider: failedLane.provider, model: failedLane.model }, size);
+    }
     const done = (action: string, detail: string, dueAt: number | null = null) =>
       this.db.prepare(`UPDATE recovery_attempts SET action = ?, detail = ?, due_at = ? WHERE request_id = ?`).run(action, detail, dueAt, f.requestId);
-    if (v.cls !== 'missing' && v.cls !== 'start' && countsAsOutage(f)) {
+    if (v.cls !== 'missing' && v.cls !== 'start' && v.cls !== 'too-big' && countsAsOutage(f)) {
       const provider = (this.db.prepare(`SELECT provider FROM thread_class WHERE thread_id = ?`).get(f.threadId) as { provider: string | null } | undefined)?.provider;
       if (provider) this.providerFailed(provider, f.threadId, f.category ?? `HTTP ${f.httpStatus}`, now, s);
     }
@@ -2211,7 +2380,7 @@ export class GovernorCore {
     const closed =
       lane && ((v.cls === 'missing' && host) || v.cls === 'signed-out' || v.cls === 'model-gone' || v.cls === 'quota-out') ? this.closeFailedLane(v.cls, lane, host, f.threadId, now, s, rateLimitWindows) : null;
     // Cloudroom's provider-retry plugin retries these itself, up to four times; the parent hears of it only after that.
-    const cloudroomRetries = v.cls !== 'missing' && f.attemptNumber < 5 && (f.category === 'overloaded' || (f.interruptionReason === 'host-daemon-restarted' && !f.turnStartedBeforeBoot));
+    const cloudroomRetries = v.cls !== 'too-big' && v.cls !== 'missing' && f.attemptNumber < 5 && (f.category === 'overloaded' || (f.interruptionReason === 'host-daemon-restarted' && !f.turnStartedBeforeBoot));
     // A closed account is told of once however many of the parent's threads it stops; a gone model, per thread left behind.
     const why = closed ? blockWords(closed, this.machines) : v.why;
     const key = closed && closed.kind !== 'model-gone' && closed.kind !== 'missing' ? `${closed.provider}:${closed.model}:${closed.host_id}:${closed.since}` : f.threadId;
@@ -2230,7 +2399,26 @@ export class GovernorCore {
       done('left', `${why}; a person's thread, left for them`);
       return;
     }
-    if (v.cls === 'too-big') return escalate(`not retried: ${v.why}; split the job or use a bigger model`, 'Split the job or use a bigger model.');
+    if (v.cls === 'too-big') {
+      if (!lane || promptSize(this.db, f.threadId) <= 0) return escalate(`not retried: ${v.why}; its input size is unavailable`, 'Split the job or use a bigger model.');
+      const row = this.db.prepare('SELECT project_id FROM thread_class WHERE thread_id = ?').get(f.threadId) as { project_id: string | null };
+      const input: DispatchInput = { threadId: f.threadId, providerId: lane.provider, model: lane.model, hostId: host,
+        projectId: row.project_id, attempt: 'start-turn', fromComposer: false, title: null, metadata: null, originPluginId: null, parentThreadId: null, initiator: 'agent' };
+      const held = await this.sizeGate(input, priority ?? s.default_priority as Priority, now, s);
+      if (!held) return escalate(`not retried: ${v.why}; its input size is unavailable`, 'Split the job or use a bigger model.');
+      const gaveUp = held.sendAt === null;
+      if (f.noRequest && !gaveUp) {
+        done(this.threadLane(f.threadId)?.model !== lane.model ? 'moved' : 'left', held.reason);
+        await this.tellParent(f.threadId, `${held.reason}. The failed launch has no request to retry; send the message again.`, now, `size-no-request|${f.threadId}`);
+        return;
+      }
+      done(gaveUp ? 'escalated' : 'retry', held.reason, held.sendAt ?? null);
+      if (!gaveUp && !f.noRequest) {
+        try { await this.port.retryTurn(f.threadId, f.requestId, held.sendAt ?? now + 60_000, held.reason); }
+        catch (err) { return escalate(`retry failed to queue (${msg(err)}); ${v.why}`); }
+      }
+      return;
+    }
     if (!v.retry && !closed) return escalate(`not retried: ${v.why}`);
     const retriesSoFar = Math.max(0, f.attemptNumber - 1);
     // A sign-in can take hours: the pauses grow to an hour, so this is about a day of tries.
@@ -2456,6 +2644,7 @@ export class GovernorCore {
     const presetId = this.threadPreset(threadId);
     const preset = presetId ? getPreset(this.db, presetId) : undefined;
     if (!s.reroute_enabled || !preset || this.handState(threadId).pinned) return null;
+    if (!await this.measurePrompt({ threadId })) return null;
     const catalog = await this.catalogForPreset(threadId, preset, host);
     const usable = this.presetCandidates(preset, host, catalog, from, this.threadPermissionMode(threadId), threadId).filter(c => c.usable);
     const tier = priority ?? (s.default_priority as Priority);
@@ -2477,6 +2666,7 @@ export class GovernorCore {
 
   private async applyRecoveryMove(threadId: string, from: Lane, priority: Priority | null, move: { target: Lane; home: Lane; effort: Preset['effort'] }, since: number): Promise<Lane | null> {
     const { target, home, effort } = move;
+    if (this.sizeWhy(target, threadId)) return null;
     try {
       await this.port.updateThread(threadId, target.provider, target.model, effort);
     } catch (err) {
@@ -3801,6 +3991,7 @@ export class GovernorCore {
     }
     if (this.port.threadCatalog) {
       const catalog = await this.port.threadCatalog(threadId, [target.provider], this.threadHost(threadId));
+      this.rememberContextLimits(threadId, catalog);
       const listed = catalog.get(target.provider);
       const models = listed?.length ? listed.filter(m => !m.selectedOnly) : undefined;
       if (!models) throw new Error("Could not verify availability on this thread’s machine");
@@ -3816,6 +4007,9 @@ export class GovernorCore {
     const pick = await this.concreteLane(target);
     if (!pick) throw new Error(`${target.provider}'s model list hasn't been read yet, so there is no model to pick`);
     target = pick;
+    if (!await this.measurePrompt({ threadId })) throw new Error('could not read the whole conversation size');
+    const tooBig = this.sizeWhy(target, threadId);
+    if (tooBig) throw new Error(tooBig);
     await this.port.updateThread(threadId, target.provider, target.model);
     this.setHandState(threadId, target, was);
     this.event('moved_by_hand', { thread_id: threadId, detail: `${laneName(current)} → ${laneName(target)} (${by})` });
