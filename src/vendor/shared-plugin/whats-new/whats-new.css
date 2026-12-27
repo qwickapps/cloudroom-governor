@@ -7,7 +7,7 @@
 .qa-wn-date, .qa-wn-current { font-weight: 400; opacity: .85; }
 .qa-wn-list { margin: 0; padding-inline-start: 18px; display: grid; gap: 6px; }
 .qa-wn-kind { display: inline-block; font-size: .75rem; font-weight: 700; padding: 1px 7px; border-radius: 999px; border: 1px solid currentColor; }
-.qa-wn-head { margin: 0; }
+.qa-wn-head { margin: 0; line-height: 1.4; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
 .qa-wn-body { margin: 2px 0 0; opacity: .92; }
 .qa-wn-actions { display: flex; gap: 8px; }
 .qa-wn-btn { font: inherit; border-radius: 8px; padding: 6px 14px; border: 1px solid color-mix(in srgb, CanvasText 45%, transparent); background: Canvas; color: CanvasText; cursor: pointer; }

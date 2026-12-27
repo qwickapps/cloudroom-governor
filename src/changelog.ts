@@ -16,8 +16,8 @@ export const CHANGELOG: Changelog = {
         },
         {
           "kind": "fixed",
-          "title": "Long conversations",
-          "body": "Chats may wait for a model that fits. If none fit, the thread that started it is told once, if it is active or idle and has not been stopped."
+          "title": "Long chats may wait for a model",
+          "body": "If none fit, the thread that started the chat may get one alert."
         },
         {
           "kind": "improved",

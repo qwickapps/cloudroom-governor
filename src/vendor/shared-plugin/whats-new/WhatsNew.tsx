@@ -12,12 +12,14 @@ export interface WhatsNewProps {
   /** The installed version. */
   version: string;
   changelog: Changelog;
+  /** Full release notes, linked once beneath the history list. */
+  changelogUrl?: string;
   /** Who is looking. Omit it when the plugin has no user identity: the dismissal is then kept on this browser only and the button says so. */
   userKey?: string;
   storage?: StorageAdapter;
 }
 
-function Entry({ entry, current, showVersion = true }: { entry: ChangelogEntry; current?: boolean; showVersion?: boolean }) {
+function Entry({ entry, current, showVersion = true, compact = false }: { entry: ChangelogEntry; current?: boolean; showVersion?: boolean; compact?: boolean }) {
   return (
     <div className="qa-wn-entry">
       <h4 className="qa-wn-version">
@@ -28,10 +30,10 @@ function Entry({ entry, current, showVersion = true }: { entry: ChangelogEntry; 
       <ul className="qa-wn-list">
         {entry.highlights.map((h, i) => (
           <li key={i}>
-            <div className="qa-wn-head">
-              <span className={`qa-wn-kind qa-wn-kind-${h.kind}`}>{KIND_LABEL[h.kind]}</span> <strong>{h.title}</strong>
+            <div className="qa-wn-head" title={h.title}>
+              {compact ? null : <><span className={`qa-wn-kind qa-wn-kind-${h.kind}`}>{KIND_LABEL[h.kind]}</span>{' '}</>}<strong>{h.title}</strong>
             </div>
-            {h.body ? <p className="qa-wn-body">{h.body}</p> : null}
+            {!compact && h.body ? <p className="qa-wn-body">{h.body}</p> : null}
           </li>
         ))}
       </ul>
@@ -40,7 +42,7 @@ function Entry({ entry, current, showVersion = true }: { entry: ChangelogEntry; 
 }
 
 /** What's New for a plugin's landing page: this version's highlights until the user dismisses them; the history stays one click away. */
-export function WhatsNew({ pluginId, pluginName, version, changelog, userKey, storage }: WhatsNewProps) {
+export function WhatsNew({ pluginId, pluginName, version, changelog, changelogUrl, userKey, storage }: WhatsNewProps) {
   const store = useRef(storage ?? browserStorage()).current;
   const scope = { pluginId, ...(userKey !== undefined ? { userKey } : {}) };
   const [, setTick] = useState(0);
@@ -89,8 +91,9 @@ export function WhatsNew({ pluginId, pluginName, version, changelog, userKey, st
       {historyOpen ? (
         <section id={historyId} className="qa-wn-history" aria-label={`${pluginName} release history`}>
           {history.map((e) => (
-            <Entry key={e.version} entry={e} current={e.version === version} />
+            <Entry key={e.version} entry={e} current={e.version === version} compact={e.version !== version} />
           ))}
+          {changelogUrl ? <a className="qa-wn-link" href={changelogUrl} target="_blank" rel="noopener noreferrer">Full changelog on GitHub</a> : null}
         </section>
       ) : null}
     </div>

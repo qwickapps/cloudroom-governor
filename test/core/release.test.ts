@@ -15,11 +15,9 @@ const json = JSON.parse(read('changelog.json')) as unknown;
 
 describe('the release', () => {
   it('explains who is told when no model fits in plain words', () => {
-    const body = CHANGELOG.entries.find(e => e.version === '1.2.6')?.highlights.find(h => h.title === 'Long conversations')?.body;
-    expect(body).toContain('the thread that started it is told once');
-    expect(body).toContain('active or idle');
-    expect(body).toContain('has not been stopped');
-    expect(body).not.toContain('eligible parent');
+    const highlight = CHANGELOG.entries.find(e => e.version === '1.2.6')?.highlights[1];
+    expect(highlight?.title).toBe('Long chats may wait for a model');
+    expect(highlight?.body).toBe('If none fit, the thread that started the chat may get one alert.');
   });
   it('names one version everywhere', () => {
     expect(VERSION).toBe(pkg.version);
