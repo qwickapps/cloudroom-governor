@@ -2,6 +2,27 @@
   "plugin": "usage-governor",
   "entries": [
     {
+      "version": "1.2.6",
+      "date": "2026-12-27",
+      "highlights": [
+        {
+          "kind": "new",
+          "title": "Let an account run ahead of pace",
+          "body": "Set this on the command line and choose how much to save for emergencies."
+        },
+        {
+          "kind": "fixed",
+          "title": "Long chats may wait for a model",
+          "body": "If none fit, the thread that started the chat may get one alert."
+        },
+        {
+          "kind": "improved",
+          "title": "Fewer warnings",
+          "body": "If provider status can’t be read, Optimus warns once per computer per UTC day."
+        }
+      ]
+    },
+    {
       "version": "1.2.5",
       "date": "2026-12-27",
       "highlights": [

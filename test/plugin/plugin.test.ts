@@ -15,7 +15,7 @@ async function load() {
   const clock = new FakeClock();
   const threads = new Map<
     string,
-    { status: Status; parent?: string; error?: string; reply?: string; queued?: number; dispatching?: number; tokens: number | null; cached: number; metadata: Record<string, unknown>; goal?: string; requestId?: string; openItem?: { id: string; type: string } }
+    { status: Status; context?: number; history?: { seq: number; text: string }[]; parent?: string; error?: string; reply?: string; queued?: number; dispatching?: number; tokens: number | null; cached: number; metadata: Record<string, unknown>; goal?: string; requestId?: string; openItem?: { id: string; type: string } }
   >();
   const reads: string[] = [];
   const sent: { threadId: string; text: string }[] = [];
@@ -46,8 +46,10 @@ async function load() {
         },
         getPluginMetadata: ({ threadId }) => thread(threadId).metadata,
         events: {
-          list: ({ threadId, types }) => {
+          list: ({ threadId, types, afterSeq }) => {
             const t = thread(threadId);
+            if (types?.includes('thread/contextWindowUsage/updated')) return t.context !== undefined ? [{ type: 'thread/contextWindowUsage/updated', seq: 100, createdAt: clock.t, data: { contextWindowUsage: { snapshot: { categories: [{ kind: 'used', tokens: t.context }] } } } }] : [];
+            if (types?.includes('item/completed') && t.history) return t.history.filter(e => e.seq > Number(afterSeq ?? 0)).slice(0, 100).map(e => ({ type: 'item/completed', seq: e.seq, createdAt: clock.t, data: { item: { type: 'agentMessage', text: e.text } } }));
             if (types?.includes('system/error') && t.error) return [{ type: 'system/error', createdAt: clock.t, data: { message: 'Command thread.start failed', detail: t.error } }];
             if (types?.includes('item/completed') && t.reply) return [{ type: 'item/completed', id: 'answer', createdAt: clock.t, data: { item: { type: 'agentMessage', text: t.reply } } }];
             if (types?.includes('thread/goal/updated')) {
@@ -83,10 +85,11 @@ async function load() {
   await createPlugin({ clock, seedPolicies: TEST_POLICIES, hostRoom: null })(host.bb);
   const hook = host.harness.registrations.hooks['message.dispatch'];
   if (!hook) throw new Error('dispatch hook not registered');
-  const dispatch = async (id: string, over: { host?: string; parent?: string; origin?: string; provider?: string; model?: string; join?: boolean } = {}) =>
+  const dispatch = async (id: string, over: { host?: string; parent?: string; origin?: string; provider?: string; model?: string; join?: boolean; text?: string } = {}) =>
     hook(
       makeMessageDispatchHookContext({
         attempt: over.join ? 'join-turn' : 'start-turn',
+        input: { text: over.text ?? '', blocks: [{ type: 'text', text: over.text ?? '', mentions: [] }] },
         thread: { id, title: id, parentThreadId: over.parent ?? null, originPluginId: over.origin ?? null },
         ...(over.host ? { host: makeHostResponse({ id: over.host }) } : {}),
         requestedExecution: { providerId: over.provider ?? 'opencode', model: over.model ?? 'qwen3-coder-30b' },
@@ -120,6 +123,34 @@ async function plugin() {
   disposers.push(() => p.harness.dispose());
   return p;
 }
+
+describe('conversation size through the real dispatch boundary', () => {
+  it('adds characters / 4 to reported context, including joins', async () => {
+    const w = await plugin();
+    w.thread('fits').context = 399_999;
+    expect((await w.dispatch('fits', { provider: 'codex', model: 'gpt-6-astra', text: '1234' })).action).toBe('proceed');
+    w.thread('too-long').context = 399_999;
+    expect(await w.dispatch('too-long', { provider: 'codex', model: 'gpt-6-astra', text: '12345' })).toMatchObject({ action: 'wait', sendAt: null });
+    w.thread('fits').context = 400_000;
+    expect(await w.dispatch('fits', { provider: 'codex', model: 'gpt-6-astra', text: 'x', join: true })).toMatchObject({ action: 'wait', sendAt: null });
+  });
+
+  it('measures all pages of history when no usage report exists', async () => {
+    const w = await plugin();
+    w.thread('long-history').history = [
+      ...Array.from({ length: 100 }, (_, i) => ({ seq: i + 1, text: 'a'.repeat(15_600) })),
+      { seq: 101, text: 'b'.repeat(80_000) },
+    ];
+    expect(await w.dispatch('long-history', { provider: 'codex', model: 'gpt-6-astra', text: 'new input' })).toMatchObject({ action: 'wait', sendAt: null });
+  });
+
+  it('includes completed items newer than the last usage snapshot', async () => {
+    const w = await plugin();
+    w.thread('new-output').context = 399_999;
+    w.thread('new-output').history = [{ seq: 90, text: 'already counted' }, { seq: 101, text: 'new output' }];
+    expect(await w.dispatch('new-output', { provider: 'codex', model: 'gpt-6-astra' })).toMatchObject({ action: 'wait', sendAt: null });
+  });
+});
 
 describe('plugin registration', () => {
   it('registers the checkpoint, lifecycle events, the control loop, rpc and the CLI', async () => {
@@ -487,6 +518,17 @@ describe('rpc', () => {
 });
 
 describe('room-cli usage-governor', () => {
+  it('sets account pacing, explains it, and refuses invalid input', async () => {
+    const { harness } = await plugin();
+    const value = '{"codex":{"ahead":true,"keep_pct":20}}';
+    expect((await harness.runCli(['settings', 'set', 'account_pace', value])).exitCode).toBe(0);
+    expect((await harness.runCli(['settings', 'get', 'account_pace'])).stdout).toContain('codex: may run ahead of the pace; keep 20% for emergencies');
+    expect((await harness.runCli(['changes'])).stdout).toContain('codex: may run ahead of the pace; keep 20% for emergencies');
+    expect(await harness.callRpc('settings.get')).toMatchObject({ settings: { account_pace: JSON.parse(value) } });
+    expect((await harness.runCli(['settings', 'set', 'account_pace', '{bad'])).exitCode).not.toBe(0);
+    expect((await harness.runCli(['settings', 'set', 'account_pace', '{"codex":{"ahead":true,"keep_pct":51}}'])).exitCode).not.toBe(0);
+  });
+
   it('prints status and policies', async () => {
     const { harness, dispatch } = await plugin();
     await dispatch('t1');

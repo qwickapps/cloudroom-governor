@@ -311,7 +311,7 @@ describe('reviewer findings on #51', () => {
     setRoute(w.db, { id: 'r', label: 'Free only', project: 'proj-a', exclusive: true, steps: [{ label: 'free', kind: 'normal', provider: 'acp-free-local' }] }, w.clock.t);
     w.clock.advance(60_000);
     await w.core.decide({ ...agent('codex', 'gpt-6-astra', 'o'), projectId: 'proj-a' }); // held: never ran
-    await w.core.turnFailed({ threadId: 'o', requestId: 'r1', category: 'context-window-exceeded', httpStatus: null, inputAccepted: true, attemptNumber: 1, interruptionReason: null, turnStartedBeforeBoot: false });
+    await w.core.turnFailed({ threadId: 'o', requestId: 'r1', category: 'structured-output-retries', httpStatus: null, inputAccepted: true, attemptNumber: 1, interruptionReason: null, turnStartedBeforeBoot: false });
     expect(statsFor(w.db, 'claude-code', 'claude-sonnet-5-6', null, w.clock.t).failedModel).toBe(1);
     expect(statsFor(w.db, 'codex', 'gpt-6-astra', null, w.clock.t).failedModel).toBe(0);
   });

@@ -8,7 +8,7 @@ import './adoption.css';
 
 /** What's New for the installed version, on the Overview. The plugin app has no user identity, so a dismissal is kept on this browser. */
 export function WhatsNewPanel() {
-  return <WhatsNew pluginId={RELEASE.pluginId} pluginName="Optimus" version={RELEASE.version} changelog={RELEASE.changelog} />;
+  return <WhatsNew pluginId={RELEASE.pluginId} pluginName="Optimus" version={RELEASE.version} changelog={RELEASE.changelog} changelogUrl="https://github.com/qwickapps/cloudroom-governor/blob/main/CHANGELOG.md" />;
 }
 
 /** Bug and feature reports: the person writes it, sees the exact text, and submits it themselves. */

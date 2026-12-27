@@ -77,6 +77,7 @@ const OUTAGE = new Set(['connection-failed', 'stream-disconnected', 'overloaded'
 
 /** Whether a failed turn counts towards a provider outage: OUTAGE categories, or with none, HTTP 5xx or 408. */
 export function countsAsOutage(f: FailedTurn): boolean {
+  if (f.category === 'context-window-exceeded' || PROMPT_TOO_BIG.test(f.text ?? '')) return false;
   if (f.interruptionReason) return false; // Cloudroom ended the turn itself
   if (f.category) return OUTAGE.has(f.category);
   const h = f.httpStatus;
@@ -88,7 +89,7 @@ const NOT_STARTED = /agent didn't start in time|Timed out preparing the selected
 export const MISSING_ACP = /Failed to launch ACP agent\b.*?:\s*spawn\s+.+?\s+ENOENT\b/is;
 const LOCKED_ACP = /\bACP agent exited\b.*?\bdatabase is locked\b/is;
 const QUOTA_EMPTY = /exceeded your monthly quota/i;
-const PROMPT_TOO_BIG = /admitted_turn_failed|prompt is too long/i;
+const PROMPT_TOO_BIG = /admitted_turn_failed|prompt (?:is )?too (?:long|big)|input (?:is )?too (?:long|large)|request exceeds.{0,30}context|maximum context length|context length exceeded/i;
 const SIGNED_OUT = /authentication_error|not (signed|logged) in|please (run \/login|(sign|log) ?in)/i;
 const MODEL_GONE = /model_not_found|\bmodel\b[^.:;]{0,60}(not found|does not exist)/i;
 
@@ -108,6 +109,7 @@ const FATAL = new Set([
 ]);
 
 export function classifyFailure(f: FailedTurn): FailureVerdict {
+  if (f.category === 'context-window-exceeded' || PROMPT_TOO_BIG.test(f.text ?? '')) return { cls: 'too-big', retry: false, maxRetries: 0, compact: false, why: 'its prompt is too big for the model' };
   if (f.interruptionReason === 'host-daemon-restarted') {
     if (f.turnStartedBeforeBoot) {
       // Cloudroom's own advice: a turn that may have taken the machine down is not resumed on its own.
@@ -125,13 +127,11 @@ export function classifyFailure(f: FailedTurn): FailureVerdict {
   if (MISSING_ACP.test(text)) return stop('missing', 'the ACP harness could not launch (ENOENT)');
   if (LOCKED_ACP.test(text)) return { cls: 'start', retry: true, maxRetries: 2, compact: false, why: 'the ACP database is locked', delays: [120_000, 600_000] };
   if (QUOTA_EMPTY.test(text)) return stop('quota-out', 'the account is out of monthly quota');
-  if (PROMPT_TOO_BIG.test(text)) return stop('too-big', 'its prompt is too big for the model');
   if (c === 'unauthorized' || f.httpStatus === 401 || SIGNED_OUT.test(text)) return stop('signed-out', 'it is signed out');
   if (f.providerCode === 'model_not_found' || f.providerCode === 'modelNotFound' || f.httpStatus === 404 || MODEL_GONE.test(text)) return stop('model-gone', 'the model is gone');
   if (NOT_STARTED.test(text)) return { cls: 'start', retry: true, maxRetries: 2, compact: false, why: 'the agent did not start', delays: [120_000, 600_000] };
   if (c === 'rate-limit') return { cls: 'rate-limit', retry: true, maxRetries: null, compact: false, why: 'the provider rate-limited it' };
   if (c && TRANSIENT.has(c)) return { cls: 'transient', retry: true, maxRetries: null, compact: false, why: `the provider failed (${c})` };
-  if (c === 'context-window-exceeded') return { cls: 'context', retry: true, maxRetries: 1, compact: true, why: 'its context window was full' };
   if (c && FATAL.has(c)) return { cls: 'fatal', retry: false, maxRetries: 0, compact: false, why: `retrying won't help (${c})` };
   // No category: go by the HTTP status when there is one.
   const h = f.httpStatus;

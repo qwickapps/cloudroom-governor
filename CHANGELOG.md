@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.2.6
+
+- **Let an account run ahead of pace.** Set this on the command line and choose how much to save for emergencies.
+- **Long chats may wait for a model.** If none fit, the thread that started the chat may get one alert.
+- **Fewer warnings.** If provider status can’t be read, Optimus warns once per computer per UTC day.
+
 ## 1.2.5
 
 - The feedback picture is kept only when what was shared is this Optimus tab, and pointing at an element never copies a label or a name.

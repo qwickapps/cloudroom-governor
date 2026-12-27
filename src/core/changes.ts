@@ -8,7 +8,7 @@ import { checkLane, type Snapshot } from './insight.js';
 import { PRIORITY_NAMES, SETTING_LABELS, laneLabel } from './labels.js';
 import { deletePolicy, getPolicy, PolicyError, upsertPolicy, type Lane } from './policies.js';
 import { deletePreset, getPreset, PresetError, upsertPreset, type PresetInput } from './presets.js';
-import { SettingsError, updateSettings, type GovernorSettings } from './settings.js';
+import { accountPaceWords, SettingsError, updateSettings, type GovernorSettings } from './settings.js';
 import type { PolicyInput, Priority } from './types.js';
 import { getModelGrade, GRADE_NAMES, GRADES, setModelGrade, type Grade } from './grades.js';
 import { getSource, setSource, SOURCE_KINDS, sourceLabel, SourceError, type SourceKind } from './upstreams.js';
@@ -101,6 +101,7 @@ interface Row {
 // ------------------------------------------------------------------ describing
 
 function fmtValue(key: string, v: unknown): string {
+  if (key === 'account_pace') return accountPaceWords((v ?? {}) as GovernorSettings['account_pace']);
   if (v === null || v === undefined || v === '') return 'none';
   if (typeof v === 'boolean') return v ? 'on' : 'off';
   if (typeof v === 'number' && /_pct$/.test(key) && v <= 1 && !/pace_reserve_pct|min_slack_pct|day_cap_pct/.test(key)) return `${Math.round(v * 100)}%`;

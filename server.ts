@@ -45,7 +45,7 @@ import {
 } from './src/core/policies.js';
 import { migrationsFor } from './src/core/migration-order.js';
 import { type DB, seedPolicies, type SeedPolicy } from './src/core/schema.js';
-import { DEFAULT_SETTINGS, getSettings, parseSettingValue, SETTING_KEYS, SettingsError, updateSettings } from './src/core/settings.js';
+import { accountPaceWords, type GovernorSettings, DEFAULT_SETTINGS, getSettings, parseSettingValue, SETTING_KEYS, SettingsError, updateSettings } from './src/core/settings.js';
 import { snapshot } from './src/core/stats.js';
 import { PRIORITY_LABELS, ROLES, type Priority, type Role } from './src/core/types.js';
 
@@ -87,7 +87,7 @@ const policyPatchSchema = policySchema.partial().omit({ updated_at: true }).exte
 // Built from the defaults, so every setting is carried and editable.
 const settingsSchema = z.object(
   Object.fromEntries(
-    Object.entries(DEFAULT_SETTINGS).map(([k, v]) => [k, typeof v === 'boolean' ? z.boolean() : typeof v === 'number' ? z.number() : k === 'usage_resets' ? z.array(z.any()) : Array.isArray(v) ? z.array(z.string()) : z.string()]),
+    Object.entries(DEFAULT_SETTINGS).map(([k, v]) => [k, k === 'account_pace' ? z.record(z.string(), z.object({ ahead: z.boolean(), keep_pct: z.number().int().min(0).max(50) }).strict()) : typeof v === 'boolean' ? z.boolean() : typeof v === 'number' ? z.number() : k === 'usage_resets' ? z.array(z.any()) : Array.isArray(v) ? z.array(z.string()) : z.string()]),
   ) as unknown as Record<keyof typeof DEFAULT_SETTINGS, z.ZodTypeAny>,
 );
 
@@ -507,10 +507,23 @@ export function sdkPort(bb: RoomPluginApi, clock: Clock = systemClock, readRoom:
       return turnRequestIdFrom(rows);
     },
     async contextUsage(threadId) {
-      const rows = (await bb.sdk.threads.events.list({ threadId, types: ['thread/contextWindowUsage/updated'], order: 'desc', limit: '1' })) as { data?: { contextWindowUsage?: { snapshot?: { categories?: { kind?: string; tokens?: number }[] } } } }[];
-      const cats = rows[0]?.data?.contextWindowUsage?.snapshot?.categories;
-      if (!Array.isArray(cats)) return null;
-      const used = cats.filter((c) => c.kind === 'used' && typeof c.tokens === 'number').reduce((n, c) => n + (c.tokens ?? 0), 0);
+      const rows = await bb.sdk.threads.events.list({ threadId, types: ['thread/contextWindowUsage/updated'], order: 'desc', limit: '1' });
+      const latest = rows[0] as { seq?: number; data?: { contextWindowUsage?: { snapshot?: { categories?: { kind?: string; tokens?: number }[] } } } } | undefined;
+      const cats = latest?.data?.contextWindowUsage?.snapshot?.categories;
+      let used = Array.isArray(cats) ? cats.filter((c) => c.kind === 'used' && typeof c.tokens === 'number' && Number.isFinite(c.tokens)).reduce((n, c) => n + Math.max(0, c.tokens ?? 0), 0) : 0;
+      // Include every completed item after the usage snapshot (or all history when no snapshot
+      // exists). Paging is essential: a long conversation must never be measured by its tail.
+      let after = latest?.seq;
+      for (;;) {
+        const items = await bb.sdk.threads.events.list({ threadId, types: ['item/completed'], order: 'asc', limit: '100', ...(after !== undefined ? { afterSeq: String(after) } : {}) });
+        for (const event of items) {
+          const item = (event as { data?: { item?: unknown } }).data?.item;
+          if (item) used += Math.ceil(JSON.stringify(item).length / 4);
+        }
+        const last = items.at(-1)?.seq;
+        if (items.length < 100 || last === undefined || (after !== undefined && last <= after)) break;
+        after = last;
+      }
       return used > 0 ? used : null;
     },
     async turnWaitingOn(threadId) {
@@ -751,6 +764,7 @@ export function toDispatchInput(ctx: MessageDispatchHookContext, metadata: Recor
     initiator: ctx.initiator ?? null,
     hostId: ctx.host?.id ?? null,
     permissionMode: ctx.requestedExecution.permissionMode ?? null,
+    messageTokens: Math.ceil(ctx.input.text.length / 4),
   };
 }
 
@@ -1078,7 +1092,6 @@ export function createPlugin(options: PluginOptions = {}) {
     const gate = new DispatchGate({ now: () => clock.now(), deadlineMs: options.dispatchDeadlineMs, rand: options.rand, onLateEnded: (id, e) => core.threadEnded(id, 'ended while its dispatch was being decided', e), log: (level, text) => (level === 'warn' ? bb.log.warn(text) : bb.log.info(text)) });
     bb.experimental_hooks.on('message.dispatch', async (ctx): Promise<MessageDispatchHookDecision> => {
       try {
-        if (ctx.attempt === 'join-turn') return { action: 'proceed' };
         const decision = await gate.answer(ctx.thread.id, async () => {
         let metadata: Record<string, unknown> | null = null;
         let originMetadata: DispatchInput['originMetadata'] = null;
@@ -1852,7 +1865,8 @@ export function buildCli(bb: RoomPluginApi, core: GovernorCore, clock: Clock, ho
         positionals: [{ name: 'key', description: 'One setting (optional)' }] as const,
         run({ positionals }) {
           const s = getSettings(db) as unknown as Record<string, unknown>;
-          return json(positionals.key ? s[positionals.key] : s);
+          if (positionals.key === 'account_pace') return { exitCode: 0, stdout: `${accountPaceWords(s.account_pace as GovernorSettings['account_pace'])}\n` };
+          return json(positionals.key ? s[positionals.key] : { ...s, account_pace_words: accountPaceWords(s.account_pace as GovernorSettings['account_pace']) });
         },
       }),
       'settings set': cliCommand({
@@ -1861,14 +1875,18 @@ export function buildCli(bb: RoomPluginApi, core: GovernorCore, clock: Clock, ho
           { name: 'key', description: 'Setting name', required: true },
           { name: 'value', description: 'New value; lists are comma separated', required: true },
         ] as const,
-        run({ positionals }, ctx) {
+        async run({ positionals }, ctx) {
           operatorOnly(ctx, 'Changing a setting');
           try {
-            const s = updateSettings(db, { [positionals.key]: parseSettingValue(positionals.key, positionals.value) });
+            const patch = { [positionals.key]: parseSettingValue(positionals.key, positionals.value) };
+            if (positionals.key === 'account_pace') {
+              await applyNew(core, { title: 'Changed per-account pacing', ops: [{ kind: 'settings', patch }], who: 'you', source: 'cli' });
+            } else updateSettings(db, patch);
+            const s = getSettings(db);
             core.event('settings_updated', { detail: `${positionals.key}=${positionals.value}` });
             return json((s as unknown as Record<string, unknown>)[positionals.key]);
           } catch (err) {
-            if (err instanceof SettingsError) throw new PluginCliError(err.message, { code: 'invalid_setting' });
+            if (err instanceof SettingsError || err instanceof ChangeError) throw new PluginCliError(err.message, { code: 'invalid_setting' });
             throw err;
           }
         },
