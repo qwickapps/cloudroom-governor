@@ -2,7 +2,9 @@
 
 ## 1.2.6
 
-- Each account can be let run ahead of its daily pace with a share kept for emergencies, set from the command line. A conversation too big for a model goes to one that takes it, or the parent is told once. A computer that is off is reported once a day.
+- **Let an account run ahead of pace.** Set this on the command line and choose how much to save for emergencies.
+- **Long conversations.** Optimus tries a larger model or alerts the parent thread once.
+- **Fewer warnings.** If a computer can’t list its models, Optimus warns at most once a day.
 
 ## 1.2.5
 

@@ -11,8 +11,18 @@ export const CHANGELOG: Changelog = {
       "highlights": [
         {
           "kind": "new",
-          "title": "Run an account ahead of its pace, and no conversation too big for its model",
-          "body": "Each account can be let run ahead of its daily pace with a share kept for emergencies, set from the command line. A conversation too big for a model goes to one that takes it, or the parent is told once. A computer that is off is reported once a day."
+          "title": "Let an account run ahead of pace",
+          "body": "Set this on the command line and choose how much to save for emergencies."
+        },
+        {
+          "kind": "fixed",
+          "title": "Long conversations",
+          "body": "Optimus tries a larger model or alerts the parent thread once."
+        },
+        {
+          "kind": "improved",
+          "title": "Fewer warnings",
+          "body": "If a computer can’t list its models, Optimus warns at most once a day."
         }
       ]
     },
