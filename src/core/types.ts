@@ -139,7 +139,6 @@ export type EventKind =
   | 'stall_restarted'
   | 'stall_escalated'
   | 'stall_left'
-  | 'silent_stall'
   | 'director_stalled'
   | 'host_busy'
   | 'host_ok'

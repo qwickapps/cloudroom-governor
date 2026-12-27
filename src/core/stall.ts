@@ -40,8 +40,6 @@ export interface TurnActivity {
   watchdog: Watchdog | null;
   /** The newest item that started and hasn't completed, or null (absent: none). */
   openItem?: OpenItem | null;
-  /** When the thread last wrote any output (an item: reasoning, text, a tool call), or null if never; absent when it wasn't read. */
-  itemAt?: number | null;
 }
 
 /** What the governor remembers about one running turn between checks (in memory). */
@@ -56,14 +54,6 @@ export interface StallWatch {
   probed: boolean;
   /** When they were last read (the turn's start before the first read). */
   probedAt: number;
-}
-
-/** A turn with no output at all is stalled this soon: a free model out of quota answers nothing and says nothing (Dec 26). */
-export const SILENT_STALL_MS = 4 * 60_000;
-
-/** Whether the turn has written no output since it started (false when that wasn't read). */
-export function isSilent(w: StallWatch, a: TurnActivity): boolean {
-  return a.itemAt !== undefined && !a.openItem && (a.itemAt === null || a.itemAt < w.turn);
 }
 
 /** A running turn's events are read at most this often. */
@@ -113,7 +103,6 @@ export function stallReason(w: StallWatch, a: TurnActivity, now: number, afterMs
   if (open) {
     return quiet >= Math.max(afterMs, openItemMs) ? `no progress for ${duration(quiet)} while ${itemWords(open.kind)} ran` : null;
   }
-  if (isSilent(w, a) && quiet >= Math.min(afterMs, SILENT_STALL_MS)) return `no output at all for ${duration(quiet)}`;
   if (quiet >= afterMs) return `no progress for ${duration(quiet)}`;
   const wd = a.watchdog;
   // The watchdog fired during this turn, after the newest progress the governor knows of, and no

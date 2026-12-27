@@ -2,7 +2,7 @@ import { VERSION } from '../version.js';
 import { admit, allows, CAPACITY_HOLDS, holdKindFor, type Admission, type ModelLoad } from './admission.js';
 import { laneOpen } from './insight.js';
 import { classify, type ClassifyInput, ORIGIN_PRESETS } from './classify.js';
-import { stepOpens, launchIntervalFactor } from './pace.js';
+import { launchIntervalFactor } from './pace.js';
 import { backoffMs, classifyFailure, countsAsOutage, type FailedTurn } from './recovery.js';
 import {
   newWatch,
@@ -13,7 +13,7 @@ import {
   STALL_RECENT_MS,
   STALL_RESTART_WINDOW_MS,
   stallKey,
-  isSilent, stallReason,
+  stallReason,
   type StallWatch,
   type TurnActivity,
 } from './stall.js';
@@ -319,11 +319,6 @@ export const ROOM_PACE_MS = 60_000;
 const ROOM_DRAIN_MS = 15 * 60_000;
 /** A failed turn still without an outcome after this long is reported: whatever was handling it was cut off. */
 const UNFINISHED_MS = 3 * 60_000;
-/** Two silent stalls of one model within this long close it, for this long at first, doubling to at most the last. */
-const SILENT_WINDOW_MS = 2 * 3_600_000;
-const SILENT_CLOSED_MS = 2 * 3_600_000;
-const SILENT_CLOSED_MAX_MS = 8 * 3_600_000;
-const silentPause = (strikes: number) => Math.min(SILENT_CLOSED_MAX_MS, SILENT_CLOSED_MS * 2 ** Math.max(0, strikes - 1));
 
 export class GovernorCore {
   /** Machines short of room, by host id ('' for the server's own), and since when. */
@@ -2011,7 +2006,7 @@ export class GovernorCore {
       // A turn that ran and ended normally: its provider works. A pending resume is never touched here: a started turn already removed any older
       // one, and one made while this turn ended (the hard stop landed during the token read) is still owed.
       if (why === 'thread idle' && lease.status === 'running') {
-        if (!(await this.answeredNothing(threadId, lease.acquired_at))) this.providerWorks(threadId, lease.acquired_at);
+        this.providerWorks(threadId, lease.acquired_at);
         await this.noteOutcomeCompleted(threadId);
       }
     }
@@ -2491,7 +2486,7 @@ export class GovernorCore {
   }
 
   /** Tell a failed subagent's parent, once per `key` (the thread until it works again, or a closed lane). */
-  private async tellParent(threadId: string, words: string, now: number, key = threadId, early = false): Promise<void> {
+  private async tellParent(threadId: string, words: string, now: number, key = threadId): Promise<void> {
     const parent = await this.port.threadParent?.(threadId).catch(() => null);
     if (!parent || parent === threadId || this.manualStops.has(parent)) return;
     const status = await this.port.threadStatus(parent).catch(() => null);
@@ -2501,7 +2496,7 @@ export class GovernorCore {
     if (!mark.run(told, now).changes) return;
     try {
       await this.port.sendMessage(parent, `${REASON_PREFIX}: your subagent @thread:${threadId} failed: ${words}`);
-      if (key !== threadId && !early) mark.run(`${parent}|${threadId}`, now);
+      if (key !== threadId) mark.run(`${parent}|${threadId}`, now);
     } catch (err) {
       this.db.prepare(`DELETE FROM parent_told WHERE key = ?`).run(told);
       this.log('warn', `telling ${parent} about the failed ${threadId} failed: ${msg(err)}`);
@@ -2603,7 +2598,7 @@ export class GovernorCore {
       }
       const cur = this.lease(id);
       if (!cur || cur.status !== 'running' || cur.acquired_at !== lease.acquired_at) continue; // stopped or ended meanwhile
-      await this.restartStalled(cur, key, again, why, now, s, isSilent(w, a));
+      await this.restartStalled(cur, key, again, why, now, s);
     }
     for (const id of [...this.stallWatch.keys()]) if (!seen.has(id)) this.stallWatch.delete(id);
   }
@@ -2620,7 +2615,7 @@ export class GovernorCore {
    * Director (role `director`) is always restarted, and each of its stalls gets a
    * `director_stalled` event.
    */
-  private async restartStalled(lease: LeaseRow, key: string, stopFailedBefore: boolean, why: string, now: number, s: GovernorSettings, silent = false): Promise<void> {
+  private async restartStalled(lease: LeaseRow, key: string, stopFailedBefore: boolean, why: string, now: number, s: GovernorSettings): Promise<void> {
     const id = lease.thread_id;
     let status: string | null;
     try {
@@ -2653,8 +2648,6 @@ export class GovernorCore {
       await this.tellParent(id, `Stalled. ${detail}. Check the thread and choose another lane.`, now);
     };
 
-    const from = this.threadLane(id);
-    if (silent && !stopFailedBefore && from?.model) this.silentStall(from, id, policyId, now);
     if (priority === 1 && !director && !s.recovery_retry_interactive) {
       const detail = `${why}; a person's thread, left for them`;
       done('left', detail);
@@ -2668,14 +2661,11 @@ export class GovernorCore {
     ).n;
     // A zero limit means detect only. Check for a safe destination before stopping anything.
     const atLimit = restarts >= s.stall_max_restarts;
+    const from = this.threadLane(id);
     const movedRecently = this.db.prepare(`SELECT 1 FROM recovery_attempts WHERE thread_id = ? AND failure = 'stall'
       AND action = 'restart' AND attempt > ? AND at >= ?`).get(id, s.stall_max_restarts, now - STALL_RESTART_WINDOW_MS);
-    // A silent turn restarts on another model of the preset, never the same one, unless someone pinned it or there is no preset to choose from.
-    const keeps = silent && (this.handState(id).pinned || !this.threadPreset(id));
-    const elsewhere = silent && !keeps;
-    const move = s.stall_max_restarts > 0 && from && (elsewhere ? !(atLimit && movedRecently) : atLimit && !movedRecently)
+    const move = atLimit && s.stall_max_restarts > 0 && !movedRecently && from
       ? await this.recoveryTarget(id, from, this.threadHost(id), priority, now, s, false) : null;
-    if (elsewhere && !move && !atLimit) return escalate(`not restarted: no other model of its preset has room; ${why}`);
     if (atLimit && !move) {
       return escalate(`not restarted: ${restarts} ${restarts === 1 ? 'restart' : 'restarts'} in the last 24 h (limit ${s.stall_max_restarts}); ${why}`);
     }
@@ -2701,7 +2691,6 @@ export class GovernorCore {
     if (this.manualStops.has(id) || this.lease(id)?.acquired_at !== lease.acquired_at || await this.port.threadStatus(id).catch(() => null) !== 'active') {
       return void done('superseded', 'the thread moved on');
     }
-    if (keeps) await this.tellParent(id, `${why}. Its model is pinned or it has no preset, so it is restarted on the same model. Check it, or start it on another lane.`, now, `early|${id}`, true);
     if (asked) this.stallStopRequests.set(asked, now);
     try {
       await this.port.stopThread(id);
@@ -2728,7 +2717,7 @@ export class GovernorCore {
       if (!(await this.applyRecoveryMove(id, from, priority, move, now))) return escalate(`stopped but could not move to ${laneName(move.target)}. ${why}`);
     }
     const n = restarts + 1;
-    const limit = move ? Math.max(n, s.stall_max_restarts) : s.stall_max_restarts;
+    const limit = move ? n : s.stall_max_restarts;
     let goal: string | null = null;
     try {
       goal = await this.port.threadGoal(id);
@@ -2765,16 +2754,6 @@ export class GovernorCore {
     const detail = `${why}; stopped it${move ? `, moved to ${laneName(move.target)}` : ''} and queued restart ${n} of ${limit}${asMessage ? ' as a message' : ''}${goal ? ', restating its goal' : ''}`;
     done('restart', `${detail}; ${turnNote}`, n);
     this.event('stall_restarted', { policy_id: policyId, thread_id: id, priority, detail: asked || asMessage ? detail : `${detail} (${turnNote})` });
-  }
-
-  /** Note a turn that answered nothing; a second one of the same model within two hours closes that model for new starts. */
-  private silentStall(lane: Lane, threadId: string, policyId: string | null, now: number): void {
-    const name = `${lane.provider}:${lane.model}`;
-    this.event('silent_stall', { policy_id: policyId, thread_id: threadId, detail: name });
-    const n = (this.db.prepare(`SELECT COUNT(*) AS n FROM governor_events WHERE kind = 'silent_stall' AND detail = ? AND at > ?`).get(name, now - SILENT_WINDOW_MS) as { n: number }).n;
-    if (n < 2) return;
-    const block = closeLane(this.db, 'silent', lane, null, lane.provider, now, (strikes) => now + silentPause(strikes));
-    if (block.since === now) this.event('lane_closed', { thread_id: threadId, detail: blockWords(block, this.machines) });
   }
 
   // ---------------------------------------------------------------- provider outages
@@ -2835,7 +2814,7 @@ export class GovernorCore {
 
   /** The thread starts (or moves) onto a half-open provider: it is the one try, unless another turn is. */
   private claimTrial(lane: Lane, host: string | null, threadId: string, now: number, s: GovernorSettings): void {
-    claimLane(this.db, lane, host, now, (strikes, kind) => (kind === 'silent' ? silentPause(strikes) : this.cooldownMs(strikes, s)));
+    claimLane(this.db, lane, host, now, (strikes) => this.cooldownMs(strikes, s));
     const { provider } = lane;
     const h = this.health(provider);
     if (!h || !this.halfOpen(h, now, s)) return;
@@ -2871,14 +2850,6 @@ export class GovernorCore {
     put.run(provider, 0, 0, now + cooldown, opened, why);
     const count = trial ? 'failed again after a pause' : `${failures} failures in a row`;
     this.event('provider_down', { detail: `${provider}: ${count} (${why}); its agent work moves or waits for ${duration(cooldown)}` });
-  }
-
-  /** A turn that ended without output, while a model is closed for answering nothing: it is no proof that the model works. */
-  private async answeredNothing(threadId: string, startedAt: number): Promise<boolean> {
-    if (!this.db.prepare(`SELECT 1 FROM lane_blocks WHERE kind = 'silent' LIMIT 1`).get()) return false;
-    const a = await this.port.turnActivity(threadId).catch(() => null);
-    // Unread, or not known (a page of echoes), is no proof either.
-    return !a || a.itemAt === undefined || a.itemAt === null || a.itemAt < startedAt;
   }
 
   /** A turn on the thread's provider ended normally: the provider works. */
@@ -3757,9 +3728,7 @@ export class GovernorCore {
       slackUsed: t ? t.allowance - t.slack : null,
       slackCommitted: t ? t.committed : null,
       slackAllowance: t ? t.allowance : null,
-      // Also when only the spare points or the forecast hold it: the use is still under the line then.
-      opensAt: t ? stepOpens(t, t.allowance - t.slack + t.committed + s.min_slack_pct) : null,
-      p1OpensAt: t ? stepOpens(t, t.allowance - t.slack + t.committed - s.pace_reserve_pct) : null,
+      opensAt: t ? t.opensAt : null,
       minSlack: s.min_slack_pct,
       intervalFactor: launchIntervalFactor(slack, s.min_slack_pct),
       exhausted: b.exhausted ?? null,

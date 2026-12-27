@@ -51,10 +51,6 @@ export interface PaceLine {
   opensAt: number | null;
   /** Days to the reset (at least 1, as in route_lead.py's score). */
   ttrDays: number;
-  /** When the window began, how long a step is and how much each step allows. */
-  start: number;
-  stepMs: number;
-  per: number;
 }
 
 /**
@@ -75,13 +71,7 @@ export function paceLine(usedPct: number, resetsAt: number, lengthMs: number | n
     const need = Math.floor(usedPct / per) + 1; // first step whose allowance is above what is used
     opensAt = need <= steps ? start + (need - 1) * stepMs : resetsAt;
   }
-  return { allowance, slack: allowance - usedPct, step, steps, opensAt, ttrDays: Math.max((resetsAt - now) / DAY, 1), start, stepMs, per };
-}
-
-/** When a later step first allows `need` percent: the start of that step, or the reset when no step does. */
-export function stepOpens(line: PaceLine, need: number): number {
-  const step = Math.ceil(need / line.per);
-  return step <= line.steps ? line.start + (step - 1) * line.stepMs : line.start + line.steps * line.stepMs;
+  return { allowance, slack: allowance - usedPct, step, steps, opensAt, ttrDays: Math.max((resetsAt - now) / DAY, 1) };
 }
 
 /**
