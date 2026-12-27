@@ -393,9 +393,16 @@ export function sdkPort(bb: RoomPluginApi, clock: Clock = systemClock, readRoom:
     },
     async listThreads(status) {
       if (!status) return bb.sdk.threads.list({ archived: false, sort: 'updated', limit: 500 });
-      // One page of failed subagents, newest first. The server sorts by 'updated' or 'created' only and has no 'beforeId', whatever the SDK types
-      // allow (asking for sort 'id' failed every pass on the live install, Dec 26).
-      return bb.sdk.threads.list({ archived: false, hasParent: true, includeHidden: true, status, sort: 'created', limit: 500, signal: AbortSignal.timeout(4000) });
+      // A busy fleet can have more than 500 newer, healthy threads.
+      const errors: ListedThread[] = [];
+      let beforeId: string | undefined;
+      for (;;) {
+        const page = await bb.sdk.threads.list({ archived: false, hasParent: true, includeHidden: true, status, sort: 'id', beforeId, limit: 500, signal: AbortSignal.timeout(4000) });
+        errors.push(...page);
+        const last = page.at(-1)?.id;
+        if (page.length < 500 || !last || last === beforeId) return errors;
+        beforeId = last;
+      }
     },
     async recoveryPending(threadId) {
       const signal = AbortSignal.timeout(4000);
