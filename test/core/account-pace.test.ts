@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { describe as describeChanges } from '../../src/core/changes.js';
 import { accountPace, accountPaceWords, getSettings, parseSettingValue, updateSettings } from '../../src/core/settings.js';
+import { quotaView } from '../../src/core/quota.js';
 import { input, setup } from '../helpers.js';
 
 const DAY = 86_400_000;
@@ -22,6 +23,25 @@ describe('account pace', () => {
     const held = await core.decide(worker('claude', 'claude-code'));
     expect(held).toMatchObject({ action: 'wait' });
     expect('reason' in held && held.reason).toContain('pace line');
+  });
+
+  it('ignores the weekly forecast with ahead on even when the global pace line is off', async () => {
+    const { core, cloud, clock, db, resetsAt } = await fleet(20);
+    updateSettings(db, { pace_line_enabled: false });
+    clock.advance(4 * 3_600_000);
+    cloud.quota.set('codex', { status: 'ok', windows: [{ label: '7d', usedPercent: 26, resetsAt }] });
+    await core.pollQuotas(clock.t, undefined, true);
+    const view = () => quotaView(db, 'codex', clock.t, getSettings(db));
+    expect(view().windows[0]!.projected).toBeGreaterThan(1.65);
+    expect(view().windows[0]).toMatchObject({ holdsP2: false, holdsP3: false });
+    expect((await core.decide(worker('ahead'))).action).toBe('proceed');
+    // Negative control: the same forecast still holds an account with no override.
+    updateSettings(db, { account_pace: {} });
+    clock.advance(5_000); // clear the ordinary launch interval before checking the forecast reason
+    expect(view().windows[0]).toMatchObject({ holdsP2: true, holdsP3: true });
+    const held = await core.decide(worker('global-off'));
+    expect(held.action).toBe('wait');
+    expect('reason' in held && held.reason).toMatch(/before it resets/);
   });
 
   it('keeps 20% at 80%, names the reset, and leaves P0 and interactive turns with line-off behavior', async () => {
