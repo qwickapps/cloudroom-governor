@@ -1,0 +1,3 @@
+
+/* Temporary visual-gate proof. Never merge. */
+button:focus-visible { outline: 4px solid rebeccapurple; }

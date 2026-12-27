@@ -2240,6 +2240,3 @@
 .op[data-layout='phone'] .op-stale {
   padding: 6px 14px;
 }
-
-/* Temporary visual-gate proof. Never merge. */
-button:focus-visible { outline: 4px solid rebeccapurple; }
