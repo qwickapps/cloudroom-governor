@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.2.6
+
+- Each account can be let run ahead of its daily pace with a share kept for emergencies, set from the command line. A conversation too big for a model goes to one that takes it, or the parent is told once. A computer that is off is reported once a day.
+
 ## 1.2.5
 
 - The feedback picture is kept only when what was shared is this Optimus tab, and pointing at an element never copies a label or a name.

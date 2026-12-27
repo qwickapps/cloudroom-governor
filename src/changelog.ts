@@ -6,6 +6,17 @@ export const CHANGELOG: Changelog = {
   "plugin": "usage-governor",
   "entries": [
     {
+      "version": "1.2.6",
+      "date": "2026-12-27",
+      "highlights": [
+        {
+          "kind": "new",
+          "title": "Run an account ahead of its pace, and no conversation too big for its model",
+          "body": "Each account can be let run ahead of its daily pace with a share kept for emergencies, set from the command line. A conversation too big for a model goes to one that takes it, or the parent is told once. A computer that is off is reported once a day."
+        }
+      ]
+    },
+    {
       "version": "1.2.5",
       "date": "2026-12-27",
       "highlights": [
