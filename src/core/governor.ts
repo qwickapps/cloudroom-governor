@@ -2363,7 +2363,7 @@ export class GovernorCore {
       if (size > promptSize(this.db, f.threadId)) keepPromptSize(this.db, f.threadId, size);
       // A size only estimated, and tiny, says nothing about the model: the measurement is missing.
       const measured = refusedTokens(f.text) !== null || size >= 8_000;
-      if (measured && failedLane?.provider && failedLane.model) recordRefusal(this.db, { provider: failedLane.provider, model: failedLane.model }, size, refusedTokens(f.text) !== null);
+      if (measured && failedLane?.provider && failedLane.model) recordRefusal(this.db, { provider: failedLane.provider, model: failedLane.model }, size, refusedTokens(f.text) !== null, this.contextLimits.get(f.threadId)?.get(`${failedLane.provider}:${failedLane.model}`));
     }
     const done = (action: string, detail: string, dueAt: number | null = null) =>
       this.db.prepare(`UPDATE recovery_attempts SET action = ?, detail = ?, due_at = ? WHERE request_id = ?`).run(action, detail, dueAt, f.requestId);

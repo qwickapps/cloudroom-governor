@@ -29,10 +29,10 @@ export function keepPromptSize(db: DB, threadId: string, tokens: number): void {
 }
 
 /** The smallest refused input is an exclusive upper bound, even if a listing later grows. */
-export function recordRefusal(db: DB, lane: Lane, tokens: number, counted = false): void {
+export function recordRefusal(db: DB, lane: Lane, tokens: number, counted = false, scoped?: number): void {
   if (!lane.model || !Number.isFinite(tokens) || tokens <= 0) return;
   // A listed size is lowered only by a count the provider gave, and near it: our own estimate, or one odd refusal, never cripples a model.
-  const listed = listedLimit(db, lane, lane.model);
+  const listed = listedLimit(db, lane, lane.model, scoped); // `scoped`: the size only the thread's machine lists
   if (listed !== null && (!counted || tokens < listed / 2)) return;
   keepSize(db, factKey(lane), Math.min(sizeFact(db, factKey(lane)) ?? Infinity, tokens));
 }

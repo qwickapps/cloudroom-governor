@@ -17,6 +17,13 @@ describe('a refused prompt size', () => {
     expect(promptLimit(db, sonnet)).toBe(listed - 10_001);
   });
 
+  it('never lowers a size only the machine lists, by an estimate', () => {
+    const { db } = setup();
+    const lane = { provider: 'oc', model: 'machine-only' };
+    recordRefusal(db, lane, 200_000, false, 400_000);
+    expect(promptLimit(db, lane, 400_000)).toBe(400_000);
+  });
+
   it('is the limit of a model nobody lists', () => {
     const { db } = setup();
     const lane = { provider: 'oc', model: 'mystery' };
