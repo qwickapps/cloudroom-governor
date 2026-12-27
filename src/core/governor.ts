@@ -32,7 +32,7 @@ import {
 import type { DB } from './schema.js';
 import { catalogKnown, defaultModel, getPreset, listPresets, laneFits, presetLanes, presetNeeds, recordCatalog, type CatalogModel, type Preset } from './presets.js';
 import { effective, failureKind, HALF_LIFE_DAYS, MARGIN, MIN_EVIDENCE, recordCompleted, recordFailure, recordReport, statsFor, type ReportResult, type AutoLane, type SignalKind } from './auto.js';
-import { getSettings, updateSettings, type GovernorSettings } from './settings.js';
+import { accountPace, getSettings, updateSettings, type GovernorSettings } from './settings.js';
 import { markUsed, openReset } from './resets.js';
 import { accountWords, machineName, type MachineRef } from './machines.js';
 import { providerLabel } from './labels.js';
@@ -3283,7 +3283,7 @@ export class GovernorCore {
       const q = this.accountOf(policy, null);
       if (!q || accounts.get(q)?.reading.status !== 'ok') continue;
       const view = quotaView(this.db, q, now, s, policy);
-      const use = view.reset ? (view.utilization !== null && view.utilization >= policy.hard_stop_pct ? view.utilization : 0) : s.pace_line_enabled ? view.unpacedUtilization : view.utilization;
+      const use = view.reset ? (view.utilization !== null && view.utilization >= policy.hard_stop_pct ? view.utilization : 0) : accountPace(s, q).enabled ? view.unpacedUtilization : view.utilization;
       if (view.state === 'ok' && use !== null) stepBudgetLevel(this.db, policy, use, s);
     }
   }
@@ -3687,7 +3687,7 @@ export class GovernorCore {
       // the line plus the reserve); the fixed tier thresholds apply to the other windows. Without
       // this a weekly window at 70% on day 6 would hold P2 although the line allows 77%.
       // With a usage reset available, only the hard stop holds: the reset brings the quota back.
-      const thresholdUse = q.reset ? (q.utilization >= policy.hard_stop_pct ? q.utilization : 0) : s.pace_line_enabled ? (q.unpacedUtilization ?? 0) : q.utilization;
+      const thresholdUse = q.reset ? (q.utilization >= policy.hard_stop_pct ? q.utilization : 0) : accountPace(s, qp).enabled ? (q.unpacedUtilization ?? 0) : q.utilization;
       const utilization = Math.max(thresholdUse + inflight, q.reset ? 0 : levelFloor(this.db, policy));
       const peak = Math.max(q.utilization + inflight, utilization);
       const full = q.windows.filter((w) => w.applies && w.used >= s.p0_stop_pct).sort((x, y) => (y.resetsAt ?? Infinity) - (x.resetsAt ?? Infinity))[0];
@@ -3716,7 +3716,8 @@ export class GovernorCore {
     // turn) and what one more start would use (a turn), so a burst of starts can't run past the
     // line. The tightest window decides.
     let t: (NonNullable<QuotaView['tightest']> & { committed: number }) | null = null;
-    if (b.source === 'account' && s.pace_line_enabled && b.quota) {
+    const paceSettings = accountPace(s, b.quotaProvider ?? null);
+    if (b.source === 'account' && paceSettings.enabled && b.quota) {
       const turnMs = st?.avg_turn_ms ?? s.turn_estimate_ms;
       const held = this.reservedTurns(b.quotaProvider!, now);
       for (const w of b.quota.windows) {
@@ -3744,7 +3745,7 @@ export class GovernorCore {
       paceReason: b.paceReason,
       peak: b.peak ?? b.utilization,
       slack,
-      p1Slack: slack !== null ? slack + s.pace_reserve_pct : null,
+      p1Slack: slack !== null ? slack + paceSettings.keepPct : null,
       slackLabel: t ? `${b.quotaProvider} ${t.label}` : null,
       slackUsed: t ? t.allowance - t.slack : null,
       slackCommitted: t ? t.committed : null,
@@ -3755,6 +3756,12 @@ export class GovernorCore {
       intervalFactor: launchIntervalFactor(slack, s.min_slack_pct),
       exhausted: b.exhausted ?? null,
       dayCap,
+      ahead: b.source === 'account' && paceSettings.ahead,
+      emergencyReserve: b.source === 'account' && paceSettings.ahead && b.quota ? (() => {
+        const full = b.quota.windows.filter((w) => w.applies && w.used + (b.inflight ?? 0) >= 1 - paceSettings.keepPct / 100)
+          .sort((a, b) => (b.resetsAt ?? Infinity) - (a.resetsAt ?? Infinity))[0];
+        return full ? { reason: `${b.quotaProvider} ${full.label} window is at ${Math.round(full.used * 100)}%; keep ${paceSettings.keepPct}% for emergencies${full.resetsAt !== null ? `; resets at ${new Date(full.resetsAt).toISOString()}` : ''}`, until: full.resetsAt } : null;
+      })() : null,
       holdNew: s.hold_new_work,
       degraded: b.fallbackReason,
     };

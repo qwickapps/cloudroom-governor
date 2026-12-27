@@ -72,3 +72,10 @@ from the Optimus page or a terminal; those commands are refused from a thread.
 - When you think a change would help, `propose` it with a plain title and one sentence on the
   trade-off. It is forecast and waits on the Optimus page; only the user applies it, and every
   applied change can be undone from History. `ask` with a request in words also only proposes.
+
+Per-account pacing (CLI only):
+`room-cli usage-governor settings set account_pace '{"codex":{"ahead":true,"keep_pct":20},"claude-code":{"ahead":false,"keep_pct":10}}'`
+lets Codex run ahead of its pace line while keeping 20% of every window for emergencies;
+Claude follows its line with a 10% reserve. `keep_pct` must be a whole number from 0 to 50.
+`settings get account_pace` and `changes` describe these choices in plain words.
+Set `account_pace` to `{}` to restore global pacing for every account. Entries replace the whole map.

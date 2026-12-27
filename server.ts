@@ -45,7 +45,7 @@ import {
 } from './src/core/policies.js';
 import { migrationsFor } from './src/core/migration-order.js';
 import { type DB, seedPolicies, type SeedPolicy } from './src/core/schema.js';
-import { DEFAULT_SETTINGS, getSettings, parseSettingValue, SETTING_KEYS, SettingsError, updateSettings } from './src/core/settings.js';
+import { accountPaceWords, type GovernorSettings, DEFAULT_SETTINGS, getSettings, parseSettingValue, SETTING_KEYS, SettingsError, updateSettings } from './src/core/settings.js';
 import { snapshot } from './src/core/stats.js';
 import { PRIORITY_LABELS, ROLES, type Priority, type Role } from './src/core/types.js';
 
@@ -87,7 +87,7 @@ const policyPatchSchema = policySchema.partial().omit({ updated_at: true }).exte
 // Built from the defaults, so every setting is carried and editable.
 const settingsSchema = z.object(
   Object.fromEntries(
-    Object.entries(DEFAULT_SETTINGS).map(([k, v]) => [k, typeof v === 'boolean' ? z.boolean() : typeof v === 'number' ? z.number() : k === 'usage_resets' ? z.array(z.any()) : Array.isArray(v) ? z.array(z.string()) : z.string()]),
+    Object.entries(DEFAULT_SETTINGS).map(([k, v]) => [k, k === 'account_pace' ? z.record(z.string(), z.object({ ahead: z.boolean(), keep_pct: z.number().int().min(0).max(50) }).strict()) : typeof v === 'boolean' ? z.boolean() : typeof v === 'number' ? z.number() : k === 'usage_resets' ? z.array(z.any()) : Array.isArray(v) ? z.array(z.string()) : z.string()]),
   ) as unknown as Record<keyof typeof DEFAULT_SETTINGS, z.ZodTypeAny>,
 );
 
@@ -1849,7 +1849,8 @@ export function buildCli(bb: RoomPluginApi, core: GovernorCore, clock: Clock, ho
         positionals: [{ name: 'key', description: 'One setting (optional)' }] as const,
         run({ positionals }) {
           const s = getSettings(db) as unknown as Record<string, unknown>;
-          return json(positionals.key ? s[positionals.key] : s);
+          if (positionals.key === 'account_pace') return { exitCode: 0, stdout: `${accountPaceWords(s.account_pace as GovernorSettings['account_pace'])}\n` };
+          return json(positionals.key ? s[positionals.key] : { ...s, account_pace_words: accountPaceWords(s.account_pace as GovernorSettings['account_pace']) });
         },
       }),
       'settings set': cliCommand({

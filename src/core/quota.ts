@@ -2,7 +2,7 @@ import { paceLine, windowLength, windowLengthMs, type PaceLine } from './pace.js
 import { utcWhen } from './admission.js';
 import { globMatch } from './policies.js';
 import type { DB } from './schema.js';
-import type { GovernorSettings } from './settings.js';
+import { accountPace, type GovernorSettings } from './settings.js';
 import type { ModelPolicy, Priority } from './types.js';
 import { openReset, type UsageReset } from './resets.js';
 
@@ -378,6 +378,7 @@ export function threadDayBurn(db: DB, threadId: string, provider: string, now: n
  * window counts.
  */
 export function quotaView(db: DB, provider: string, now: number, s: GovernorSettings, policy?: ModelPolicy): QuotaView {
+  const paceSettings = accountPace(s, provider);
   const state = db.prepare(`SELECT * FROM quota_state WHERE provider = ?`).get(provider) as
     | { status: string; observed_at: number; error: string | null }
     | undefined;
@@ -409,10 +410,10 @@ export function quotaView(db: DB, provider: string, now: number, s: GovernorSett
       const used = clamp01(r.accepted_pct! / 100);
       const perMs = r.rate_per_min !== null ? r.rate_per_min / 100 / 60_000 : null;
       const lengthMs = windowLength(r.label, r.accepted_resets_at, r.model);
-      const pace = r.accepted_resets_at !== null && !view.reset ? paceLine(r.accepted_pct!, r.accepted_resets_at, lengthMs, now, s.pace_reserve_pct) : null;
+      const pace = r.accepted_resets_at !== null && !view.reset ? paceLine(r.accepted_pct!, r.accepted_resets_at, lengthMs, now, paceSettings.keepPct) : null;
       // A window of days is guarded by its pace line: stretching a few hours' burn over days held work
       // at half the allowed use. Short windows keep the projection hold, which stops a burst there.
-      const projectionHolds = !view.reset && !(s.pace_line_enabled && pace && lengthMs !== null && lengthMs >= 2 * DAY);
+      const projectionHolds = !paceSettings.ahead && !view.reset && !(paceSettings.enabled && pace && lengthMs !== null && lengthMs >= 2 * DAY);
       return {
         lengthMs,
         pace,

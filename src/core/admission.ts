@@ -46,6 +46,9 @@ export interface ModelLoad {
   exhausted?: { reason: string; until: number | null } | null;
   /** The account's daily cap is reached: P2/P3 wait until the day ends. */
   dayCap?: { reason: string; until: number } | null;
+  /** An account running ahead keeps this reserve for P0 and interactive turns. */
+  ahead?: boolean;
+  emergencyReserve?: { reason: string; until: number | null } | null;
   /** The operator's hold on new work. */
   holdNew?: boolean;
   /** Set when the budget fell back to tokens because account usage can't be read; shown with budget holds. */
@@ -61,6 +64,8 @@ export const CAPACITY_HOLDS: readonly HoldKind[] = ['rate_limit', 'exhausted', '
 export interface Admission {
   /** A P0 thread could start now. */
   p0: boolean;
+  /** Running ahead does not let interactive work spend the shared reserve. */
+  p1?: false;
   /** Why P0 can't start (null when it can). */
   p0Kind: HoldKind | null;
   /** Least important tier (highest number) a non-P0 thread may start at now; -1 = none. */
@@ -89,6 +94,7 @@ export interface Admission {
 export function admit(policy: ModelPolicy, load: ModelLoad, now = 0): Admission {
   const held = (kind: HoldKind, reason: string, retryInMs: number | null, p0: boolean, p0Kind: HoldKind | null = null, max: Priority | -1 = -1): Admission => ({
     p0,
+    ...(load.ahead && load.utilization >= 1 - policy.reserved_budget_pct ? { p1: false as const } : {}),
     p0Kind: p0 ? null : p0Kind ?? kind,
     maxNonP0Priority: max,
     holdReason: reason,
@@ -122,6 +128,9 @@ export function admit(policy: ModelPolicy, load: ModelLoad, now = 0): Admission 
     budgetReason = `P3 held at ${pct(load.utilization)} of the budget`;
   }
 
+  // Per-account ahead work uses its own emergency reserve rather than fixed P2/P3 thresholds.
+  if (load.ahead) { byBudget = 3; budgetReason = null; }
+
   const sharedCap = policy.max_concurrent - policy.reserved_slots;
   const nonP0Active = load.active - load.activeP0;
   if (free <= 0) return held('slots', `${load.active} of ${policy.max_concurrent} threads running`, null, p0, p0Kind);
@@ -141,6 +150,7 @@ export function admit(policy: ModelPolicy, load: ModelLoad, now = 0): Admission 
   const tighten = (tier: Priority, k: HoldKind, why: string, retryMs: number | null) => {
     if (tier < st.max) Object.assign(st, { max: tier, kind: k, reason: why, retry: retryMs });
   };
+  if (load.emergencyReserve) tighten(1, 'pace', load.emergencyReserve.reason, load.emergencyReserve.until !== null ? Math.max(1000, load.emergencyReserve.until - now) : null);
   if (load.dayCap) tighten(1, 'day_cap', load.dayCap.reason, Math.max(1000, load.dayCap.until - now));
   const minSlack = load.minSlack ?? 0;
   if (load.slack !== null && load.slack !== undefined && load.slack < minSlack) {
@@ -164,7 +174,7 @@ export function admit(policy: ModelPolicy, load: ModelLoad, now = 0): Admission 
     const left = Math.ceil(interval - load.msSinceLastLaunch);
     return held('interval', `pacing launches${(load.intervalFactor ?? 1) > 1 ? ` (${round1(load.intervalFactor!)}x slower near the pace line)` : ''}; next start in ${secs(left)}`, left, p0, p0Kind);
   }
-  return { p0, p0Kind, maxNonP0Priority: st.max, holdReason: st.reason, kind: st.kind, retryInMs: st.retry };
+  return { p0, p0Kind, ...(load.ahead && load.utilization >= 1 - policy.reserved_budget_pct ? { p1: false as const } : {}), maxNonP0Priority: st.max, holdReason: st.reason, kind: st.kind, retryInMs: st.retry };
 }
 
 /**
@@ -181,7 +191,7 @@ export function slotRoom(policy: ModelPolicy, load: ModelLoad): { free: number; 
 
 /** Whether a thread of this priority may start under this admission. */
 export function allows(adm: Admission, priority: Priority): boolean {
-  return priority === 0 ? adm.p0 : adm.maxNonP0Priority >= priority;
+  return priority === 0 ? adm.p0 : (priority !== 1 || adm.p1 !== false) && adm.maxNonP0Priority >= priority;
 }
 
 /** The kind of hold that stops this priority (null when it may start). */

@@ -80,6 +80,8 @@ export interface GovernorSettings {
   turn_estimate_ms: number;
   /** Hold P2/P3 to each account window's stepped pace line, and slow starts as slack shrinks. */
   pace_line_enabled: boolean;
+  /** Per-account overrides. Missing accounts keep the global pace settings. */
+  account_pace: Record<string, { ahead: boolean; keep_pct: number }>;
   /** Points of each window kept back from the pace line until the window's end (route_lead RESERVE). */
   pace_reserve_pct: number;
   /** While an account has a usage reset available (usage_resets), don't pace it: let work use it up. */
@@ -192,6 +194,7 @@ export const DEFAULT_SETTINGS: GovernorSettings = {
   inflight_reserve: 0.02,
   turn_estimate_ms: 600_000,
   pace_line_enabled: true,
+  account_pace: {},
   pace_reserve_pct: 10,
   use_resets: true,
   room_guard: true,
@@ -272,6 +275,15 @@ const VALIDATORS: Record<keyof GovernorSettings, Validator> = {
   inflight_reserve: isFrac,
   turn_estimate_ms: isInt(10_000),
   pace_line_enabled: isBool,
+  account_pace: (v) => {
+    if (!v || typeof v !== 'object' || Array.isArray(v)) return 'must be an object of account pace settings';
+    for (const [account, entry] of Object.entries(v)) {
+      if (!/^[a-z0-9][a-z0-9._@:-]*$/i.test(account) || !entry || typeof entry !== 'object' || Array.isArray(entry)) return 'must map account ids to { ahead, keep_pct }';
+      const e = entry as Record<string, unknown>;
+      if (Object.keys(e).some((k) => k !== 'ahead' && k !== 'keep_pct') || isBool(e.ahead) || isInt(0, 50)(e.keep_pct)) return `${account}: ahead must be true or false and keep_pct a whole number from 0 to 50`;
+    }
+    return null;
+  },
   pace_reserve_pct: isInt(0, 50),
   use_resets: isBool,
   room_guard: isBool,
@@ -366,10 +378,23 @@ export function parseSettingValue(key: string, raw: string): unknown {
     if (/^(false|0|no|off)$/i.test(raw)) return false;
     return raw;
   }
+  if (key === 'account_pace') {
+    try { return JSON.parse(raw) as unknown; } catch { throw new SettingsError('account_pace must be valid JSON'); }
+  }
   if (Array.isArray(def)) {
     const t = raw.trim();
     if (t.startsWith('[')) return JSON.parse(t) as unknown;
     return t === '' ? [] : t.split(',').map((s) => s.trim());
   }
   return raw;
+}
+
+/** Resolve an account's pace without changing the behavior of accounts with no override. */
+export function accountPace(s: GovernorSettings, account: string | null): { enabled: boolean; keepPct: number; ahead: boolean } {
+  const entry = account && Object.hasOwn(s.account_pace, account) ? s.account_pace[account] : undefined;
+  return entry ? { enabled: !entry.ahead, keepPct: entry.keep_pct, ahead: entry.ahead } : { enabled: s.pace_line_enabled, keepPct: s.pace_reserve_pct, ahead: false };
+}
+
+export function accountPaceWords(value: GovernorSettings['account_pace']): string {
+  return Object.entries(value).map(([account, pace]) => `${account}: ${pace.ahead ? 'may run ahead of the pace' : 'follows the pace line'}; keep ${pace.keep_pct}% for emergencies`).join('; ') || 'all accounts use the global pace settings';
 }

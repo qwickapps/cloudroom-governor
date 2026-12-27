@@ -233,6 +233,7 @@ function GlobalForm({ settings, onSaved }: { settings: GovernorSettings; onSaved
     const form = new FormData(e.currentTarget);
     const out: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(settings)) {
+      if (k === 'account_pace') continue; // CLI-only until the account settings design is approved.
       if (typeof v === 'boolean') out[k] = form.get(k) === 'on';
       else if (typeof v === 'number') out[k] = Number(form.get(k));
       else if (Array.isArray(v))
@@ -256,7 +257,7 @@ function GlobalForm({ settings, onSaved }: { settings: GovernorSettings; onSaved
     <form onSubmit={(e) => void submit(e)} className="op-stack" data-form="global-settings">
       {[
         ...SETTING_GROUPS,
-        ['Everything else', (Object.keys(SETTING_LABELS) as (keyof GovernorSettings)[]).filter((k) => k !== 'usage_resets' && !SETTING_GROUPS.some(([, ks]) => ks.includes(k)))] as [
+        ['Everything else', (Object.keys(SETTING_LABELS) as (keyof GovernorSettings)[]).filter((k) => k !== 'account_pace' && k !== 'usage_resets' && !SETTING_GROUPS.some(([, ks]) => ks.includes(k)))] as [
           string,
           (keyof GovernorSettings)[],
         ],
