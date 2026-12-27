@@ -1,45 +1,12 @@
-import { useState } from 'react';
-import { modelLabel, PRIORITY_HELP, PRIORITY_NAMES, providerLabel } from '../core/labels.js';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { modelLabel, providerLabel } from '../core/labels.js';
 import { sourceLabel, sourceOf } from '../core/upstreams.js';
-import { ModelPicker, modelName, type CatalogRow, type ProviderRow } from './ModelPicker.js';
-import type { Preset } from '../core/presets.js';
+import type { Preset, PresetInput } from '../core/presets.js';
 import type { GovernorSettings } from '../core/settings.js';
-import type { StatusSnapshot } from '../core/stats.js';
-import type { Priority } from '../core/types.js';
-import { count } from './format.js';
-import { availabilityWords, useMachines } from './Machines.js';
-import type { MachineCatalog } from '../core/machines.js';
-import { sourceOf as laneSource } from '../core/upstreams.js';
-import { Card, ErrorNote, Loading, Pill, useGov, useLive } from './shared.js';
-import { AutoPresets, CatalogGrades } from './AutoPresets.js';
+import { modelName, type CatalogRow } from './ModelPicker.js';
+import { ErrorNote, Pill, useGov, useLive } from './shared.js';
+import { useDialogContainment } from './dialog.js';
 
-interface LaneDetail {
-  lane: { provider: string; model: string | null };
-  preset: string;
-  stepDown: boolean;
-  usable: boolean;
-  why: string | null;
-  kind: string;
-  room: boolean;
-}
-type PresetRow = Preset & { lanes_detail: LaneDetail[] };
-
-const EFFORTS = ['low', 'medium', 'high', 'xhigh'] as const;
-
-function laneState(d: LaneDetail): { text: string; tone: 'ok' | 'warn' | 'bad' | 'accent' } {
-  if (!d.usable) {
-    if (/was removed/.test(d.why ?? '')) return { text: 'Removed', tone: 'bad' };
-    return /not ready/.test(d.why ?? '') ? { text: 'Not ready', tone: 'warn' } : { text: "Can't use", tone: 'bad' };
-  }
-  if (d.kind === 'local') return { text: d.room ? 'Local, has room' : 'Local, busy', tone: 'accent' };
-  if (d.kind === 'free') return { text: d.room ? 'Free, has room' : 'Free, busy', tone: 'accent' };
-  return d.room ? { text: 'Has room', tone: 'ok' } : { text: 'Pacing', tone: 'warn' };
-}
-
-/**
- * A lane's name from the catalog, and where it runs. The harness is said once, in "where", so a
- * catalog name that repeats it ("OpenCode Flash Free" on OpenCode) drops it.
- */
 export function laneWords(lane: { provider: string; model: string | null }, names: Map<string, CatalogRow>): { name: string; where: string } {
   const row = lane.model ? names.get(`${lane.provider}:${lane.model}`) : undefined;
   let name = row ? modelName(row) : lane.model ? modelLabel(lane.model) : `${providerLabel(lane.provider)}'s default model`;
@@ -52,401 +19,195 @@ export function laneWords(lane: { provider: string; model: string | null }, name
   return { name, where };
 }
 
-/** Plain words for why a lane can't be used, and the need it lacks, if that is the reason. */
-function whyWords(why: string | null): { text: string; need: string | null } {
-  if (!why) return { text: '', need: null };
-  const need = why.match(/is not known to have (.+)$/)?.[1] ?? null;
-  if (need)
-    return { text: `Its list doesn't say it has ${need.replace('long_context', 'a long context').replace('vision', 'image input')}.`, need: need.split(' and ')[0]!.trim() };
-  if (/was removed/.test(why))
-    return { text: `${providerLabel(why.replace(/ was removed.*$/, ''))} isn't in Cloudroom any more. Edit the preset to pick another harness.`, need: null };
-  if (/not ready/.test(why)) return { text: `${why.replace(/ is not ready$/, '')} isn't ready on Cloudroom right now.`.replace(/^acp-/, ''), need: null };
-  if (/not in .*model list/.test(why)) return { text: "It isn't in its provider's model list any more.", need: null };
-  if (/account is unknown/.test(why)) return { text: "Where its models are spent isn't set. Set it in Settings, Model sources.", need: null };
-  return { text: why, need: null };
+interface Detail {
+  lane: { provider: string; model: string | null };
+  usable: boolean; room: boolean; stepDown: boolean; why: string | null;
+}
+export type PresetRow = Preset & { lanes_detail: Detail[]; thread_count: number; protected_preset: boolean; referenced_by: string[] };
+type Catalog = { models: CatalogRow[]; ready: string[] };
+const keyOf = (l: Detail['lane']) => `${l.provider}${l.model ? `:${l.model}` : ''}`;
+const parse = (s: string): Detail['lane'] => { const i = s.indexOf(':'); return i < 0 ? { provider: s, model: null } : { provider: s.slice(0, i), model: s.slice(i + 1) }; };
+const split = (s: string) => s.split(',').map((x) => x.trim()).filter(Boolean);
+const TEMPLATES = [
+  ['Scientist', 'super-smart', 'Design & hard problems'], ['Engineer', 'smart', 'Coding & review'],
+  ['Builder', 'average', 'Build & test'], ['Worker', 'lightweight', 'Docs & routine tasks'],
+  ['Leader', 'smart', 'Coordinate projects'], ['Director', 'super-smart', 'Oversee the fleet'], ['Empty', '', ''],
+] as const;
+
+/** Shared native dialog: a full screen editor / desktop drawer, or a bottom sheet. */
+export function PresetDialog({ title, close, children, footer, panel = false, busy = false, action }: {
+  title: string; close: () => void; children: ReactNode; footer?: ReactNode; panel?: boolean; busy?: boolean; action?: ReactNode;
+}) {
+  const ref = useRef<HTMLDialogElement>(null);
+  const contain = useDialogContainment(ref, true, close, busy);
+  useEffect(() => {
+    const previous = document.activeElement as HTMLElement | null;
+    ref.current?.showModal();
+    return () => { ref.current?.close(); previous?.focus(); };
+  }, []);
+  return <dialog ref={ref} className={`op-dialog op-preset-dialog ${panel ? 'op-preset-panel' : 'op-preset-sheet'}`} aria-label={title} {...contain}>
+    <header className="op-preset-dialog-head">{panel && <button type="button" className="op-link" aria-label="Back" disabled={busy} onClick={close}>‹</button>}<h2>{title}</h2>{action}</header>
+    <div className="op-preset-dialog-body">{children}</div>
+    {footer && <footer className="op-preset-dialog-foot">{footer}</footer>}
+  </dialog>;
 }
 
-function parseLane(s: string): { provider: string; model: string | null } {
-  const i = s.indexOf(':');
-  return i < 0 ? { provider: s, model: null } : { provider: s.slice(0, i), model: s.slice(i + 1) };
-}
-
-/** One machine's models as the picker's rows, from that machine's own catalog. */
-function machineModels(m: MachineCatalog): { models: CatalogRow[]; providers: ProviderRow[]; ready: string[] } {
-  const models: CatalogRow[] = m.providers.flatMap((p) =>
-    p.models
-      .filter((x) => !x.selectedOnly)
-      .map((x) => ({ provider: p.id, model: x.model, in_catalog: 1, vision: null, context_window: null, tags: '', display_name: x.displayName, is_default: x.isDefault ? 1 : 0, source: laneSource(p.id, x.model) })),
-  );
-  const providers: ProviderRow[] = m.providers.map((p) => ({ id: p.id, name: p.name, logoUrl: null, pluginId: null }));
-  return { models, providers, ready: m.providers.filter((p) => p.available && !p.error).map((p) => p.id) };
-}
-
-/** Which machine the page checks lanes against: null is every machine, as before. */
-function MachineChoice({ machines, value, onChange }: { machines: MachineCatalog[]; value: string | null; onChange: (id: string | null) => void }) {
-  if (!machines.length) return null;
-  return (
-    <div className="op-inline" style={{ alignItems: 'center' }}>
-      <span className="op-label" id="op-preset-machine">
-        Check models on
-      </span>
-      <div className="op-machines" role="group" aria-labelledby="op-preset-machine">
-        <button type="button" aria-pressed={value === null} onClick={() => onChange(null)}>
-          All machines
-        </button>
-        {machines.map((m) => (
-          <button key={m.id} type="button" aria-pressed={value === m.id} onClick={() => onChange(m.id)}>
-            {m.name}
-          </button>
-        ))}
-      </div>
-    </div>
-  );
+function Choices({ items, value, choose, label, disabled = false }: { items: { id: string; name: string }[]; value: string; choose: (v: string) => void; label: string; disabled?: boolean }) {
+  return <div className="op-preset-choices" role="group" aria-label={label}>{items.map((p) => <label key={p.id} className={value === p.id ? 'selected' : ''}><input type="radio" name={label} disabled={disabled} checked={value === p.id} onChange={() => choose(p.id)} />{p.name}</label>)}</div>;
 }
 
 export function Presets() {
   const rpc = useGov();
-  const presets = useLive(async () => ((await rpc.call('presets.list', null)) as { presets: PresetRow[] }).presets, [rpc], 15_000, 'presets.rows');
-  const catalog = useLive(async () => ((await rpc.call('models.list', null)) as { models: CatalogRow[] }).models, [rpc], 60_000, 'models.rows');
-  const names = new Map((catalog.data ?? []).map((m) => [`${m.provider}:${m.model}`, m]));
-  const tag = async (d: LaneDetail, need: string) => {
-    if (!d.lane.model) return;
-    const row = names.get(`${d.lane.provider}:${d.lane.model}`);
-    const tags = [
-      ...new Set([
-        ...(row?.tags ?? '')
-          .split(',')
-          .map((t) => t.trim())
-          .filter(Boolean),
-        need,
-      ]),
-    ];
-    await rpc.call('models.tag', { provider: d.lane.provider, model: d.lane.model, tags });
-    presets.reload();
-    catalog.reload();
-  };
-  const status = useLive(async () => (await rpc.call('status', null)) as StatusSnapshot, [rpc], 30_000, 'status');
+  const rows = useLive(async () => ((await rpc.call('presets.list', null)) as { presets: PresetRow[] }).presets, [rpc], 15_000, 'presets.rows');
+  const catalog = useLive(async () => (await rpc.call('models.list', null)) as Catalog, [rpc], 60_000, 'models.lists');
   const settings = useLive(async () => ((await rpc.call('settings.get', null)) as { settings: GovernorSettings }).settings, [rpc], 0, 'settings');
-  const [editing, setEditing] = useState<string | null>(null);
+  const [editor, setEditor] = useState<PresetRow | 'new' | null>(null);
+  const [defaultOpen, setDefaultOpen] = useState(false);
+  const [defaultChoice, setDefaultChoice] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [note, setNote] = useState('');
   const [error, setError] = useState<string | null>(null);
-  const machines = useMachines();
-  const [machineId, setMachineId] = useState<string | null>(null);
-  const machineList = machines.data?.machines ?? [];
-  const machine = machineList.find((m) => m.id === machineId) ?? null;
-
-  if (!presets.data) return <main className="op-main">{presets.error ? <ErrorNote error={presets.error} /> : <Loading lines={6} />}</main>;
-  const threads = [...(status.data?.running ?? []), ...(status.data?.waiting ?? [])];
-  const using = (id: string) => threads.filter((t) => t.preset === id).length;
-  const setDefault = async (v: string) => {
-    setError(null);
-    const r = (await rpc.call('settings.update', { default_preset: v })) as { ok: boolean; error: string | null };
-    if (!r.ok) setError(r.error);
-    settings.reload();
+  const names = new Map((catalog.data?.models ?? []).map((m) => [`${m.provider}:${m.model}`, m]));
+  const defaultId = settings.data?.default_preset ?? '';
+  const setDefault = async (id: string) => {
+    setDefaultChoice(id);
+    setBusy(true); setError(null);
+    try {
+      const r = await rpc.call('settings.update', { default_preset: id });
+      if (!r.ok) throw new Error(r.error ?? 'Try again');
+      settings.reload(); setDefaultOpen(false); setNote('Saved. New threads use this choice.');
+    } catch (e) {
+      setDefaultChoice(defaultId);
+      setError(`Not saved: ${e instanceof Error ? e.message : String(e)}`);
+    } finally { setBusy(false); }
   };
-
-  return (
-    <main className="op-main" data-testid="optimus-presets">
-      <div className="op-between" style={{ alignItems: 'flex-end' }}>
-        <div className="op-stack" style={{ maxWidth: 720 }}>
-          <h1 className="op-h1-sm">Presets</h1>
-          <p className="op-lead">
-            A preset says how capable a thread's model must be. Optimus runs it on the first model in the list that has room, and never drops below the preset. A model someone
-            picks by hand always wins.
-          </p>
-        </div>
-        <button type="button" className="op-btn op-btn-primary" onClick={() => setEditing('+new')}>
-          Add a preset
-        </button>
-      </div>
-      <ErrorNote error={error} />
-      <MachineChoice machines={machineList} value={machine?.id ?? null} onChange={setMachineId} />
-      <Card className="op-inline" label="op-def-h">
-        <label id="op-def-h" htmlFor="op-def" className="op-label">
-          Preset for new threads
-        </label>
-        <select id="op-def" className="op-select" value={settings.data?.default_preset ?? ''} onChange={(e) => void setDefault(e.target.value)}>
-          <option value="">None: a new thread keeps the model it was given</option>
-          {presets.data.map((p) => (
-            <option key={p.id} value={p.id}>
-              {p.name}
-            </option>
-          ))}
-        </select>
-      </Card>
-
-      {editing === '+new' && <PresetEditor preset={null} all={presets.data} machine={machine} onClose={() => setEditing(null)} onSaved={() => (setEditing(null), presets.reload())} />}
-
-      <div className="op-preset-grid">
-        {presets.data.map((p) =>
-          editing === p.id ? (
-            <div key={p.id} style={{ gridColumn: '1 / -1' }}>
-              <PresetEditor preset={p} all={presets.data!} machine={machine} onClose={() => setEditing(null)} onSaved={() => (setEditing(null), presets.reload())} />
-            </div>
-          ) : (
-            <article key={p.id} className="op-card op-stack" aria-labelledby={`op-p-${p.id}`}>
-              <div className="op-between">
-                <h2 id={`op-p-${p.id}`} className="op-h2">
-                  {p.name}
-                </h2>
-                <button type="button" className="op-link" onClick={() => setEditing(p.id)}>
-                  Edit
-                </button>
-              </div>
-              {p.description && <p className="op-small">{p.description}</p>}
-              <ol className="op-lanes">
-                {p.lanes_detail
-                  .filter((d) => !d.stepDown)
-                  .map((d) => {
-                    const st = laneState(d);
-                    const w = laneWords(d.lane, names);
-                    const why = d.usable ? null : whyWords(d.why);
-                    return (
-                      <li key={`${d.lane.provider}:${d.lane.model}`} className="op-lane op-lane-card">
-                        <span className="op-lane-title">{w.name}</span>
-                        <span className="op-lane-foot">
-                          <span className="op-lane-where">{w.where}</span>
-                          <Pill tone={st.tone}>{st.text}</Pill>
-                        </span>
-                        {why?.text && <span className="op-lane-why op-tone-bad">{why.text}</span>}
-                        {machine && <span className="op-lane-why">On {machine.name}: {availabilityWords(machineList, machine, d.lane).text}</span>}
-                        {why?.need && (
-                          <button type="button" className="op-link op-lane-fix" onClick={() => void tag(d, why.need!)}>
-                            Mark it as having {why.need === 'long_context' ? 'a long context' : why.need === 'vision' ? 'image input' : why.need}
-                          </button>
-                        )}
-                      </li>
-                    );
-                  })}
-                {p.lanes_detail.length === 0 && <li className="op-small">No models yet. Edit to add some.</li>}
-              </ol>
-              <div className="op-muted">
-                {count(using(p.id), 'thread')} now
-                {p.effort ? ` · ${p.effort} effort` : ''}
-                {p.needs ? ` · needs ${p.needs}` : ''}
-                {p.step_down ? ` · may step down to ${presets.data!.find((x) => x.id === p.step_down)?.name ?? p.step_down}` : ''}
-              </div>
-            </article>
-          ),
-        )}
-      </div>
-
-      <Card className="op-stack" label="op-prio-h">
-        <h2 id="op-prio-h" className="op-h2">
-          Priority is separate
-        </h2>
-        <p className="op-small" style={{ maxWidth: 720 }}>
-          Priority decides who starts first when an account is busy. The preset decides which models a thread may use. A Lightweight thread can be urgent, and a Super Smart one can
-          wait its turn.
-        </p>
-        <div className="op-options" role="list" aria-label="Priority levels">
-          {([0, 1, 2, 3] as Priority[]).map((p) => (
-            <div key={p} className="op-option" role="listitem">
-              <span className="op-h3">{PRIORITY_NAMES[p]}</span>
-              <span className="op-small">{PRIORITY_HELP[p]}</span>
-            </div>
-          ))}
-        </div>
-      </Card>
-      <AutoPresets />
-      <CatalogGrades />
-    </main>
-  );
+  return <main className="op-main op-presets-page" data-testid="optimus-presets">
+    <div className="op-between"><h1 className="op-h1-sm">Presets</h1><button type="button" className="op-btn op-btn-primary" onClick={() => setEditor('new')}><span aria-hidden="true">+</span> Add preset</button></div>
+    <p className="op-small">A preset is a list of models for one kind of work. Optimus uses the first one that is ready.</p>
+    <div className="op-preset-default">New threads use: <strong>{rows.data?.find((p) => p.id === defaultId)?.name ?? 'their own model'}</strong><button type="button" className="op-link" disabled={!settings.data} onClick={() => { setDefaultChoice(defaultId); setError(null); setNote(''); setDefaultOpen(true); }}>Change</button></div>
+    <ErrorNote error={defaultOpen ? null : error} />
+    {note && <p role="status" className="op-preset-saved">{note}</p>}
+    {!rows.data ? rows.error ? <div className="op-card"><p>Couldn't load presets.</p><button type="button" className="op-btn" onClick={rows.reload}>Try again</button></div> : <p role="status">Loading presets…</p> : rows.data.length === 0 ? <p className="op-card">No presets yet. Add one to choose models by kind of work.</p> :
+      <div className="op-preset-list">{rows.data.map((p) => {
+        const ready = p.lanes_detail.find((d) => d.usable && d.room);
+        return <button type="button" key={p.id} className="op-preset-summary" onClick={() => { setEditor(p); setNote(''); }}>
+          <span className="op-preset-name"><strong>{p.name}</strong><span>{p.description}</span></span>
+          <span className={`op-preset-now ${ready ? 'is-ready' : ''}`}>Now: {ready ? laneWords(ready.lane, names).name : 'none ready, work waits'}</span>
+          <span className="op-preset-mode"><Pill tone={p.mode === 'auto' ? 'accent' : 'quiet'}>{p.mode === 'auto' ? 'Automatic' : 'Custom'}</Pill></span>
+          <span className="op-preset-count">{p.thread_count} threads</span><span className="op-preset-chevron" aria-hidden="true">›</span>
+        </button>;
+      })}</div>}
+    {editor && <PresetEditor preset={editor === 'new' ? null : editor} all={rows.data ?? []} catalog={catalog.data} defaultId={defaultId} close={() => setEditor(null)} saved={(text) => { setEditor(null); setNote(text); rows.reload(); settings.reload(); }} />}
+    {defaultOpen && <PresetDialog title="New threads use" close={() => setDefaultOpen(false)} busy={busy} footer={<button type="button" className="op-btn" disabled={busy} onClick={() => setDefaultOpen(false)}>Cancel</button>}>
+      <ErrorNote error={error} /><Choices label="New threads use" items={[{ id: '', name: 'Their own model' }, ...(rows.data ?? [])]} value={defaultChoice} disabled={busy} choose={(id) => { if (!busy) void setDefault(id); }} /><p className="op-small">Choose one to apply it to new threads only.</p>
+    </PresetDialog>}
+  </main>;
 }
 
-function PresetEditor({ preset, all, machine, onClose, onSaved }: { preset: PresetRow | null; all: PresetRow[]; machine: MachineCatalog | null; onClose: () => void; onSaved: () => void }) {
+function PresetEditor({ preset, all, catalog, defaultId, close, saved }: { preset: PresetRow | null; all: PresetRow[]; catalog: Catalog | null; defaultId: string; close: () => void; saved: (s: string) => void }) {
   const rpc = useGov();
-  const lists = useLive(async () => (await rpc.call('models.list', null)) as { models: CatalogRow[]; ready: string[]; providers?: ProviderRow[] }, [rpc], 0, 'models.lists');
-  // With a machine chosen, the picker lists that machine's own models (a gateway registered only there included).
-  const onMachine = machine ? machineModels(machine) : null;
-  const catalog = { data: onMachine ? [...onMachine.models, ...(lists.data?.models ?? []).filter((x) => !onMachine.models.some((y) => y.provider === x.provider && y.model === x.model))] : lists.data?.models };
-  const names = new Map((catalog.data ?? []).map((m) => [`${m.provider}:${m.model}`, m]));
-  const [picking, setPicking] = useState(false);
+  const initial = preset?.mode === 'auto' ? preset.lanes_detail.filter((d) => !d.stepDown).map((d) => keyOf(d.lane)) : split(preset?.lanes ?? '');
+  const [lanes, setLanes] = useState(initial);
+  const [mode, setMode] = useState<'auto' | 'manual'>(preset?.mode ?? 'auto');
   const [name, setName] = useState(preset?.name ?? '');
-  const [description, setDescription] = useState(preset?.description ?? '');
-  const [lanes, setLanes] = useState<string[]>(
-    (preset?.lanes ?? '')
-      .split(',')
-      .map((x) => x.trim())
-      .filter(Boolean),
-  );
-  const [effort, setEffort] = useState<string>(preset?.effort ?? '');
-  const [needs, setNeeds] = useState(preset?.needs ?? '');
-  const [stepDown, setStepDown] = useState(preset?.step_down ?? '');
+  const [template, setTemplate] = useState('Engineer');
+  const [dirty, setDirty] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-
-  const move = (i: number, d: number) =>
-    setLanes((l) => {
-      const n = [...l];
-      const j = i + d;
-      if (j < 0 || j >= n.length) return n;
-      [n[i], n[j]] = [n[j]!, n[i]!];
-      return n;
-    });
-  const needSet = new Set(
-    needs
-      .split(',')
-      .map((x) => x.trim())
-      .filter(Boolean),
-  );
-  const toggleNeed = (n: string) => {
-    const s = new Set(needSet);
-    if (s.has(n)) s.delete(n);
-    else s.add(n);
-    setNeeds([...s].join(', '));
+  const [sheet, setSheet] = useState<'discard' | 'replace' | 'mine' | 'delete' | 'rename' | 'why' | 'actions' | null>(null);
+  const [selected, setSelected] = useState(0);
+  const [replacement, setReplacement] = useState('');
+  const [picking, setPicking] = useState(false);
+  const [query, setQuery] = useState('');
+  const pending = useRef<(() => void) | null>(null);
+  const names = new Map((catalog?.models ?? []).map((m) => [`${m.provider}:${m.model}`, m]));
+  const words = (key: string) => laneWords(parse(key), names);
+  const requestClose = () => { if (busy) return; if (dirty) setSheet('discard'); else close(); };
+  useEffect(() => {
+    if (!dirty) return;
+    const prevent = (e: BeforeUnloadEvent) => { e.preventDefault(); e.returnValue = ''; };
+    window.addEventListener('beforeunload', prevent);
+    return () => window.removeEventListener('beforeunload', prevent);
+  }, [dirty]);
+  const edit = (fn: () => void) => {
+    if (mode === 'auto') { pending.current = fn; setSheet('mine'); }
+    else { fn(); setDirty(true); }
   };
-  const id =
-    preset?.id ??
-    name
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, '-')
-      .replace(/^-+|-+$/g, '');
-
+  const move = (direction: number) => edit(() => setLanes((old) => { const next = [...old]; const to = selected + direction; [next[selected], next[to]] = [next[to]!, next[selected]!]; return next; }));
+  const stateOf = (key: string) => {
+    const detail = preset?.lanes_detail.find((d) => keyOf(d.lane) === key);
+    if (detail) return detail.usable ? detail.room ? 'Ready' : 'Busy, work waits' : /not ready|signed/i.test(detail.why ?? '') ? 'Not signed in' : 'Not available';
+    return catalog?.ready.includes(parse(key).provider) ? 'Ready' : 'Not signed in';
+  };
   const save = async () => {
-    setBusy(true);
-    setError(null);
+    setBusy(true); setError(null);
     try {
-      if (!id) throw new Error('Give the preset a name');
-      const r = (await rpc.call('presets.upsert', {
-        id,
-        name: name.trim(),
-        description: description.trim(),
-        lanes: lanes.join(', '),
-        effort: effort ? (effort as 'low') : null,
-        needs,
-        step_down: stepDown || null,
-      })) as { ok: boolean; error: string | null };
-      if (!r.ok) setError(r.error);
-      else onSaved();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setBusy(false);
-    }
+      let input: PresetInput;
+      if (!preset) {
+        const spec = TEMPLATES.find(([label]) => label === template)!;
+        const base = all.find((p) => p.id === template.toLowerCase()) ?? all.find((p) => p.id === spec[1]);
+        if (template !== 'Empty' && !base) throw new Error('This template is not available. Try another.');
+        const id = name.trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 64);
+        if (!id) throw new Error('Give the preset a name.');
+        if (all.some((p) => p.id === id || p.name.toLowerCase() === name.trim().toLowerCase())) throw new Error('A preset with this name already exists.');
+        input = { id, name: name.trim(), description: spec[2], lanes: base?.lanes ?? '', mode: template === 'Empty' ? 'manual' : 'auto', effort: base?.effort ?? null, needs: base?.needs ?? '', step_down: base?.step_down ?? null };
+      } else input = { id: preset.id, name: name.trim(), mode, ...(mode === 'manual' ? { lanes: lanes.join(', '), auto_order: preset.mode === 'auto' ? preset.lanes : preset.auto_order, auto_exclude: '' } : {}) };
+      const r = await rpc.call('presets.upsert', input);
+      if (!r.ok) throw new Error(r.error ?? 'Try again');
+      saved('Saved. Threads use it from their next message.');
+    } catch (e) { setError(`Not saved: ${e instanceof Error ? e.message : String(e)} Your changes are still here.`); } finally { setBusy(false); }
   };
   const remove = async () => {
-    if (!preset || !confirm(`Delete the ${preset.name} preset? Threads that use it keep the model they have.`)) return;
-    setBusy(true);
-    const r = (await rpc.call('presets.delete', { id: preset.id })) as { ok: boolean; error: string | null };
-    setBusy(false);
-    if (!r.ok) setError(r.error);
-    else onSaved();
+    if (!preset) return;
+    setBusy(true); setError(null);
+    try {
+      const r = await rpc.call('presets.delete', { id: preset.id, replacement: replacement || undefined, expectedThreads: preset.thread_count, expectedDefault: defaultId === preset.id });
+      if (!r.ok) throw new Error(r.error ?? 'Try again');
+      saved(`Deleted ${preset.name}. Threads use their replacement from their next message.`);
+    } catch (e) { setError(`Not saved: ${e instanceof Error ? e.message : String(e)} Your changes are still here.`); } finally { setBusy(false); }
   };
-
-  return (
-    <Card className="op-stack-lg">
-      <div className="op-between">
-        <h2 className="op-h2">{preset ? `Edit ${preset.name}` : 'New preset'}</h2>
-        <button type="button" className="op-link" onClick={onClose}>
-          Cancel
-        </button>
-      </div>
-      <div className="op-row" style={{ gap: 16 }}>
-        <label className="op-field">
-          <span className="op-label">Name</span>
-          <input className="op-input" value={name} onChange={(e) => setName(e.target.value)} placeholder="Smart" />
-        </label>
-        <label className="op-field">
-          <span className="op-label">What it's for</span>
-          <input className="op-input" value={description} onChange={(e) => setDescription(e.target.value)} placeholder="Most coding and reviews" />
-        </label>
-      </div>
-      <div className="op-stack">
-        <span className="op-label">Models, best first</span>
-        <ol className="op-lanes">
-          {lanes.map((l, i) => {
-            const w = laneWords(parseLane(l), names);
-            return (
-              <li key={l} className="op-lane">
-                <span className="op-lane-name">
-                  <span className="op-strong">{w.name}</span>
-                  <span className="op-lane-why">{w.where}</span>
-                  {machine && <span className="op-lane-why">On {machine.name}: {availabilityWords([machine], machine, parseLane(l)).text}</span>}
-                </span>
-                <span className="op-inline" style={{ flexWrap: 'nowrap', gap: 4 }}>
-                  <button type="button" className="op-btn op-btn-sm" aria-label={`Move ${w.name} up`} disabled={i === 0} onClick={() => move(i, -1)}>
-                    ↑
-                  </button>
-                  <button type="button" className="op-btn op-btn-sm" aria-label={`Move ${w.name} down`} disabled={i === lanes.length - 1} onClick={() => move(i, 1)}>
-                    ↓
-                  </button>
-                  <button type="button" className="op-btn op-btn-sm op-btn-danger" aria-label={`Remove ${w.name}`} onClick={() => setLanes((x) => x.filter((y) => y !== l))}>
-                    Remove
-                  </button>
-                </span>
-              </li>
-            );
-          })}
-          {lanes.length === 0 && <li className="op-small">No models yet.</li>}
-        </ol>
-        <div className="op-picker-wrap">
-          <button type="button" className="op-btn" aria-expanded={picking} onClick={() => setPicking((v) => !v)}>
-            + Add models
-          </button>
-          {picking && (
-            <ModelPicker
-              models={onMachine ? onMachine.models : (catalog.data ?? [])}
-              providers={onMachine ? [...onMachine.providers, ...(lists.data?.providers ?? []).filter((x) => !onMachine.providers.some((y) => y.id === x.id))] : (lists.data?.providers ?? [])}
-              ready={onMachine ? onMachine.ready : lists.data && lists.data.ready.length ? lists.data.ready : null}
-              selected={lanes}
-              onToggle={(l) => setLanes((x) => (x.includes(l) ? x.filter((y) => y !== l) : [...x, l]))}
-              onClose={() => setPicking(false)}
-            />
-          )}
-        </div>
-        {catalog.data && catalog.data.length === 0 && <p className="op-muted">No model lists read yet. They are read from each provider every few minutes.</p>}
-      </div>
-      <div className="op-row" style={{ gap: 16 }}>
-        <label className="op-field">
-          <span className="op-label">Reasoning effort</span>
-          <select className="op-select" value={effort} onChange={(e) => setEffort(e.target.value)}>
-            <option value="">Leave as it is</option>
-            {EFFORTS.map((e) => (
-              <option key={e} value={e}>
-                {e}
-              </option>
-            ))}
-          </select>
-        </label>
-        <div className="op-field">
-          <span className="op-label">Needs</span>
-          <div className="op-inline">
-            {['vision', 'long_context'].map((n) => (
-              <button key={n} type="button" className="op-chip" aria-pressed={needSet.has(n)} onClick={() => toggleNeed(n)}>
-                {n === 'vision' ? 'Reads images' : 'Long context'}
-              </button>
-            ))}
-          </div>
-        </div>
-        <label className="op-field">
-          <span className="op-label">When none has room</span>
-          <select className="op-select" value={stepDown} onChange={(e) => setStepDown(e.target.value)}>
-            <option value="">Wait for room</option>
-            {all
-              .filter((p) => p.id !== preset?.id)
-              .map((p) => (
-                <option key={p.id} value={p.id}>
-                  Step down to {p.name}
-                </option>
-              ))}
-          </select>
-        </label>
-      </div>
+  const affected = preset?.thread_count ?? 0;
+  const inUse = affected > 0 || defaultId === preset?.id || !!preset?.referenced_by.length;
+  return <>
+    <PresetDialog title={preset ? name : 'Add preset'} close={requestClose} busy={busy} panel action={preset && !preset.protected_preset ? <button type="button" className="op-link" onClick={() => setSheet('rename')}>Rename</button> : undefined} footer={<><button type="button" className="op-btn" disabled={busy} onClick={requestClose}>Cancel</button><button type="button" className="op-btn op-btn-primary" disabled={busy || !name.trim() || (!!preset && !dirty)} onClick={() => void save()}>{busy ? 'Saving…' : preset ? 'Save' : 'Create'}</button></>}>
       <ErrorNote error={error} />
-      <div className="op-inline">
-        <button type="button" className="op-btn op-btn-primary" disabled={busy || !name.trim()} onClick={() => void save()}>
-          {busy ? 'Saving…' : 'Save preset'}
-        </button>
-        <button type="button" className="op-btn" onClick={onClose}>
-          Cancel
-        </button>
-        {preset && (
-          <button type="button" className="op-btn op-btn-danger" style={{ marginLeft: 'auto' }} disabled={busy} onClick={() => void remove()}>
-            Delete preset
-          </button>
-        )}
-      </div>
-      <p className="op-muted">Saving shows in History, where you can undo it.</p>
-    </Card>
-  );
+      {!preset ? <><h3 className="op-h3">Start from</h3><p className="op-small">Templates start in Automatic. Empty starts in Custom.</p><Choices label="Start from" items={TEMPLATES.map(([label]) => ({ id: label, name: label }))} value={template} choose={(v) => { setTemplate(v); setDirty(true); }} /><label className="op-field"><span className="op-label">Name</span><input className="op-input" value={name} onChange={(e) => { setName(e.target.value); setDirty(true); }} /></label><p className="op-small">Existing threads won’t change.</p></> : <>
+        <div className="op-preset-switch" role="group" aria-label="Preset mode"><button type="button" aria-pressed={mode === 'auto'} onClick={() => { if (mode !== 'auto') setSheet('replace'); }}>Automatic</button><button type="button" aria-pressed={mode === 'manual'} onClick={() => { if (mode !== 'manual') edit(() => {}); }}>Custom</button></div>
+        <p className="op-small">{mode === 'auto' ? <>Optimus keeps this list up to date.<br />We ask before switching to Custom.</> : 'You choose the models and their order.'}</p>
+        <div className="op-between op-preset-order-head"><h3 className="op-h3">Model order</h3><button type="button" className="op-link" onClick={() => edit(() => setPicking(true))}>+ Add model</button></div>
+        {lanes.length ? <ol className="op-preset-models" aria-label="Model order">{lanes.map((key, i) => <li key={key}><span className="op-preset-number">{i + 1}</span><span className="op-grow"><strong>{words(key).name}</strong><span className={`op-preset-state ${stateOf(key) === 'Ready' ? 'is-ready' : ''}`}>{stateOf(key)}</span></span><button type="button" className="op-link" onClick={() => { setSelected(i); setSheet('why'); }}>Why this model?</button><button type="button" className="op-link op-preset-more" aria-label={`Actions for ${words(key).name}`} onClick={() => { setSelected(i); setSheet('actions'); }}>•••</button></li>)}</ol> : <p className="op-card">No models yet. Add one, or switch to Automatic.</p>}
+        <div className="op-preset-impact">{preset.protected_preset ? <p className="op-small op-preset-protected"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true"><rect x="4" y="10" width="16" height="11" rx="2" /><path d="M8 10V6a4 4 0 0 1 8 0v4" /></svg><span>Jarvis uses this preset, so it can't be deleted.</span></p> : <><span className="op-small">{affected ? `${affected} threads affected${defaultId === preset.id ? ', and new threads' : ''}` : defaultId === preset.id ? 'New threads affected' : 'No threads affected'}</span><button type="button" className="op-link op-tone-bad" onClick={() => { setError(null); setSheet('delete'); }}>Delete preset</button></>}</div>
+      </>}
+    </PresetDialog>
+    {picking && <PresetDialog title="Add model" panel close={() => setPicking(false)} footer={<button type="button" className="op-btn" onClick={() => setPicking(false)}>Cancel</button>}>
+      <label className="op-field"><span className="op-h3">Search by name</span><input className="op-input" autoFocus value={query} onChange={(e) => setQuery(e.target.value)} /></label>
+      {!catalog ? <p role="status">Loading models…</p> : <><p className="op-small">{catalog.models.filter((m) => !lanes.includes(`${m.provider}:${m.model}`) && `${modelName(m)} ${providerLabel(m.provider)}`.toLowerCase().includes(query.toLowerCase())).length} matches</p><ul className="op-preset-models">{catalog.models.filter((m) => !lanes.includes(`${m.provider}:${m.model}`) && `${modelName(m)} ${providerLabel(m.provider)}`.toLowerCase().includes(query.toLowerCase())).map((m) => <li key={`${m.provider}:${m.model}`}><span className="op-grow"><strong>{modelName(m)}</strong><span className="op-small">{providerLabel(m.provider)}</span></span><span className="op-small">{m.in_catalog && catalog.ready.includes(m.provider) ? 'Ready' : 'Not available'}</span><button type="button" className="op-btn op-btn-primary" aria-label={`Add ${modelName(m)}`} onClick={() => { setLanes((old) => [...old, `${m.provider}:${m.model}`]); setDirty(true); setPicking(false); setQuery(''); }}>Add</button></li>)}</ul></>}
+      <p className="op-small">Added models go at the end of your list.</p>
+    </PresetDialog>}
+    {sheet === 'discard' && <PresetDialog title="Discard your changes?" close={() => setSheet(null)} footer={<><button type="button" className="op-btn" onClick={() => setSheet(null)}>Keep editing</button><button type="button" className="op-btn op-btn-primary" onClick={close}>Discard</button></>}><p className="op-small">Your changes have not been saved.</p></PresetDialog>}
+    {sheet === 'mine' && <PresetDialog title="Make this your own list?" close={() => setSheet(null)} footer={<><button type="button" className="op-btn" onClick={() => setSheet(null)}>Keep automatic</button><button type="button" className="op-btn op-btn-primary" onClick={() => { setMode('manual'); setDirty(true); setSheet(null); pending.current?.(); pending.current = null; }}>Make it mine</button></>}><p className="op-small">Switch to Custom to choose the models and their order.</p></PresetDialog>}
+    {sheet === 'replace' && <PresetDialog title="Replace your list with Optimus's list?" busy={busy} close={() => setSheet(null)} footer={<><button type="button" className="op-btn" onClick={() => setSheet(null)}>Keep mine</button><button type="button" className="op-btn op-btn-primary" onClick={async () => {
+      setBusy(true); setError(null);
+      try { const r = await rpc.call('presets.upsert', { id: preset!.id, mode: 'auto', lanes: preset!.auto_order || preset!.lanes, auto_order: '', auto_exclude: '' }); if (!r.ok) throw new Error(r.error ?? 'Try again'); saved('Saved. Threads use it from their next message.'); }
+      catch (e) { setError(`Not saved: ${e instanceof Error ? e.message : String(e)} Your changes are still here.`); setSheet(null); }
+      finally { setBusy(false); }
+    }} disabled={busy}>Replace</button></>}><p className="op-small">Your own list will be replaced. {affected ? `${affected} threads use it from their next message.` : 'No threads affected.'}</p></PresetDialog>}
+    {sheet === 'rename' && <PresetDialog title="Rename preset" close={() => setSheet(null)} footer={<button type="button" className="op-btn op-btn-primary" onClick={() => setSheet(null)}>Done</button>}><label className="op-field">Name<input className="op-input" value={name} onChange={(e) => { setName(e.target.value); setDirty(true); }} /></label></PresetDialog>}
+    {sheet === 'actions' && <PresetDialog title={words(lanes[selected]!).name} close={() => setSheet(null)} footer={<button type="button" className="op-btn" onClick={() => setSheet(null)}>Cancel</button>}><div className="op-preset-actions"><button type="button" disabled={selected === 0} onClick={() => { setSheet(null); move(-1); }}>Move up</button><button type="button" disabled={selected === lanes.length - 1} onClick={() => { setSheet(null); move(1); }}>Move down</button><button type="button" className="op-tone-bad" onClick={() => { setSheet(null); edit(() => setLanes((old) => old.filter((_, i) => i !== selected))); }}>Remove</button></div></PresetDialog>}
+    {sheet === 'why' && <ModelWhy name={words(lanes[selected]!).name} presetId={preset!.id} purpose={preset!.description} lane={parse(lanes[selected]!)} state={stateOf(lanes[selected]!)} close={() => setSheet(null)} />}
+    {sheet === 'delete' && <PresetDialog title={`Delete ${preset!.name}?`} close={() => setSheet(null)} busy={busy} footer={<><button type="button" className="op-btn" disabled={busy} onClick={() => setSheet(null)}>Cancel</button><button type="button" className="op-btn op-btn-danger-fill" disabled={busy || (inUse && !replacement)} onClick={() => void remove()}>{busy ? 'Deleting…' : inUse ? 'Delete and move them' : 'Delete'}</button></>}>
+      <ErrorNote error={error} /><p className="op-small">{inUse ? `${preset!.name} is used by ${affected} threads${defaultId === preset!.id ? ', and new threads' : ''}. What should they use instead?` : `Delete ${preset!.name}? Nothing uses it.`}</p>
+      {!!preset!.referenced_by.length && <p className="op-small">Also used as a fallback by {preset!.referenced_by.join(', ')}.</p>}
+      {inUse && <><Choices label="Use instead" items={all.filter((p) => p.id !== preset!.id)} value={replacement} choose={setReplacement} /><p className="op-small">Existing threads switch on their next message.</p></>}
+    </PresetDialog>}
+  </>;
+}
+
+function ModelWhy({ name, presetId, purpose, lane, state, close }: { name: string; presetId: string; purpose: string; lane: Detail['lane']; state: string; close: () => void }) {
+  const rpc = useGov();
+  const data = useLive(async () => (await rpc.call('auto.view', null)) as { presets: { id: string; lanes: { lane: Detail['lane']; origin: string; stats: { completed: number; failedModel: number; advertisedContext: number | null } }[] }[] }, [rpc], 0);
+  const model = data.data?.presets.find((p) => p.id === presetId)?.lanes.find((m) => keyOf(m.lane) === keyOf(lane));
+  return <PresetDialog title={name} close={close} footer={<button type="button" className="op-btn op-btn-primary" onClick={close}>Done</button>}>
+    {data.error ? <ErrorNote error={data.error} /> : !data.data ? <p role="status">Loading…</p> : <><p className="op-small">{model && (model.stats.advertisedContext ?? 0) >= 200000 && /design/i.test(purpose) ? 'Can review long design briefs at once.' : model?.origin === 'successor' ? 'Replaces a model that is no longer available.' : model?.origin === 'peer' ? 'A newer model in the same family.' : 'Included in this preset’s model list.'}</p><p className="op-small">{model ? `${model.stats.completed} tasks finished, ${model.stats.failedModel} failed.` : 'No results recorded for this list yet.'}</p><p className={`op-small${state === 'Ready' ? ' op-tone-ok' : ''}`}>{state === 'Ready' ? 'Ready now.' : `${state}.`}</p></>}
+  </PresetDialog>;
 }

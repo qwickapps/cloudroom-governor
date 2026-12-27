@@ -63,7 +63,6 @@ export function validatePreset(db: DB, p: Omit<Preset, 'updated_at'>): string[] 
   if (!p.id || !/^[a-z0-9][a-z0-9._-]*$/.test(p.id)) errs.push('id must be lowercase letters, digits, . _ or -');
   if (!p.name?.trim()) errs.push('name must not be empty');
   const lanes = parseLanes(p.lanes ?? '');
-  if (!lanes.length) errs.push('lanes must list at least one provider or provider:model');
   if (lanes.some((l) => !/^[a-z0-9][a-z0-9._-]*$/i.test(l.provider))) errs.push('lanes must be comma-separated provider or provider:model entries');
   if (p.effort !== null && !(EFFORTS as readonly string[]).includes(p.effort)) errs.push(`effort must be one of ${EFFORTS.join(', ')}, or empty`);
   if (typeof p.needs !== 'string' || /[^a-z0-9_,\s-]/i.test(p.needs)) errs.push('needs must be comma-separated words such as vision, long_context');

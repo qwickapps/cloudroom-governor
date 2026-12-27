@@ -42,7 +42,7 @@ describe('presets', () => {
     expect(() => upsertPreset(db, { id: 'x', lanes: 'codex', effort: 'turbo' as never }, clock.t)).toThrow(/effort/);
     expect(() => upsertPreset(db, { id: 'x', lanes: 'codex', step_down: 'nope' }, clock.t)).toThrow(/step_down/);
     expect(() => upsertPreset(db, { id: 'smart', step_down: 'smart' }, clock.t)).toThrow(/itself/);
-    expect(() => upsertPreset(db, { id: 'x', lanes: '' }, clock.t)).toThrow(/lanes/);
+    expect(upsertPreset(db, { id: 'empty', lanes: '' }, clock.t).lanes).toBe('');
   });
 
   it('reads each provider catalog, and a model missing a need is never chosen for it', async () => {

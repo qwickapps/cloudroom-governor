@@ -147,7 +147,7 @@ export const rpcContract = defineRpcContract({
       .strict(),
     output: z.any(),
   },
-  'presets.delete': { input: z.object({ id: z.string() }).strict(), output: resultSchema },
+  'presets.delete': { input: z.object({ id: z.string(), replacement: z.string().optional(), expectedThreads: z.number().int().optional(), expectedDefault: z.boolean().optional() }).strict(), output: resultSchema },
   // Read-only: each preset's mode and lanes with why each is there, local outcome counts, and the catalog reads behind them.
   'auto.view': { input: z.null(), output: z.any() },
   // Read-only: the whole catalog graded (with the basis, context and which presets could route to each), filtered and sorted.
@@ -1406,7 +1406,10 @@ export function createPlugin(options: PluginOptions = {}) {
             return { ...c, kind: core.laneKind(c.lane), room: c.usable && laneOpen(core, c.lane, '', 1, null).ok, room_agent, modes, ...(start ? { start } : {}) };
           });
           const pick = request ? pickPresetLane(lanes_detail.filter((l) => l.start?.ok)) : undefined;
-          return { ...p, lanes_detail, ...(request ? { pick: pick ? { lane: pick.lane, mode: pick.start!.mode } : null, wait: pick ? null : lanes_detail.length ? `No lane can start now: ${lanes_detail.map((l) => `${l.lane.provider}${l.lane.model ? `:${l.lane.model}` : ''} ${l.start?.why ?? ''}`.trim()).join('; ')}` : 'the preset has no lanes' } : {}) };
+          const thread_count = (db.prepare('SELECT COUNT(*) AS n FROM thread_class WHERE preset = ?').get(p.id) as { n: number }).n;
+          const referenced_by = listPresets(db).filter((other) => other.step_down === p.id).map((other) => other.name);
+          const protected_preset = ['super-smart', 'smart', 'average', 'lightweight', 'scientist', 'engineer', 'builder', 'worker', 'leader', 'director'].includes(p.id);
+          return { ...p, thread_count, referenced_by, protected_preset, lanes_detail, ...(request ? { pick: pick ? { lane: pick.lane, mode: pick.start!.mode } : null, wait: pick ? null : lanes_detail.length ? `No lane can start now: ${lanes_detail.map((l) => `${l.lane.provider}${l.lane.model ? `:${l.lane.model}` : ''} ${l.start?.why ?? ''}`.trim()).join('; ')}` : 'the preset has no lanes' } : {}) };
         }),
       }),
       'models.list': () => ({
@@ -1475,11 +1478,23 @@ export function createPlugin(options: PluginOptions = {}) {
           throw err;
         }
       },
-      'presets.delete': async ({ id }) => {
+      'presets.delete': async ({ id, replacement, expectedThreads, expectedDefault }) => {
         try {
           const p = getPreset(db, id);
           if (!p) throw new PresetError(`no preset named ${id}`);
-          await fromPage(`Deleted preset ${p.name}`, [{ kind: 'presetDelete', id }]);
+          if (['super-smart', 'smart', 'average', 'lightweight', 'scientist', 'engineer', 'builder', 'worker', 'leader', 'director'].includes(id)) throw new PresetError("Jarvis uses this preset, so it can't be deleted.");
+          const threads = db.prepare('SELECT thread_id FROM thread_class WHERE preset = ?').all(id) as { thread_id: string }[];
+          const isDefault = getSettings(db).default_preset === id;
+          if ((expectedThreads !== undefined && expectedThreads !== threads.length) || (expectedDefault !== undefined && expectedDefault !== isDefault)) throw new PresetError('What uses this preset changed. Close this warning and try again.');
+          const dependents = listPresets(db).filter((other) => other.step_down === id);
+          if ((threads.length || isDefault || dependents.length) && (!replacement || replacement === id || !getPreset(db, replacement))) throw new PresetError('Choose another preset for the work that uses it.');
+          const ops: ChangeOp[] = [
+            ...threads.map((t) => ({ kind: 'threadPreset' as const, threadId: t.thread_id, preset: replacement! })),
+            ...(isDefault ? [{ kind: 'settings' as const, patch: { default_preset: replacement! } }] : []),
+            ...dependents.map((other) => ({ kind: 'preset' as const, input: { id: other.id, step_down: replacement! } })),
+            { kind: 'presetDelete', id },
+          ];
+          await fromPage(`Deleted preset ${p.name}`, ops);
           core.event('preset_updated', { detail: `deleted ${id}` });
           return { ok: true, error: null };
         } catch (err) {

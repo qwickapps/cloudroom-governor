@@ -233,7 +233,7 @@ function GlobalForm({ settings, onSaved }: { settings: GovernorSettings; onSaved
     const form = new FormData(e.currentTarget);
     const out: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(settings)) {
-      if (k === 'account_pace') continue; // CLI-only until the account settings design is approved.
+      if (k === 'account_pace') continue; // Edited once per account on Settings.
       if (typeof v === 'boolean') out[k] = form.get(k) === 'on';
       else if (typeof v === 'number') out[k] = Number(form.get(k));
       else if (Array.isArray(v))

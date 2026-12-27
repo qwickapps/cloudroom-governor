@@ -11,6 +11,10 @@ import { TEST_POLICIES } from '../fixtures/example-policies.js';
 type HostEntry = ReturnType<typeof makeHostResponse>;
 type BackendOptions = {
   machine?: boolean;
+  /** Explicit readiness in synthetic browser fixtures. */
+  readyProviders?: string[];
+  /** Synthetic provider catalogs for the live design checks. */
+  catalogModels?: Record<string, import('../../src/core/presets.js').CatalogModel[]>;
   activityReads?: string[];
   actions?: unknown[];
   removed?: Set<string>;
@@ -110,6 +114,7 @@ async function backend(opts: BackendOptions = {}) {
           if (opts.machine && environmentId === 'env-worker' && projectId === 'project-worker')
             // Codex's real list there leaves codex-mini out; an empty list would prove nothing.
             return { providers: [{ id: providerId, available: true }], modelLoadError: null, models: providerId === 'gateway' ? [{ model: 'litellm/qwen', isDefault: true, routeProviderId: 'litellm' }] : providerId === 'codex' ? [{ model: 'gpt-6-astra', isDefault: true }] : [], selectedOnlyModels: [] };
+          if (opts.catalogModels?.[providerId]) return { models: opts.catalogModels[providerId] };
           if (opts.claudeModels && providerId === 'claude-code')
             return { models: [{ model: 'claude-opus-5-5', displayName: 'Opus 5.5', contextWindow: 1_000_000 }, { model: 'claude-sonnet-5-6', displayName: 'Sonnet 5.6', contextWindow: 200_000 }, { model: 'claude-haiku-5-5', displayName: 'Haiku 5.5', contextWindow: 200_000 }] };
           if (providerId === 'codex')
@@ -142,6 +147,7 @@ async function backend(opts: BackendOptions = {}) {
       system: {
         providerStates: () => ({
           providers: [
+            ...(opts.readyProviders ?? []).map((providerId) => ({ providerId, status: 'ready' })),
             { providerId: 'pi', status: 'ready' },
             { providerId: 'codex', status: 'ready' },
             ...(opts.hermes ? [{ providerId: 'acp-hermes', status: 'ready' }] : []),

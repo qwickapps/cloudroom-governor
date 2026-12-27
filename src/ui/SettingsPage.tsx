@@ -13,6 +13,8 @@ import { at, usedPct } from './format.js';
 import { Card, ErrorNote, Loading, Pill, useDetails, useGov, useLive, useMachineRefs } from './shared.js';
 import type { MachineRef } from '../core/machines.js';
 import { SettingsView } from './Settings.js';
+import { AccountPace } from './AccountPace.js';
+import { Models } from './Models.js';
 import { PaidKeys } from './PaidKeys.js';
 
 const TARGETS = [
@@ -75,15 +77,15 @@ export function SettingsPage({ embedded = false, onLegal, onOpen }: { embedded?:
         ) : (
           <div className="op-stack">
             <h1 className="op-h1-sm">Settings</h1>
-            <p className="op-lead">Optimus found these accounts by itself. Most people never need more than this page.</p>
+
           </div>
         )}
-        <div className="op-settings-actions">
+        <div className="op-settings-actions" hidden={!embedded && !saved}>
           <span className="op-saved" role="status">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
               <path d="M5 12.5l4.5 4.5L19 7.5" />
             </svg>
-            {saved ?? 'Every change can be undone in History'}
+            {saved ?? (embedded ? 'Every change can be undone in History' : '')}
           </span>
           {embedded && onOpen && (
             <button type="button" className="op-btn" onClick={onOpen}>
@@ -94,6 +96,11 @@ export function SettingsPage({ embedded = false, onLegal, onOpen }: { embedded?:
       </div>
       <ErrorNote error={error} />
 
+      <AccountPace settings={s} accounts={[
+        ...accountProviders.map((id) => ({ id, name: providerLabel(id) })),
+        ...Object.keys(s.account_pace).filter((id) => !accountProviders.includes(id)).map((id) => ({ id, name: poolName(id, machines) })),
+      ]} reload={settings.reload} />
+      <details className="op-card op-details"><summary>Reading account usage</summary><div className="op-stack" style={{ marginTop: 16 }}>
       <Card className="op-stack" label="op-acc2-h">
         <h2 id="op-acc2-h" className="op-h2">
           Accounts
@@ -109,9 +116,11 @@ export function SettingsPage({ embedded = false, onLegal, onOpen }: { embedded?:
         )}
       </Card>
 
+      </div></details>
+      <details className="op-card op-details"><summary>Models</summary><div style={{ marginTop: 16 }}><Models /></div></details>
+      <details className="op-card op-details"><summary>More settings</summary><div className="op-stack" style={{ marginTop: 16 }}>
       <Sources accountProviders={accountProviders} onSet={(title, ops, done) => void apply(title, ops, done)} />
       <PaidKeys onSet={(title, ops, done) => void apply(title, ops, done)} />
-
       <Card className="op-stack-lg" label="op-push-h">
         <div className="op-stack">
           <h2 id="op-push-h" className="op-h2">
@@ -224,6 +233,7 @@ export function SettingsPage({ embedded = false, onLegal, onOpen }: { embedded?:
           <SettingsView />
         </div>
       </details>
+      </div></details>
       {embedded && onLegal && <BrandFooter product={OPTIMUS} compact onLegal={onLegal} />}
     </main>
   );

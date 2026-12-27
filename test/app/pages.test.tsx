@@ -517,32 +517,6 @@ describe('machines (#19)', () => {
     expect(writes).toEqual([]);
   });
 
-  it('edits a preset against one machine: picks a model only that machine has, and keeps an unavailable lane with its reason', async () => {
-    const b = await fleet();
-    await b.rpc['presets.upsert']({ id: 'mixed', name: 'Mixed', lanes: 'codex:codex-mini, gateway:team/none' });
-    const view = await open('presets', b);
-    await screen.findByTestId('optimus-presets');
-    const card = (await screen.findByRole('heading', { level: 2, name: 'Mixed' })).closest('article')!;
-    fireEvent.click(await screen.findByRole('button', { name: 'Machine B' }));
-    expect(screen.getByRole('button', { name: 'Machine B' }).getAttribute('aria-pressed')).toBe('true');
-    await waitFor(() => expect(card.textContent).toContain("On Machine B: Couldn't check: reading its model list timed out"));
-    expect(card.textContent).toContain('On Machine B: Not on this machine');
-    // Looking writes nothing.
-    expect(view.inspection.rpcCalls.filter((x) => Object.hasOwn(WRITE_RPCS, x.method))).toEqual([]);
-    fireEvent.click(within(card).getByText('Edit'));
-    fireEvent.click(screen.getByRole('button', { name: '+ Add models' }));
-    const picker = await screen.findByRole('dialog', { name: 'Pick models' });
-    fireEvent.change(within(picker).getByLabelText('Search models'), { target: { value: 'Team Vision' } });
-    fireEvent.click(await within(picker).findByRole('option', { name: /Team Vision/ }));
-    fireEvent.keyDown(document, { key: 'Escape' });
-    fireEvent.click(screen.getByRole('button', { name: 'Save preset' }));
-    await waitFor(async () => {
-      const list = (await b.rpc['presets.list'](null)) as { presets: { id: string; lanes: string }[] };
-      // Stored exactly as provider:model; the unavailable lanes stay, in order.
-      expect(list.presets.find((p) => p.id === 'mixed')!.lanes).toBe('codex:codex-mini, gateway:team/none, gateway:team/vision');
-    });
-  });
-
   it('drafts a question about a machine, and answers it from that machine\'s catalog when no model can be reached', async () => {
     const b = await fleet();
     await open('machines/host-b', b);
@@ -1056,78 +1030,6 @@ describe('terms and privacy', () => {
   });
 });
 
-describe('presets', () => {
-  it('lists presets with their models and saves an edit through History', async () => {
-    const b = await backend();
-    await open('presets', b);
-    await screen.findByTestId('optimus-presets');
-    await waitFor(() => expect(screen.getByRole('heading', { level: 2, name: 'Smart' })).toBeTruthy());
-    fireEvent.click(within(screen.getByRole('heading', { level: 2, name: 'Smart' }).closest('article')!).getByText('Edit'));
-    fireEvent.change(screen.getByDisplayValue('Smart'), { target: { value: 'Clever' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Save preset' }));
-    await waitFor(() => expect(screen.getByRole('heading', { level: 2, name: 'Clever' })).toBeTruthy());
-    const changes = (await b.host.harness.callRpc('changes.list', {})) as { changes: { title: string }[] };
-    expect(changes.changes[0]!.title).toBe('Changed preset Clever');
-  });
-});
-
-describe('model picker', () => {
-  it("adds a model from a provider tab and by search, like Cloudroom's own picker", async () => {
-    const b = await backend();
-    await readQuota(b.host);
-    await open('presets', b);
-    await screen.findByTestId('optimus-presets');
-    await waitFor(() => expect(screen.getByRole('heading', { level: 2, name: 'Average' })).toBeTruthy());
-    fireEvent.click(within(screen.getByRole('heading', { level: 2, name: 'Average' }).closest('article')!).getByText('Edit'));
-    fireEvent.click(screen.getByRole('button', { name: '+ Add models' }));
-    const picker = await screen.findByRole('dialog', { name: 'Pick models' });
-    expect(
-      within(picker)
-        .getAllByRole('tab')
-        .map((t) => t.getAttribute('aria-label')),
-    ).toContain('Codex');
-    // Models are added in Cloudroom itself, so there's no typed Add row.
-    expect(within(picker).queryByLabelText(/provider:model/)).toBeNull();
-    expect(within(picker).queryByRole('button', { name: 'Add' })).toBeNull();
-    fireEvent.change(within(picker).getByLabelText('Search models'), { target: { value: 'codex-mini' } });
-    fireEvent.click(await within(picker).findByRole('option', { name: /Codex Mini/ }));
-    fireEvent.keyDown(document, { key: 'Escape' });
-    fireEvent.click(screen.getByRole('button', { name: 'Save preset' }));
-    await waitFor(async () => {
-      const list = (await b.host.harness.callRpc('presets.list')) as { presets: { id: string; lanes: string }[] };
-      expect(list.presets.find((p) => p.id === 'average')!.lanes).toContain('codex:codex-mini');
-    });
-  });
-});
-
-describe('model picker tabs (Raaj, Dec 19)', () => {
-  it('shows each provider by its mark, tells apart two alike with a chip, and lists a harness that is not ready yet', async () => {
-    const b = await backend({ harnesses: true });
-    await readQuota(b.host);
-    await open('presets', b);
-    await screen.findByTestId('optimus-presets');
-    await waitFor(() => expect(screen.getByRole('heading', { level: 2, name: 'Average' })).toBeTruthy());
-    fireEvent.click(within(screen.getByRole('heading', { level: 2, name: 'Average' }).closest('article')!).getByText('Edit'));
-    fireEvent.click(screen.getByRole('button', { name: '+ Add models' }));
-    const picker = await screen.findByRole('dialog', { name: 'Pick models' });
-    const tabs = within(picker).getAllByRole('tab');
-    expect(tabs.map((t) => t.getAttribute('aria-label'))).toEqual(expect.arrayContaining(['Codex', 'OpenCode · Built-in', 'OpenCode · ACP (not ready)']));
-    // Cloudroom draws each mark itself (its logo as a mask in the text colour), as its own picker does.
-    expect(picker.querySelector('[data-provider-id="codex"]')!.getAttribute('data-provider-logo')).toBe('/logos/codex.svg');
-    // No Done button; a way to Cloudroom's Settings → Agents instead, from the foot and from "+".
-    expect(within(picker).queryByRole('button', { name: 'Done' })).toBeNull();
-    expect(within(picker).getByRole('button', { name: 'Connect agent' })).toBeTruthy();
-    const acp = tabs.find((t) => t.getAttribute('aria-label') === 'OpenCode · ACP (not ready)')!;
-    expect(acp.className).toContain('op-picker-tab-off');
-    fireEvent.click(acp);
-    expect(await within(picker).findByRole('option', { name: /Qwen4 Think/ })).toBeTruthy();
-    expect(within(picker).getByText(/isn't ready in Cloudroom yet/)).toBeTruthy();
-    fireEvent.click(within(picker).getByRole('button', { name: 'Manage agents in Settings' }));
-    expect(window.location.pathname).toBe('/settings/providers');
-    expect(screen.queryByRole('dialog', { name: 'Pick models' })).toBeNull();
-  });
-});
-
 describe('settings', () => {
   it('asks where each model source is spent, not which account a harness uses', async () => {
     const b = await backend();
@@ -1161,6 +1063,7 @@ describe('settings', () => {
     const b = await backend();
     await open('settings', b);
     await screen.findByTestId('optimus-settings');
+    fireEvent.click(screen.getByText('More settings'));
     fireEvent.click(screen.getByRole('radio', { name: /Careful/ }));
     await waitFor(async () => expect(((await b.host.harness.callRpc('settings.get')) as { settings: { pace_reserve_pct: number } }).settings.pace_reserve_pct).toBe(25));
     await waitFor(() => expect(screen.getByRole('radio', { name: /Careful/ }).getAttribute('aria-checked')).toBe('true'));
@@ -1178,6 +1081,7 @@ describe('settings', () => {
     expect(screen.getByText(`v${VERSION}`, { selector: '.qa-product-name .qa-version' })).toBeTruthy();
     expect(screen.getByText('by QwickApps')).toBeTruthy();
     expect(screen.getByRole('contentinfo', { name: 'About Optimus' })).toBeTruthy();
+    fireEvent.click(within(screen.getByTestId('optimus-settings')).getByText('Reading account usage', { selector: ':scope > details > summary' }));
     expect(screen.getByRole('heading', { name: 'Accounts' })).toBeTruthy();
   });
 });
@@ -1337,21 +1241,16 @@ describe('accessibility (axe, WCAG 2.1 AA)', () => {
     ['family-collapsed', 'threads', async () => {
       fireEvent.click(await screen.findByRole('button', { name: /^Family: Lead/ }));
     }],
-    ['preset-machine', 'presets', async () => {
-      fireEvent.click(await screen.findByRole('button', { name: 'Machine B' }));
-      await waitFor(() => expect(screen.getAllByText(/^On Machine B:/).length).toBeGreaterThan(0));
-      fireEvent.click(within(screen.getByRole('heading', { level: 2, name: 'Average' }).closest('article')!).getByText('Edit'));
+    ['preset-editor', 'presets', async () => {
+      fireEvent.click(await screen.findByRole('button', { name: /^Average Tests/ }));
+      await screen.findByRole('dialog', { name: 'Average' });
     }],
-    [
-      'model-picker',
-      'presets',
-      async () => {
-        await waitFor(() => expect(screen.getByRole('heading', { level: 2, name: 'Average' })).toBeTruthy());
-        fireEvent.click(within(screen.getByRole('heading', { level: 2, name: 'Average' }).closest('article')!).getByText('Edit'));
-        fireEvent.click(screen.getByRole('button', { name: '+ Add models' }));
-        await screen.findByRole('dialog', { name: 'Pick models' });
-      },
-    ],
+    ['model-picker', 'presets', async () => {
+      fireEvent.click(await screen.findByRole('button', { name: /^Average Tests/ }));
+      fireEvent.click(await screen.findByRole('button', { name: '+ Add model' }));
+      fireEvent.click(await screen.findByRole('button', { name: 'Make it mine' }));
+      await screen.findByRole('dialog', { name: 'Add model' });
+    }],
     [
       'ask',
       '',

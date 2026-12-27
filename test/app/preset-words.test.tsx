@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from 'vitest';
 import { providerLabel } from '../../src/core/labels.js';
+import { modelName } from '../../src/ui/ModelPicker.js';
 import { laneWords } from '../../src/ui/Presets.js';
 
 const row = (provider: string, model: string, display_name: string) => ({ provider, model, display_name }) as never;
@@ -14,6 +15,14 @@ describe('preset model cards', () => {
       where: 'Custom: qwen4-think · Hermes agent',
     });
     expect(laneWords({ provider: 'claude-code', model: 'claude-fable-5-2' }, new Map())).toEqual({ name: 'Fable 5.2', where: 'Claude Code' });
+  });
+
+  it('keeps the GPT name when Codex advertises a shortened version label', () => {
+    const model = { model: 'gpt-6-astra', display_name: '6.3-Astra' };
+    expect(modelName(model)).toBe('GPT-6.3 Astra');
+    expect(laneWords({ provider: 'codex', model: model.model }, new Map([['codex:gpt-6-astra', row('codex', model.model, model.display_name)]])).name).toBe('GPT-6.3 Astra');
+    expect(modelName({ model: 'gpt-6-sol', display_name: 'GPT-6.2 Sol' })).toBe('GPT-6.2 Sol');
+    expect(modelName({ model: 'example-3', display_name: '3.1-Example' })).toBe('3.1-Example');
   });
 
   it('spells brand names as their makers do', () => {

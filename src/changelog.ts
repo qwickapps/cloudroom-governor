@@ -6,6 +6,17 @@ export const CHANGELOG: Changelog = {
   "plugin": "usage-governor",
   "entries": [
     {
+      "version": "1.3.0",
+      "date": "2026-12-27",
+      "highlights": [
+        {
+          "kind": "new",
+          "title": "Presets made clear, and pace controls for each account",
+          "body": "See each preset, its model now, and the work that uses it in one compact list. Edit model order, start from a template, and move work safely when deleting a preset. Settings now has account pace controls and a searchable Models list."
+        }
+      ]
+    },
+    {
       "version": "1.2.6",
       "date": "2026-12-27",
       "highlights": [
@@ -35,7 +46,11 @@ export const CHANGELOG: Changelog = {
           "title": "A model that answers nothing is left quickly",
           "body": "A turn with no output at all is now noticed after 4 minutes and restarted on another model of its preset, not the same one; a pinned model is kept and its parent told at once. Two such stalls on one model within 2 hours close it to new starts for 2 hours, doubling to at most 8, and the page says when it is tried again. A start held by a pace line now always says when it can start."
         },
-            {"kind": "fixed", "title": "Feedback pictures and pointing keep private things out", "body": "The feedback picture is kept only when what was shared is this Optimus tab, and pointing at an element never copies a label or a name."}
+        {
+          "kind": "fixed",
+          "title": "Feedback pictures and pointing keep private things out",
+          "body": "The feedback picture is kept only when what was shared is this Optimus tab, and pointing at an element never copies a label or a name."
+        }
       ]
     },
     {
@@ -174,7 +189,7 @@ export const CHANGELOG: Changelog = {
         {
           "kind": "fixed",
           "title": "Waiting agents no longer get stranded under load",
-          "body": "Under load, several waiting agents could fail with “did not decide within 10000ms” and no time to try again, leaving their work stranded. Optimus now always answers inside six seconds. If its decision isn’t ready, or Cloudroom is slow, the message waits and is asked again after a short, growing, randomised pause (5 to 60 seconds). It never starts on an undecided check, however many times it waits, and a repeat ask never starts the work twice."
+          "body": "Under load, several waiting agents could fail with \u201cdid not decide within 10000ms\u201d and no time to try again, leaving their work stranded. Optimus now always answers inside six seconds. If its decision isn\u2019t ready, or Cloudroom is slow, the message waits and is asked again after a short, growing, randomised pause (5 to 60 seconds). It never starts on an undecided check, however many times it waits, and a repeat ask never starts the work twice."
         },
         {
           "kind": "fixed",

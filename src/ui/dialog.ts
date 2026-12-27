@@ -20,6 +20,9 @@ export function useDialogContainment(dialog: RefObject<HTMLDialogElement | null>
     if (!open) return;
     const onKey = (e: globalThis.KeyboardEvent) => {
       if (e.key !== 'Escape') return;
+      // A confirmation sheet above an editor owns Escape.
+      const openDialogs = document.querySelectorAll('dialog[open]');
+      if (openDialogs[openDialogs.length - 1] !== dialog.current) return;
       e.preventDefault();
       e.stopImmediatePropagation();
       if (!busyNow.current) closeNow.current();

@@ -2,6 +2,17 @@
   "plugin": "usage-governor",
   "entries": [
     {
+      "version": "1.3.0",
+      "date": "2026-12-27",
+      "highlights": [
+        {
+          "kind": "new",
+          "title": "Presets made clear, and pace controls for each account",
+          "body": "See each preset, its model now, and the work that uses it in one compact list. Edit model order, start from a template, and move work safely when deleting a preset. Settings now has account pace controls and a searchable Models list."
+        }
+      ]
+    },
+    {
       "version": "1.2.6",
       "date": "2026-12-27",
       "highlights": [
@@ -174,7 +185,7 @@
         {
           "kind": "fixed",
           "title": "Waiting agents no longer get stranded under load",
-          "body": "Under load, several waiting agents could fail with “did not decide within 10000ms” and no time to try again, leaving their work stranded. Optimus now always answers inside six seconds. If its decision isn’t ready, or Cloudroom is slow, the message waits and is asked again after a short, growing, randomised pause (5 to 60 seconds). It never starts on an undecided check, however many times it waits, and a repeat ask never starts the work twice."
+          "body": "Under load, several waiting agents could fail with \u201cdid not decide within 10000ms\u201d and no time to try again, leaving their work stranded. Optimus now always answers inside six seconds. If its decision isn\u2019t ready, or Cloudroom is slow, the message waits and is asked again after a short, growing, randomised pause (5 to 60 seconds). It never starts on an undecided check, however many times it waits, and a repeat ask never starts the work twice."
         },
         {
           "kind": "fixed",

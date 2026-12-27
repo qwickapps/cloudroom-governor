@@ -5,7 +5,7 @@ import type { StatusSnapshot } from './src/core/stats.js';
 import { History } from './src/ui/History.js';
 import { Logs } from './src/ui/Logs.js';
 import './app.css';
-import { AskLauncher, SparkIcon } from './src/ui/ask/AskDock.js';
+import { AskLauncher } from './src/ui/ask/AskDock.js';
 import './src/ui/ask/ask-dock.css';
 import { BrandFooter } from './src/ui/brand/Brand.js';
 import './src/ui/brand/brand.css';
@@ -132,6 +132,8 @@ function Shell({ subPath, parts }: { subPath: string; parts: OpParts }) {
     20_000,
     'shell.counts',
   );
+  const [navigationOpen, setNavigationOpen] = useState(false);
+  const navigationButton = useRef<HTMLButtonElement>(null);
   const [askOpen, setAskOpen] = useState(false);
   const [pending, setPending] = useState<string | null>(null);
   const [prefill, setPrefill] = useState<string | null>(null);
@@ -192,17 +194,26 @@ function Shell({ subPath, parts }: { subPath: string; parts: OpParts }) {
   return (
     <AskContext.Provider value={openAsk}>
       <div className="op-shell-main" ref={main}>
-        <header className="op-header">
+        <header className="op-header" onKeyDown={(e) => {
+          if (e.key !== 'Escape' || !navigationOpen) return;
+          e.preventDefault();
+          e.stopPropagation();
+          setNavigationOpen(false);
+          navigationButton.current?.focus();
+        }}>
           <div className="op-header-in">
+            {box.layout === 'phone' && <button ref={navigationButton} type="button" className="op-menu" aria-label="Open navigation" aria-expanded={navigationOpen} aria-controls="op-main-nav" onClick={() => setNavigationOpen((open) => !open)}>
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true"><path d="M3 5h18M3 12h18M3 19h18" /></svg>
+            </button>}
             <div className="op-brand" data-static>
-              <OptimusMark size={26} />
+              <OptimusMark size={30} />
               Optimus
             </div>
-            <nav className="op-nav" aria-label="Optimus" data-static>
+            <nav id="op-main-nav" className="op-nav" aria-label="Optimus" hidden={box.layout === 'phone' && !navigationOpen} data-static>
               {TABS.map((t) => {
                 const n = badge(t.id);
                 return (
-                  <button key={t.id || 'overview'} type="button" aria-current={route.tab === t.id ? 'page' : undefined} onClick={() => go(t.id)}>
+                  <button key={t.id || 'overview'} type="button" aria-current={route.tab === t.id ? 'page' : undefined} onClick={() => { setNavigationOpen(false); go(t.id); }}>
                     {t.name}
                     {n > 0 && (
                       <span className="op-badge" aria-label={t.id === 'threads' ? `${n} waiting` : `${n} waiting for your OK`}>
@@ -214,8 +225,7 @@ function Shell({ subPath, parts }: { subPath: string; parts: OpParts }) {
               })}
             </nav>
             <LiveBadge />
-            <button type="button" className="op-btn op-btn-primary op-ask-btn" title="Ask Optimus (⌘K)" onClick={() => setAskOpen(true)}>
-              <SparkIcon size={16} />
+            <button type="button" className="op-btn op-ask-btn" title="Ask Optimus (⌘K)" onClick={() => setAskOpen(true)}>
               Ask Optimus
             </button>
           </div>

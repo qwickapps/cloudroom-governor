@@ -74,7 +74,11 @@ function ProviderMark({ provider }: { provider: ProviderRow }) {
 }
 
 export function modelName(m: Pick<CatalogRow, 'display_name' | 'model'>): string {
-  return m.display_name?.trim() || modelLabel(m.model);
+  const name = m.display_name?.trim() || modelLabel(m.model);
+  // Codex may advertise only "6.3-Astra". Keep the model family visible.
+  return /^gpt[-_]/i.test(m.model) && /^\d+(?:\.\d+)*(?:[- ]|$)/.test(name)
+    ? `GPT-${name.replace(/^(\d+(?:\.\d+)*)[- ]+/, '$1 ')}`
+    : name;
 }
 
 /** Native providers first (Claude Code, Codex…), then harnesses, each by name. */

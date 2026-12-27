@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.3.0 — 2026-12-27
+
+- Redesigned Presets with a compact list, model order editor, templates, safe deletion and clear Automatic/Custom controls.
+- Added per-account pace controls and searchable Models under Settings.
+
 ## 1.2.6
 
 - **Let an account run ahead of pace.** Set this on the command line and choose how much to save for emergencies.
