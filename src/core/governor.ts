@@ -2168,7 +2168,7 @@ export class GovernorCore {
       // A turn that ran and ended normally: its provider works. A pending resume is never touched here: a started turn already removed any older
       // one, and one made while this turn ended (the hard stop landed during the token read) is still owed.
       if (why === 'thread idle' && lease.status === 'running') {
-        this.providerWorks(threadId, lease.acquired_at);
+        if (!(await this.answeredNothing(threadId, lease.acquired_at))) this.providerWorks(threadId, lease.acquired_at);
         await this.noteOutcomeCompleted(threadId);
       }
     }
@@ -2681,7 +2681,7 @@ export class GovernorCore {
   }
 
   /** Tell a failed subagent's parent, once per `key` (the thread until it works again, or a closed lane). */
-  private async tellParent(threadId: string, words: string, now: number, key = threadId): Promise<void> {
+  private async tellParent(threadId: string, words: string, now: number, key = threadId, early = false): Promise<void> {
     const parent = await this.port.threadParent?.(threadId).catch(() => null);
     if (!parent || parent === threadId || this.manualStops.has(parent)) return;
     const status = await this.port.threadStatus(parent).catch(() => null);
@@ -2691,7 +2691,7 @@ export class GovernorCore {
     if (!mark.run(told, now).changes) return;
     try {
       await this.port.sendMessage(parent, `${REASON_PREFIX}: your subagent @thread:${threadId} failed: ${words}`);
-      if (key !== threadId) mark.run(`${parent}|${threadId}`, now);
+      if (key !== threadId && !early) mark.run(`${parent}|${threadId}`, now);
     } catch (err) {
       this.db.prepare(`DELETE FROM parent_told WHERE key = ?`).run(told);
       this.log('warn', `telling ${parent} about the failed ${threadId} failed: ${msg(err)}`);
@@ -2891,7 +2891,7 @@ export class GovernorCore {
     if (this.manualStops.has(id) || this.lease(id)?.acquired_at !== lease.acquired_at || await this.port.threadStatus(id).catch(() => null) !== 'active') {
       return void done('superseded', 'the thread moved on');
     }
-    if (keeps) await this.tellParent(id, `${why}. Its model is pinned or it has no preset, so it is restarted on the same model. Check it, or start it on another lane.`, now);
+    if (keeps) await this.tellParent(id, `${why}. Its model is pinned or it has no preset, so it is restarted on the same model. Check it, or start it on another lane.`, now, `early|${id}`, true);
     if (asked) this.stallStopRequests.set(asked, now);
     try {
       await this.port.stopThread(id);
@@ -3061,6 +3061,13 @@ export class GovernorCore {
     put.run(provider, 0, 0, now + cooldown, opened, why);
     const count = trial ? 'failed again after a pause' : `${failures} failures in a row`;
     this.event('provider_down', { detail: `${provider}: ${count} (${why}); its agent work moves or waits for ${duration(cooldown)}` });
+  }
+
+  /** A turn that ended without output, while a model is closed for answering nothing: it is no proof that the model works. */
+  private async answeredNothing(threadId: string, startedAt: number): Promise<boolean> {
+    if (!this.db.prepare(`SELECT 1 FROM lane_blocks WHERE kind = 'silent' LIMIT 1`).get()) return false;
+    const a = await this.port.turnActivity(threadId).catch(() => null);
+    return a?.itemAt !== undefined && (a.itemAt === null || a.itemAt < startedAt);
   }
 
   /** A turn on the thread's provider ended normally: the provider works. */
@@ -3942,6 +3949,7 @@ export class GovernorCore {
       slackAllowance: t ? t.allowance : null,
       // Also when only the spare points or the forecast hold it: the use is still under the line then.
       opensAt: t ? stepOpens(t, t.allowance - t.slack + t.committed + s.min_slack_pct) : null,
+      p1OpensAt: t ? stepOpens(t, t.allowance - t.slack + t.committed - s.pace_reserve_pct) : null,
       minSlack: s.min_slack_pct,
       intervalFactor: launchIntervalFactor(slack, s.min_slack_pct),
       exhausted: b.exhausted ?? null,

@@ -85,17 +85,41 @@ describe('a turn that writes nothing', () => {
     expect(second.action).toBe('wait');
   });
 
-  it('after the last restart fails, the parent gets a message', async () => {
+  it('a trial that ends without output leaves the model closed; one with output opens it', async () => {
+    const w = await fleet();
+    await w.start('t1');
+    await w.start('t2');
+    await w.run(5);
+    const blocked = () => w.db.prepare("SELECT 1 FROM lane_blocks WHERE kind = 'silent'").get() !== undefined;
+    const until = (w.db.prepare("SELECT until FROM lane_blocks WHERE kind = 'silent'").get() as { until: number }).until;
+    w.clock.advance(until - w.clock.t + 1);
+    const trial = async (id: string, itemAt: () => number | null) => {
+      await w.start(id);
+      w.cloud.activity.set(id, { ...silent, progressAt: w.clock.t, itemAt: itemAt() });
+      w.clock.advance(1000);
+      w.cloud.status.set(id, 'idle');
+      await w.core.threadEnded(id, 'thread idle');
+    };
+    await trial('t4', () => null);
+    expect(blocked()).toBe(true);
+    w.clock.advance(4 * 3_600_000);
+    await trial('t5', () => w.clock.t + 500);
+    expect(blocked()).toBe(false);
+  });
+
+  it('a pinned model that keeps stalling still ends with a message to the parent', async () => {
     const w = await fleet();
     await w.start('t1', 'a', null);
     for (let n = 0; n < 4; n++) {
       await w.run(6);
       w.cloud.status.set('t1', 'idle');
       await w.core.threadEnded('t1', 'thread idle');
+      w.db.prepare('DELETE FROM lane_blocks').run(); // as after its pause
       w.clock.advance(MIN);
       await w.core.decide(input('t1', { providerId: 'oc', model: 'a', initiator: 'agent', parentThreadId: 'lead' }));
       w.cloud.status.set('t1', 'active');
+      w.cloud.activity.set('t1', { ...silent, progressAt: w.clock.t });
     }
-    expect(w.toParent().join('\n')).toMatch(/Stalled\. not restarted|restarted on the same model/);
+    expect(w.toParent().join('\n')).toMatch(/Stalled\. /);
   });
 });

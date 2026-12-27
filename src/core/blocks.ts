@@ -43,6 +43,8 @@ export function closeLane(db: DB, kind: BlockKind, lane: Lane, host: string | nu
   const [model, hostId] = kind === 'quota-out' ? ['', ''] : [kind === 'missing' ? '' : lane.model ?? '', host ?? ''];
   const prev = db.prepare(`SELECT * FROM lane_blocks WHERE provider = ? AND model = ? AND host_id = ?`).get(lane.provider, model, hostId) as LaneBlock | undefined;
   if (prev && prev.kind === kind && prev.until > now) return prev;
+  // A silent stall says less than a sign-out or a model that is gone: it never replaces one still in force.
+  if (kind === 'silent' && prev && prev.kind !== 'silent' && (prev.until > now || prev.kind === 'signed-out')) return prev;
   const strikes = (prev?.strikes ?? 0) + 1;
   // A sign-out nobody has fixed stays the same one; a quota that ran out again is a new one.
   const since = prev?.kind === 'signed-out' && kind === 'signed-out' ? prev.since : now;
