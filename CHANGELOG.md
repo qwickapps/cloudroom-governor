@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.2.5
+
+- The feedback picture is kept only when what was shared is this Optimus tab, and pointing at an element never copies a label or a name.
+- A turn with no output at all is now noticed after 4 minutes and restarted on another model of its preset, not the same one; a pinned model is kept and its parent told at once. Two such stalls on one model within 2 hours close it to new starts for 2 hours, doubling to at most 8, and the page says when it is tried again. A start held by a pace line now always says when it can start.
+
 ## 1.2.4
 
 - The ten-minute check for failed threads asked the server for a sort order it does not have, so it never ran. It now runs, once a minute, and a warning about it is logged at most once an hour.

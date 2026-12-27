@@ -1,20 +1,58 @@
 // Looking at the page for a report: pointing at an element, and (where the browser allows it) taking a picture of this tab. Nothing is stored or sent
 // from here; the picture goes to the editor, where the person covers what is private and sees the result before anything is used.
 
-/** What an element is, in words that carry no content: its tag, role or accessible kind, and Optimus's own class names. Never its text. */
+/** The fixed test ids Optimus's own regions carry. A test id built from data (a row, a key, a route) is never named. */
+const REGIONS = /^(optimus-(overview|threads|machines|presets|settings|history|logs)|thread-list-scroll|thread-detail-columns|thread-machine-status|governor-settings|ask-backdrop|change-readback|host-busy|providers-old|ungoverned)$/;
+
+/** What an element is, in words that carry no content: its tag, role, Optimus's own class names and region test id. Never its text or a label. */
 export function describeElement(el: Element): string {
   const tag = el.tagName.toLowerCase();
   const role = el.getAttribute('role');
   const classes = [...el.classList].filter((c) => /^(op|qa)-[a-z0-9-]+$/.test(c)).slice(0, 2);
   let where = '';
-  for (let p = el.parentElement, n = 0; p && n < 6; p = p.parentElement, n++) {
-    const region = p.getAttribute('data-testid') ?? (p.getAttribute('role') === 'region' ? p.getAttribute('aria-label') : null);
-    if (region && /^[\w .:-]{1,40}$/.test(region)) {
+  for (let p: Element | null = el, n = 0; p && n < 7; p = p.parentElement, n++) {
+    const region = p.getAttribute('data-testid');
+    if (region && REGIONS.test(region)) {
       where = ` in ${region}`;
       break;
     }
   }
-  return `${tag}${role ? `[role=${role}]` : ''}${classes.map((c) => `.${c}`).join('')}${where}`;
+  return `${tag}${role && /^[a-z]+$/.test(role) ? `[role=${role}]` : ''}${classes.map((c) => `.${c}`).join('')}${where}`;
+}
+
+/**
+ * The proof that a captured frame is this page: a few squares of random colours in its top left corner while the picture is taken. A browser may
+ * let the person share any tab, and another tab of the same size would pass every other check and be masked in the wrong places.
+ */
+const MARK_SIZE = 16;
+const MARK_COLOURS: readonly (readonly [number, number, number])[] = [[255, 0, 0], [0, 255, 0], [0, 0, 255], [0, 255, 255], [255, 0, 255], [255, 255, 0]];
+
+export function placeMark(): { colours: (readonly [number, number, number])[]; remove: () => void } {
+  const random = crypto.getRandomValues(new Uint8Array(8));
+  const colours = [...random].map((n) => MARK_COLOURS[n % MARK_COLOURS.length]!);
+  const bar = document.createElement('div');
+  bar.setAttribute('data-capture-mark', '');
+  bar.setAttribute('aria-hidden', 'true');
+  bar.style.cssText = 'position:fixed;inset:0 auto auto 0;margin:0;padding:0;border:0;background:none;overflow:visible;display:flex;z-index:2147483647;pointer-events:none;forced-color-adjust:none';
+  for (const [r, g, b] of colours) {
+    const square = document.createElement('div');
+    square.style.cssText = `width:${MARK_SIZE}px;height:${MARK_SIZE}px;background:rgb(${r},${g},${b})`;
+    bar.append(square);
+  }
+  document.body.append(bar);
+  // In the top layer, so an open dialog and its backdrop don't dim the squares.
+  bar.setAttribute('popover', 'manual');
+  try { bar.showPopover?.(); } catch { /* no popover support: the z-index serves */ }
+  return { colours, remove: () => bar.remove() };
+}
+
+/** Whether the frame shows the squares where this page drew them. `scale` is picture pixels per page pixel. */
+export function showsMark(pixel: (x: number, y: number) => ArrayLike<number>, colours: readonly (readonly [number, number, number])[], scale: number): boolean {
+  return colours.every((want, i) => {
+    const got = pixel(Math.floor((i + 0.5) * MARK_SIZE * scale), Math.floor((MARK_SIZE / 2) * scale));
+    // Each channel is fully on or off; a capture's colour handling moves it a little, never across the middle.
+    return want.every((v, c) => (v > 127 ? got[c]! > 160 : got[c]! < 96));
+  });
 }
 
 export interface Rect {
@@ -94,13 +132,15 @@ export let lastCaptureProblem = '';
 
 /**
  * One frame of THIS tab as a PNG, or null when the person declines, the browser or host does not allow it, or what was shared is not this tab
- * (another window or screen would not line up with the cover). The stream is stopped at once.
+ * (another tab, window or screen: the frame must show this page's own random squares). The stream is stopped at once.
  */
 export async function captureTab(): Promise<Blob | null> {
   lastCaptureProblem = '';
   if (!canCapture()) return null;
   let stream: MediaStream | null = null;
+  let mark: ReturnType<typeof placeMark> | null = null;
   try {
+    mark = placeMark();
     stream = await navigator.mediaDevices.getDisplayMedia({ video: { displaySurface: 'browser' }, audio: false, preferCurrentTab: true, selfBrowserSurface: 'include' } as DisplayMediaStreamOptions);
     const surface = (stream.getVideoTracks()[0]?.getSettings() as { displaySurface?: string } | undefined)?.displaySurface;
     if (surface && surface !== 'browser') {
@@ -112,18 +152,31 @@ export async function captureTab(): Promise<Blob | null> {
     video.srcObject = stream;
     await video.play();
     await new Promise((r) => setTimeout(r, 120)); // the first frame
-    if (!video.videoWidth || !video.videoHeight) {
-      lastCaptureProblem = 'The picture came back empty. Nothing was kept.';
+    // The first frames can be stale or change size, so a few are looked at. Only one that shows this page's squares where it drew them is kept.
+    const canvas = document.createElement('canvas');
+    const ctx = canvas.getContext('2d');
+    let scale = 0;
+    for (let look = 0; look < 12 && !scale; look++) {
+      if (look) await new Promise((r) => setTimeout(r, 150));
+      if (!video.videoWidth || !video.videoHeight) continue;
+      canvas.width = video.videoWidth;
+      canvas.height = video.videoHeight;
+      ctx!.drawImage(video, 0, 0, canvas.width, canvas.height);
+      const s = canvas.width / window.innerWidth;
+      if (showsMark((x, y) => ctx!.getImageData(x, y, 1, 1).data, mark.colours, s)) scale = s;
+    }
+    if (!scale || !ctx) {
+      lastCaptureProblem = canvas.width ? 'What was shared is not this Optimus tab. Nothing was kept.' : 'The picture came back empty. Nothing was kept.';
       return null;
     }
-    const canvas = document.createElement('canvas');
-    canvas.width = video.videoWidth;
-    canvas.height = video.videoHeight;
-    canvas.getContext('2d')!.drawImage(video, 0, 0);
+    // The squares themselves are no part of the report.
+    ctx.fillStyle = '#000';
+    ctx.fillRect(0, 0, Math.ceil(mark.colours.length * MARK_SIZE * scale), Math.ceil(MARK_SIZE * scale));
     return await new Promise<Blob | null>((res) => canvas.toBlob((b) => res(b), 'image/png'));
   } catch {
     return null;
   } finally {
+    mark?.remove();
     stream?.getTracks().forEach((t) => t.stop());
   }
 }

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from 'vitest';
-import { coverRects, describeElement, pickElement, prepareShot, toFrame } from '../../src/ui/feedback/capture.js';
+import { coverRects, describeElement, pickElement, placeMark, prepareShot, showsMark, toFrame } from '../../src/ui/feedback/capture.js';
 import { buildDetails, detailsBlock, safeLine } from '../../src/ui/feedback/details.js';
 
 const ENV = { version: '1.2.3', browser: 'Chrome 142', system: 'macOS', layout: 'phone', viewport: { width: 391, height: 844 }, theme: 'dark' as const };
@@ -35,7 +35,7 @@ describe('capture helpers', () => {
   it('names an element without its text', () => {
     document.body.innerHTML = '<section data-testid="threads-page"><button class="op-thread-btn x-other" role="button">Secret thread title</button></section>';
     const d = describeElement(document.querySelector('button')!);
-    expect(d).toBe('button[role=button].op-thread-btn in threads-page');
+    expect(d).toBe('button[role=button].op-thread-btn');
     expect(d).not.toContain('Secret');
   });
 
@@ -116,5 +116,29 @@ describe('capture helpers', () => {
     key('Escape');
     expect(await picked).toBeNull();
     expect(document.querySelector('.op-pick-layer')).toBeNull();
+  });
+});
+
+describe('what must never ride along', () => {
+  it('names a region only by a fixed test id, never by a label or an id built from data', () => {
+    document.body.innerHTML = '<div role="region" aria-label="Acme payroll"><div data-testid="key-acme-prod"><button role="Acme">x</button></div></div>';
+    expect(describeElement(document.querySelector('button')!)).toBe('button');
+    document.body.innerHTML = '<div data-testid="optimus-threads"><div role="region" aria-label="Acme payroll"><button>x</button></div></div>';
+    expect(describeElement(document.querySelector('button')!)).toBe('button in optimus-threads');
+  });
+
+  it('names no test id outside the fixed list', () => {
+    document.body.innerHTML = '<div data-testid="optimus-payroll"><button>x</button></div>';
+    expect(describeElement(document.querySelector('button')!)).toBe('button');
+  });
+
+  it('knows its own page from another tab by the random squares', () => {
+    const mark = placeMark();
+    const at = (x: number) => mark.colours[Math.floor(x / 32)]!;
+    expect(showsMark((x) => at(x), mark.colours, 2)).toBe(true);
+    expect(showsMark(() => [20, 24, 33], mark.colours, 2)).toBe(false);
+    expect(showsMark((x) => at(x).map((v) => (v > 127 ? 0 : 255)), mark.colours, 2)).toBe(false);
+    mark.remove();
+    expect(document.querySelector('[data-capture-mark]')).toBeNull();
   });
 });

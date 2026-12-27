@@ -474,27 +474,33 @@ export function sdkPort(bb: RoomPluginApi, clock: Clock = systemClock, readRoom:
       return readRoom();
     },
     async turnActivity(threadId) {
-      const [progress, watchdog, started] = await Promise.all([
+      const [progress, watchdog, started, items] = await Promise.all([
         bb.sdk.threads.events.list({ threadId, types: PROGRESS_EVENTS, order: 'desc', limit: '1' }),
         bb.sdk.threads.events.list({ threadId, types: ['system/provider-turn-watchdog'], order: 'desc', limit: '1' }),
-        bb.sdk.threads.events.list({ threadId, types: ['item/started'], order: 'desc', limit: '1' }),
+        bb.sdk.threads.events.list({ threadId, types: ['item/started'], order: 'desc', limit: String(EVENT_PAGE) }),
+        bb.sdk.threads.events.list({ threadId, types: ['item/started', ...ITEM_EVENTS], order: 'desc', limit: String(EVENT_PAGE) }),
       ]);
       // Is the newest item that started still open? Read what came after it (its completion, or the
       // end or replacement of its turn) in pages of at most 100, Cloudroom's limit.
-      const newest = started[0] as { seq?: unknown; data?: { item?: { id?: unknown } } } | undefined;
+      const step = (started as { data?: { item?: { type?: string } } }[]).find((e) => e.data?.item?.type !== 'userMessage');
+      const newest = step as { seq?: unknown; data?: { item?: { id?: unknown } } } | undefined;
       const after: unknown[] = [];
       if (newest && typeof newest.seq === 'number') {
         let from = newest.seq;
         for (let page = 0; page < EVENT_PAGES; page++) {
           const rows = (await bb.sdk.threads.events.list({ threadId, types: STEP_ENDS, afterSeq: String(from), order: 'asc', limit: String(EVENT_PAGE) })) as { seq?: unknown }[];
           after.push(...rows);
-          if (rows.length < EVENT_PAGE || openItemFrom(started[0], after) === null) break;
+          if (rows.length < EVENT_PAGE || openItemFrom(step, after) === null) break;
           const last = rows[rows.length - 1]?.seq;
           if (typeof last !== 'number' || last <= from) break;
           from = last;
         }
       }
-      return { ...turnActivityFrom(progress[0], watchdog[0]), openItem: openItemFrom(started[0], after) };
+      // Output is any item but the echo of the message the turn was given.
+      const output = (items as { createdAt?: unknown; data?: { item?: { type?: string } } }[]).find((e) => e.data?.item?.type !== 'userMessage');
+      // A full page of echoes says nothing about what came before it: not known, so never called silent.
+      const unknown = !output && items.length >= EVENT_PAGE;
+      return { ...turnActivityFrom(progress[0], watchdog[0]), openItem: openItemFrom(step, after), itemAt: unknown ? undefined : finite(output?.createdAt) };
     },
     async latestTurnRequestId(threadId) {
       const rows = await bb.sdk.threads.events.list({ threadId, types: ['client/turn/requested'], order: 'desc', limit: '20' });
@@ -552,6 +558,8 @@ const PROGRESS_EVENTS = [
   'thread/contextWindowUsage/updated',
   'thread/compacted',
 ] as const;
+
+const ITEM_EVENTS = PROGRESS_EVENTS.filter((t): t is Extract<(typeof PROGRESS_EVENTS)[number], `item/${string}`> => t.startsWith('item/'));
 
 /** Cloudroom's most events per threads.events.list page, and how many pages a progress read may take. */
 const EVENT_PAGE = 100;
