@@ -103,6 +103,9 @@ describe('a turn that writes nothing', () => {
     await trial('t4', () => null);
     expect(blocked()).toBe(true);
     w.clock.advance(4 * 3_600_000);
+    await trial('t6', () => undefined as never); // not known
+    expect(blocked()).toBe(true);
+    w.clock.advance(8 * 3_600_000);
     await trial('t5', () => w.clock.t + 500);
     expect(blocked()).toBe(false);
   });
