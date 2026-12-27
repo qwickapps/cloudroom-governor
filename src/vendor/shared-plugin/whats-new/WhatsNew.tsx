@@ -17,13 +17,13 @@ export interface WhatsNewProps {
   storage?: StorageAdapter;
 }
 
-function Entry({ entry, current }: { entry: ChangelogEntry; current?: boolean }) {
+function Entry({ entry, current, showVersion = true }: { entry: ChangelogEntry; current?: boolean; showVersion?: boolean }) {
   return (
     <div className="qa-wn-entry">
       <h4 className="qa-wn-version">
-        {entry.version}
+        {showVersion ? entry.version : null}
         {current ? <span className="qa-wn-current"> · installed</span> : null}
-        <span className="qa-wn-date"> · {entry.date}</span>
+        <span className="qa-wn-date">{showVersion ? ' · ' : ''}{entry.date}</span>
       </h4>
       <ul className="qa-wn-list">
         {entry.highlights.map((h, i) => (
@@ -66,7 +66,7 @@ export function WhatsNew({ pluginId, pluginName, version, changelog, userKey, st
           <h3 id={headingId} className="qa-wn-title">
             What&rsquo;s new in {pluginName} {entry.version}
           </h3>
-          <Entry entry={entry} />
+          <Entry entry={entry} showVersion={false} />
           <div className="qa-wn-actions">
             <button
               type="button"
