@@ -13,12 +13,12 @@
         {
           "kind": "fixed",
           "title": "Long conversations",
-          "body": "Optimus tries a larger model or alerts the parent thread once."
+          "body": "Chats may wait for a model that fits. If none fit, an eligible parent gets one alert."
         },
         {
           "kind": "improved",
           "title": "Fewer warnings",
-          "body": "If a computer can’t list its models, Optimus warns at most once a day."
+          "body": "If provider status can’t be read, Optimus warns once per computer per UTC day."
         }
       ]
     },
