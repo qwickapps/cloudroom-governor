@@ -17,10 +17,13 @@ import { deleteRoute, getRoute, normalizeRoute, RouteError, setRoute, type Route
 
 export type ChangeOp =
   | { kind: 'settings'; patch: Record<string, unknown> }
+  | { kind: 'accountPace'; account: string; value: GovernorSettings['account_pace'][string] | null }
   | { kind: 'policy'; input: PolicyInput }
   | { kind: 'policyDelete'; id: string }
   | { kind: 'preset'; input: PresetInput }
   | { kind: 'presetDelete'; id: string }
+  /** One bulk replacement; the exact rows are kept for undo. Pins and stored lanes stay intact. */
+  | { kind: 'presetTransfer'; from: string; to: string; active: string[]; seen: string[]; fallbacks: string[]; isDefault: boolean }
   | { kind: 'threadPriority'; threadId: string; priority: Priority; reason?: string | null }
   | { kind: 'threadPreset'; threadId: string; preset: string | null }
   /** `was` is set only on the undo of a move: the pin and home to put back. A move asked for pins the thread. */
@@ -133,6 +136,9 @@ export function describe(core: GovernorCore, ops: ChangeOp[]): ChangeLine[] {
   const title = (id: string) => (db.prepare(`SELECT title FROM thread_class WHERE thread_id = ?`).get(id) as { title: string | null } | undefined)?.title ?? core.listedTitles.get(id) ?? 'A thread';
   for (const op of ops) {
     switch (op.kind) {
+      case 'accountPace':
+        lines.push({ label: `Account pace: ${op.account}`, before: fmtValue('account_pace', core.settings().account_pace[op.account] ? { [op.account]: core.settings().account_pace[op.account] } : {}), after: op.value ? fmtValue('account_pace', { [op.account]: op.value }) : 'Default' });
+        break;
       case 'settings':
         for (const [k, v] of Object.entries(op.patch)) {
           if (JSON.stringify(s[k]) === JSON.stringify(v)) continue;
@@ -178,6 +184,9 @@ export function describe(core: GovernorCore, ops: ChangeOp[]): ChangeLine[] {
         if (op.input.auto_exclude !== undefined && op.input.auto_exclude !== p.auto_exclude) lines.push({ label: `${name}: never used`, before: lanesText(p.auto_exclude) || 'none', after: lanesText(op.input.auto_exclude) || 'none' });
         break;
       }
+      case 'presetTransfer':
+        lines.push({ label: 'Replace preset references', before: getPreset(db, op.from)?.name ?? op.from, after: getPreset(db, op.to)?.name ?? op.to });
+        break;
       case 'presetDelete':
         lines.push({ label: `Preset ${getPreset(db, op.id)?.name ?? op.id}`, before: 'on', after: 'deleted' });
         break;
@@ -287,6 +296,10 @@ export function validateOps(core: GovernorCore, ops: unknown): ChangeOp[] {
         if (!raw.patch || typeof raw.patch !== 'object') throw new ChangeError('settings needs a patch');
         out.push({ kind, patch: raw.patch as Record<string, unknown> });
         break;
+      case 'accountPace':
+        if (typeof raw.account !== 'string' || !/^[a-z0-9][a-z0-9._@:-]*$/i.test(raw.account) || (raw.value !== null && (!raw.value || typeof raw.value !== 'object'))) throw new ChangeError('an account pace change needs its account and settings');
+        out.push({ kind, account: raw.account, value: raw.value as GovernorSettings['account_pace'][string] | null });
+        break;
       case 'policy':
         if (!raw.input || typeof (raw.input as { id?: unknown }).id !== 'string') throw new ChangeError('a lane change needs its id');
         out.push({ kind, input: raw.input as PolicyInput });
@@ -300,6 +313,15 @@ export function validateOps(core: GovernorCore, ops: unknown): ChangeOp[] {
         if (!raw.input || typeof (raw.input as { id?: unknown }).id !== 'string') throw new ChangeError('a preset change needs its id');
         out.push({ kind, input: raw.input as PresetInput });
         break;
+      case 'presetTransfer': {
+        if (typeof raw.from !== 'string' || typeof raw.to !== 'string' || raw.from === raw.to || !getPreset(core.db, raw.from) || !getPreset(core.db, raw.to)) throw new ChangeError('a replacement needs two existing presets');
+        for (const field of ['active', 'seen', 'fallbacks']) {
+          if (!Array.isArray(raw[field]) || !(raw[field] as unknown[]).every((id) => typeof id === 'string' && id.length > 0)) throw new ChangeError('replacement references must be ids');
+        }
+        if (typeof raw.isDefault !== 'boolean') throw new ChangeError('replacement needs its default state');
+        out.push({ kind, from: raw.from, to: raw.to, active: raw.active as string[], seen: raw.seen as string[], fallbacks: raw.fallbacks as string[], isDefault: raw.isDefault });
+        break;
+      }
       case 'threadPriority':
         if (!hasThread(raw.threadId)) throw new ChangeError('no such thread');
         if (![0, 1, 2, 3].includes(raw.priority as number)) throw new ChangeError('priority is 0 to 3');
@@ -372,6 +394,8 @@ function inverseOf(core: GovernorCore, op: ChangeOp): ChangeOp | null {
   // An archived thread's class is read from its row, put back first.
   if ('threadId' in op) core.restoreSeen(op.threadId);
   switch (op.kind) {
+    case 'accountPace':
+      return { kind: 'accountPace', account: op.account, value: core.settings().account_pace[op.account] ?? null };
     case 'settings': {
       const s = core.settings() as unknown as Record<string, unknown>;
       return { kind: 'settings', patch: Object.fromEntries(Object.keys(op.patch).map((k) => [k, s[k]])) };
@@ -400,6 +424,8 @@ function inverseOf(core: GovernorCore, op: ChangeOp): ChangeOp | null {
       const input = withoutStamp(p);
       return { kind: 'preset', input };
     }
+    case 'presetTransfer':
+      return { ...op, from: op.to, to: op.from };
     case 'threadPriority': {
       const r = db.prepare(`SELECT priority, priority_reason FROM thread_class WHERE thread_id = ?`).get(op.threadId) as { priority: Priority; priority_reason: string | null } | undefined;
       return r ? { kind: 'threadPriority', threadId: op.threadId, priority: r.priority, reason: r.priority_reason } : null;
@@ -435,6 +461,12 @@ function applySync(core: GovernorCore, op: ChangeOp, by: string): void {
   const db = core.db;
   const now = core.clock.now();
   switch (op.kind) {
+    case 'accountPace': {
+      const entries = { ...core.settings().account_pace };
+      if (op.value) entries[op.account] = op.value; else delete entries[op.account];
+      updateSettings(db, { account_pace: entries });
+      break;
+    }
     case 'settings':
       updateSettings(db, op.patch);
       break;
@@ -452,6 +484,19 @@ function applySync(core: GovernorCore, op: ChangeOp, by: string): void {
       if (!getPreset(db, op.id)) throw new ChangeError(`no preset named ${op.id}`);
       deletePreset(db, op.id);
       break;
+    case 'presetTransfer': {
+      if (!getPreset(db, op.to)) throw new ChangeError(`no preset named ${op.to}`);
+      if (op.fallbacks.includes(op.to)) throw new ChangeError('Choose a replacement that does not fall back to this preset.');
+      const ids = [...new Set([...op.active, ...op.seen])];
+      for (const table of ['thread_class', 'thread_seen'] as const) {
+        const update = db.prepare(`UPDATE ${table} SET preset = ? WHERE thread_id = ? AND preset = ?`);
+        for (const id of ids) update.run(op.to, id, op.from);
+      }
+      const fallback = db.prepare('UPDATE presets SET step_down = ? WHERE id = ? AND step_down = ?');
+      for (const id of op.fallbacks) fallback.run(op.to, id, op.from);
+      if (op.isDefault && core.settings().default_preset === op.from) updateSettings(db, { default_preset: op.to });
+      break;
+    }
     case 'threadPriority':
       core.setThreadPriority(op.threadId, op.priority, undefined, op.reason ?? null);
       break;

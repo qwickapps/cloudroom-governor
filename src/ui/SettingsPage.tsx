@@ -64,6 +64,8 @@ export function SettingsPage({ embedded = false, onLegal, onOpen }: { embedded?:
   const target = TARGETS.find((t) => t.reserve === s.pace_reserve_pct);
 
   const accounts = pools.data.filter((p) => p.kind !== 'unverified');
+  const paceKeys = new Set([...pools.data.filter((p) => p.kind === 'account').map((p) => p.key), ...Object.keys(s.account_pace)]);
+  for (const id of ['claude-code', 'codex']) if (!pools.data.some((p) => p.kind === 'account' && p.provider === id)) paceKeys.add(id);
   const accountProviders = [...new Set(['claude-code', 'codex', ...pools.data.filter((p) => p.kind === 'account' && p.provider).map((p) => p.provider!)])];
 
   return (
@@ -96,10 +98,7 @@ export function SettingsPage({ embedded = false, onLegal, onOpen }: { embedded?:
       </div>
       <ErrorNote error={error} />
 
-      <AccountPace settings={s} accounts={[
-        ...accountProviders.map((id) => ({ id, name: providerLabel(id) })),
-        ...Object.keys(s.account_pace).filter((id) => !accountProviders.includes(id)).map((id) => ({ id, name: poolName(id, machines) })),
-      ]} reload={settings.reload} />
+      <AccountPace settings={s} accounts={[...paceKeys].map((id) => ({ id, name: poolName(id, machines) }))} reload={settings.reload} />
       <details className="op-card op-details"><summary>Reading account usage</summary><div className="op-stack" style={{ marginTop: 16 }}>
       <Card className="op-stack" label="op-acc2-h">
         <h2 id="op-acc2-h" className="op-h2">

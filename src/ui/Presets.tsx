@@ -21,9 +21,9 @@ export function laneWords(lane: { provider: string; model: string | null }, name
 
 interface Detail {
   lane: { provider: string; model: string | null };
-  usable: boolean; room: boolean; stepDown: boolean; why: string | null;
+  preset?: string; usable: boolean; room: boolean; stepDown: boolean; why: string | null;
 }
-export type PresetRow = Preset & { lanes_detail: Detail[]; thread_count: number; protected_preset: boolean; referenced_by: string[] };
+export type PresetRow = Preset & { lanes_detail: Detail[]; thread_count: number; revision: string; route_names?: string[]; protected_preset: boolean; referenced_by: string[] };
 type Catalog = { models: CatalogRow[]; ready: string[] };
 const keyOf = (l: Detail['lane']) => `${l.provider}${l.model ? `:${l.model}` : ''}`;
 const parse = (s: string): Detail['lane'] => { const i = s.indexOf(':'); return i < 0 ? { provider: s, model: null } : { provider: s.slice(0, i), model: s.slice(i + 1) }; };
@@ -116,6 +116,7 @@ function PresetEditor({ preset, all, catalog, defaultId, close, saved }: { prese
   const [error, setError] = useState<string | null>(null);
   const [sheet, setSheet] = useState<'discard' | 'replace' | 'mine' | 'delete' | 'rename' | 'why' | 'actions' | null>(null);
   const [selected, setSelected] = useState(0);
+  const [whyKey, setWhyKey] = useState('');
   const [replacement, setReplacement] = useState('');
   const [picking, setPicking] = useState(false);
   const [query, setQuery] = useState('');
@@ -151,8 +152,8 @@ function PresetEditor({ preset, all, catalog, defaultId, close, saved }: { prese
         if (!id) throw new Error('Give the preset a name.');
         if (all.some((p) => p.id === id || p.name.toLowerCase() === name.trim().toLowerCase())) throw new Error('A preset with this name already exists.');
         input = { id, name: name.trim(), description: spec[2], lanes: base?.lanes ?? '', mode: template === 'Empty' ? 'manual' : 'auto', effort: base?.effort ?? null, needs: base?.needs ?? '', step_down: base?.step_down ?? null };
-      } else input = { id: preset.id, name: name.trim(), mode, ...(mode === 'manual' ? { lanes: lanes.join(', '), auto_order: preset.mode === 'auto' ? preset.lanes : preset.auto_order, auto_exclude: '' } : {}) };
-      const r = await rpc.call('presets.upsert', input);
+      } else input = { id: preset.id, name: name.trim(), mode, ...(mode === 'manual' ? { lanes: lanes.join(', ') } : {}) };
+      const r = await rpc.call('presets.upsert', { ...input, expected: preset?.revision ?? null });
       if (!r.ok) throw new Error(r.error ?? 'Try again');
       saved('Saved. Threads use it from their next message.');
     } catch (e) { setError(`Not saved: ${e instanceof Error ? e.message : String(e)} Your changes are still here.`); } finally { setBusy(false); }
@@ -166,6 +167,9 @@ function PresetEditor({ preset, all, catalog, defaultId, close, saved }: { prese
       saved(`Deleted ${preset.name}. Threads use their replacement from their next message.`);
     } catch (e) { setError(`Not saved: ${e instanceof Error ? e.message : String(e)} Your changes are still here.`); } finally { setBusy(false); }
   };
+  const inherited = preset?.lanes_detail.filter((d) => d.stepDown && !lanes.includes(keyOf(d.lane))) ?? [];
+  const routeNames = preset?.route_names ?? [];
+  const whyDetail = preset?.lanes_detail.find((d) => keyOf(d.lane) === whyKey);
   const affected = preset?.thread_count ?? 0;
   const inUse = affected > 0 || defaultId === preset?.id || !!preset?.referenced_by.length;
   return <>
@@ -175,7 +179,11 @@ function PresetEditor({ preset, all, catalog, defaultId, close, saved }: { prese
         <div className="op-preset-switch" role="group" aria-label="Preset mode"><button type="button" aria-pressed={mode === 'auto'} onClick={() => { if (mode !== 'auto') setSheet('replace'); }}>Automatic</button><button type="button" aria-pressed={mode === 'manual'} onClick={() => { if (mode !== 'manual') edit(() => {}); }}>Custom</button></div>
         <p className="op-small">{mode === 'auto' ? <>Optimus keeps this list up to date.<br />We ask before switching to Custom.</> : 'You choose the models and their order.'}</p>
         <div className="op-between op-preset-order-head"><h3 className="op-h3">Model order</h3><button type="button" className="op-link" onClick={() => edit(() => setPicking(true))}>+ Add model</button></div>
-        {lanes.length ? <ol className="op-preset-models" aria-label="Model order">{lanes.map((key, i) => <li key={key}><span className="op-preset-number">{i + 1}</span><span className="op-grow"><strong>{words(key).name}</strong><span className={`op-preset-state ${stateOf(key) === 'Ready' ? 'is-ready' : ''}`}>{stateOf(key)}</span></span><button type="button" className="op-link" onClick={() => { setSelected(i); setSheet('why'); }}>Why this model?</button><button type="button" className="op-link op-preset-more" aria-label={`Actions for ${words(key).name}`} onClick={() => { setSelected(i); setSheet('actions'); }}>•••</button></li>)}</ol> : <p className="op-card">No models yet. Add one, or switch to Automatic.</p>}
+        {lanes.length ? <ol className="op-preset-models" aria-label="Model order">{lanes.map((key, i) => <li key={key}><span className="op-preset-number">{i + 1}</span><span className="op-grow"><strong>{words(key).name}</strong><span className={`op-preset-state ${stateOf(key) === 'Ready' ? 'is-ready' : ''}`}>{stateOf(key)}</span></span><button type="button" className="op-link" onClick={() => { setWhyKey(key); setSheet('why'); }}>Why this model?</button><button type="button" className="op-link op-preset-more" aria-label={`Actions for ${words(key).name}`} onClick={() => { setSelected(i); setSheet('actions'); }}>•••</button></li>)}</ol> : <p className="op-card">No models yet. Add one, or switch to Automatic.</p>}
+        {inherited.length > 0 && <section className="op-stack"><h3 className="op-h3">Fallback models</h3><p className="op-small">From the fallback preset. Edit that preset to change these models.</p><ul className="op-preset-models" aria-label="Fallback models">{inherited.map((d) => {
+          const key = keyOf(d.lane);
+          return <li key={key}><span className="op-grow"><strong>{words(key).name}</strong><span className={`op-preset-state ${stateOf(key) === 'Ready' ? 'is-ready' : ''}`}>{stateOf(key)}</span></span><button type="button" className="op-link" onClick={() => { setWhyKey(key); setSheet('why'); }}>Why this model?</button></li>;
+        })}</ul></section>}
         <div className="op-preset-impact">{preset.protected_preset ? <p className="op-small op-preset-protected"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true"><rect x="4" y="10" width="16" height="11" rx="2" /><path d="M8 10V6a4 4 0 0 1 8 0v4" /></svg><span>Jarvis uses this preset, so it can't be deleted.</span></p> : <><span className="op-small">{affected ? `${affected} threads affected${defaultId === preset.id ? ', and new threads' : ''}` : defaultId === preset.id ? 'New threads affected' : 'No threads affected'}</span><button type="button" className="op-link op-tone-bad" onClick={() => { setError(null); setSheet('delete'); }}>Delete preset</button></>}</div>
       </>}
     </PresetDialog>
@@ -188,17 +196,17 @@ function PresetEditor({ preset, all, catalog, defaultId, close, saved }: { prese
     {sheet === 'mine' && <PresetDialog title="Make this your own list?" close={() => setSheet(null)} footer={<><button type="button" className="op-btn" onClick={() => setSheet(null)}>Keep automatic</button><button type="button" className="op-btn op-btn-primary" onClick={() => { setMode('manual'); setDirty(true); setSheet(null); pending.current?.(); pending.current = null; }}>Make it mine</button></>}><p className="op-small">Switch to Custom to choose the models and their order.</p></PresetDialog>}
     {sheet === 'replace' && <PresetDialog title="Replace your list with Optimus's list?" busy={busy} close={() => setSheet(null)} footer={<><button type="button" className="op-btn" onClick={() => setSheet(null)}>Keep mine</button><button type="button" className="op-btn op-btn-primary" onClick={async () => {
       setBusy(true); setError(null);
-      try { const r = await rpc.call('presets.upsert', { id: preset!.id, mode: 'auto', lanes: preset!.auto_order || preset!.lanes, auto_order: '', auto_exclude: '' }); if (!r.ok) throw new Error(r.error ?? 'Try again'); saved('Saved. Threads use it from their next message.'); }
+      try { const r = await rpc.call('presets.upsert', { id: preset!.id, expected: preset!.revision, mode: 'auto' }); if (!r.ok) throw new Error(r.error ?? 'Try again'); saved('Saved. Threads use it from their next message.'); }
       catch (e) { setError(`Not saved: ${e instanceof Error ? e.message : String(e)} Your changes are still here.`); setSheet(null); }
       finally { setBusy(false); }
     }} disabled={busy}>Replace</button></>}><p className="op-small">Your own list will be replaced. {affected ? `${affected} threads use it from their next message.` : 'No threads affected.'}</p></PresetDialog>}
     {sheet === 'rename' && <PresetDialog title="Rename preset" close={() => setSheet(null)} footer={<button type="button" className="op-btn op-btn-primary" onClick={() => setSheet(null)}>Done</button>}><label className="op-field">Name<input className="op-input" value={name} onChange={(e) => { setName(e.target.value); setDirty(true); }} /></label></PresetDialog>}
     {sheet === 'actions' && <PresetDialog title={words(lanes[selected]!).name} close={() => setSheet(null)} footer={<button type="button" className="op-btn" onClick={() => setSheet(null)}>Cancel</button>}><div className="op-preset-actions"><button type="button" disabled={selected === 0} onClick={() => { setSheet(null); move(-1); }}>Move up</button><button type="button" disabled={selected === lanes.length - 1} onClick={() => { setSheet(null); move(1); }}>Move down</button><button type="button" className="op-tone-bad" onClick={() => { setSheet(null); edit(() => setLanes((old) => old.filter((_, i) => i !== selected))); }}>Remove</button></div></PresetDialog>}
-    {sheet === 'why' && <ModelWhy name={words(lanes[selected]!).name} presetId={preset!.id} purpose={preset!.description} lane={parse(lanes[selected]!)} state={stateOf(lanes[selected]!)} close={() => setSheet(null)} />}
-    {sheet === 'delete' && <PresetDialog title={`Delete ${preset!.name}?`} close={() => setSheet(null)} busy={busy} footer={<><button type="button" className="op-btn" disabled={busy} onClick={() => setSheet(null)}>Cancel</button><button type="button" className="op-btn op-btn-danger-fill" disabled={busy || (inUse && !replacement)} onClick={() => void remove()}>{busy ? 'Deleting…' : inUse ? 'Delete and move them' : 'Delete'}</button></>}>
-      <ErrorNote error={error} /><p className="op-small">{inUse ? `${preset!.name} is used by ${affected} threads${defaultId === preset!.id ? ', and new threads' : ''}. What should they use instead?` : `Delete ${preset!.name}? Nothing uses it.`}</p>
+    {sheet === 'why' && <ModelWhy name={words(whyKey).name} presetId={whyDetail?.preset ?? preset!.id} purpose={preset!.description} lane={parse(whyKey)} state={stateOf(whyKey)} close={() => setSheet(null)} />}
+    {sheet === 'delete' && <PresetDialog title={`Delete ${preset!.name}?`} close={() => setSheet(null)} busy={busy} footer={<><button type="button" className="op-btn" disabled={busy} onClick={() => setSheet(null)}>Cancel</button><button type="button" className="op-btn op-btn-danger-fill" disabled={busy || routeNames.length > 0 || (inUse && !replacement)} onClick={() => void remove()}>{busy ? 'Deleting…' : inUse ? 'Delete and move them' : 'Delete'}</button></>}>
+      <ErrorNote error={error} /><p className="op-small">{routeNames.length ? `Change the preset on these routes before deleting: ${routeNames.join(', ')}.` : inUse ? `${preset!.name} is used by ${affected} threads${defaultId === preset!.id ? ', and new threads' : ''}. What should they use instead?` : `Delete ${preset!.name}? Nothing uses it.`}</p>
       {!!preset!.referenced_by.length && <p className="op-small">Also used as a fallback by {preset!.referenced_by.join(', ')}.</p>}
-      {inUse && <><Choices label="Use instead" items={all.filter((p) => p.id !== preset!.id)} value={replacement} choose={setReplacement} /><p className="op-small">Existing threads switch on their next message.</p></>}
+      {inUse && !routeNames.length && <><Choices label="Use instead" items={all.filter((p) => p.id !== preset!.id)} value={replacement} choose={setReplacement} /><p className="op-small">Existing threads switch on their next message.</p></>}
     </PresetDialog>}
   </>;
 }

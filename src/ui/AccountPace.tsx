@@ -18,11 +18,7 @@ function PaceCard({ account, settings, reload }: { account: { id: string; name: 
   const update = async (next: { ahead: boolean; keep_pct: number } | null) => {
     setBusy(true); setError(null); setSaved(false);
     try {
-      // Merge the most recent settings so edits to another account are preserved.
-      const current = (await rpc.call('settings.get', null)).settings as GovernorSettings;
-      const entries = { ...current.account_pace };
-      if (next) entries[account.id] = next; else delete entries[account.id];
-      const r = await rpc.call('settings.update', { account_pace: entries });
+      const r = await rpc.call('settings.accountPace', { account: account.id, value: next });
       if (!r.ok) throw new Error(r.error ?? 'Try again');
       setSaved(true); setDraft(null); reload();
     } catch (e) { setError(`Not saved: ${e instanceof Error ? e.message : String(e)}`); }

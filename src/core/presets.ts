@@ -104,12 +104,21 @@ export function upsertPreset(db: DB, input: PresetInput, now: number): Preset {
      ON CONFLICT(id) DO UPDATE SET name = excluded.name, description = excluded.description, lanes = excluded.lanes,
        effort = excluded.effort, needs = excluded.needs, step_down = excluded.step_down, position = excluded.position,
        mode = excluded.mode, auto_order = excluded.auto_order, auto_exclude = excluded.auto_exclude, updated_at = excluded.updated_at`,
-  ).run({ ...merged, updated_at: now });
+  ).run({ ...merged, updated_at: Math.max(now, (existing?.updated_at ?? -1) + 1) });
   return getPreset(db, input.id)!;
 }
 
+/** Effective assignments, including archived threads, without double-counting saved classes. */
+export function presetThreads(db: DB, id: string): string[] {
+  return (db.prepare(`SELECT thread_id FROM thread_class WHERE preset = ? UNION
+    SELECT thread_id FROM thread_seen s WHERE preset = ? AND NOT EXISTS
+    (SELECT 1 FROM thread_class c WHERE c.thread_id = s.thread_id)`).all(id, id) as { thread_id: string }[]).map((r) => r.thread_id);
+}
+
 export function deletePreset(db: DB, id: string): void {
-  const used = (db.prepare(`SELECT COUNT(*) AS n FROM thread_class WHERE preset = ?`).get(id) as { n: number }).n;
+  const routes = db.prepare('SELECT label FROM routes WHERE preset = ?').all(id) as { label: string }[];
+  if (routes.length) throw new PresetError(`Change the preset on these routes before deleting: ${routes.map((r) => r.label).join(', ')}`);
+  const used = presetThreads(db, id).length;
   if (used > 0) throw new PresetError(`${id} is the preset of ${used} threads; give them another first`);
   const stepping = db.prepare(`SELECT id FROM presets WHERE step_down = ?`).get(id) as { id: string } | undefined;
   if (stepping) throw new PresetError(`${stepping.id} steps down to ${id}; change that first`);

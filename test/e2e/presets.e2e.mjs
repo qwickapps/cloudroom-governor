@@ -219,11 +219,11 @@ try {
       await reserve.fill('30'); await reserve.press('Tab');
       await codex.getByText('Saved', { exact: true }).waitFor();
       assert.equal((await current.rpc['settings.get'](null)).settings.account_pace.codex.keep_pct, 30);
-      pause = 'settings.update';
+      pause = 'settings.accountPace';
       await codex.getByRole('switch').click();
       await codex.getByText('Saving…', { exact: true }).waitFor(); await shot('settings-pace-saving');
       pause = ''; await codex.getByText('Saved', { exact: true }).waitFor();
-      fault = 'settings.update';
+      fault = 'settings.accountPace';
       await codex.getByRole('switch').click();
       await codex.getByText(/Not saved: Example failure/).waitFor(); await shot('settings-pace-error');
       fault = '';
@@ -234,6 +234,31 @@ try {
       await page.getByRole('searchbox', { name: 'Search models', exact: true }).fill('Fable');
       await page.getByRole('list', { name: 'Models', exact: true }).getByText('Fable 5.2', { exact: true }).waitFor();
       await shot('settings-models');
+      // Review regressions: inspect the same inherited model named in Now, in both modes.
+      await current.rpc['presets.upsert']({ id: 'fallback-demo', name: 'Fallback demo', lanes: '', step_down: 'smart', mode: 'manual' });
+      for (const mode of ['manual', 'auto']) {
+        await current.rpc['presets.upsert']({ id: 'fallback-demo', mode });
+        await visit();
+        const summary = page.getByRole('button', { name: /^Fallback demo/ });
+        assert.match(await summary.innerText(), /Now: GPT-6.2 Sol/);
+        await summary.click();
+        const inherited = page.getByRole('list', { name: 'Fallback models', exact: true });
+        await inherited.getByText('GPT-6.2 Sol', { exact: true }).waitFor();
+        assert.equal(await inherited.getByRole('button', { name: /Actions for/ }).count(), 0);
+        await shot(`fallback-${mode}`); await audit();
+        await inherited.getByRole('button', { name: 'Why this model?', exact: true }).click();
+        await page.getByText('Ready now.', { exact: true }).waitFor();
+        await page.keyboard.press('Escape');
+        await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+      }
+      await current.rpc['changes.apply']({ title: 'Synthetic scoped route', ops: [{ kind: 'route', input: { id: 'demo-route', label: 'Restricted work', preset: 'fallback-demo', exclusive: true, steps: [{ label: 'Codex only', provider: 'codex' }] } }] });
+      await visit();
+      await page.getByRole('button', { name: /^Fallback demo/ }).click();
+      await page.getByRole('button', { name: 'Delete preset', exact: true }).click();
+      const routeWarning = page.getByRole('dialog', { name: 'Delete Fallback demo?', exact: true });
+      await routeWarning.getByText(/Change the preset on these routes before deleting: Restricted work/).waitFor();
+      assert(await routeWarning.getByRole('button', { name: 'Delete', exact: true }).isDisabled());
+      await shot('route-protected'); await audit();
       // Finished load states are checked with a new browser page, without a cached view.
       await page.evaluate(() => localStorage.clear());
       fault = 'presets.list'; await visit();

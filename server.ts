@@ -30,7 +30,7 @@ import { listRoutes } from './src/core/routes.js';
 import { LOG_GROUPS, queryLogs } from './src/core/logs.js';
 import { chooseMode } from './src/core/modes.js';
 import { fixForCode, loadErrorWords, machineNames, machineSummary, nameMachines, needsAttention, poolWords, threadFits, type CapacityFit, type MachineCatalog, type MachineProvider, type MachineRef } from './src/core/machines.js';
-import { defaultModel, deletePreset, EFFORTS, getPreset, knownContext, laneFits, listPresets, presetLanes, PresetError, tagModel, upsertPreset, type CatalogModel } from './src/core/presets.js';
+import { defaultModel, deletePreset, presetThreads, EFFORTS, getPreset, knownContext, laneFits, listPresets, presetLanes, PresetError, tagModel, upsertPreset, type CatalogModel } from './src/core/presets.js';
 import { windowWords } from './src/core/quota.js';
 import { STORE_MAX_AGE_MS, STORE_METHOD, STORE_PLUGIN, UsageSource } from './src/core/cloudroom-usage.js';
 import { MISSING_ACP, type FailedTurn } from './src/core/recovery.js';
@@ -99,6 +99,7 @@ export const rpcContract = defineRpcContract({
   'policies.upsert': { input: policyPatchSchema, output: resultSchema.extend({ policy: policySchema.nullable() }) },
   'policies.delete': { input: z.object({ id: z.string() }).strict(), output: resultSchema },
   'settings.get': { input: z.null(), output: z.object({ settings: settingsSchema, defaults: settingsSchema }) },
+  'settings.accountPace': { input: z.object({ account: z.string().min(1).max(160), value: z.object({ ahead: z.boolean(), keep_pct: z.number().int().min(0).max(50) }).strict().nullable() }).strict(), output: resultSchema },
   'settings.update': { input: settingsSchema.partial().strict(), output: resultSchema.extend({ settings: settingsSchema }) },
   /** A usage reset an account's provider granted: its account and when it expires (ms). */
   'resets.add': { input: z.object({ account: z.string().min(1).max(80), expiresAt: z.number(), note: z.string().max(200).nullable().optional() }).strict(), output: resultSchema },
@@ -143,6 +144,7 @@ export const rpcContract = defineRpcContract({
         mode: z.enum(['auto', 'manual']).optional(),
         auto_order: z.string().optional(),
         auto_exclude: z.string().optional(),
+        expected: z.string().nullable().optional(),
       })
       .strict(),
     output: z.any(),
@@ -891,6 +893,7 @@ export const WRITE_RPCS: Record<string, string> = {
   'policies.upsert': 'Changing a lane',
   'policies.delete': 'Deleting a lane',
   'settings.update': 'Changing settings',
+  'settings.accountPace': 'Changing account pace',
   'resets.add': 'Adding a usage reset',
   'resets.used': 'Marking a usage reset used',
   'resets.remove': 'Removing a usage reset',
@@ -1320,6 +1323,15 @@ export function createPlugin(options: PluginOptions = {}) {
         }
       },
       'settings.get': () => ({ settings: getSettings(db), defaults: DEFAULT_SETTINGS }),
+      'settings.accountPace': async ({ account, value }) => {
+        try {
+          await fromPage(`Changed pace for ${account}`, [{ kind: 'accountPace', account, value }]);
+          return { ok: true, error: null };
+        } catch (err) {
+          if (err instanceof SettingsError || err instanceof ChangeError) return { ok: false, error: err.message };
+          throw err;
+        }
+      },
       'settings.update': async (patch) => {
         try {
           if (!Object.keys(patch).length) return { ok: true, error: null, settings: getSettings(db) };
@@ -1406,10 +1418,10 @@ export function createPlugin(options: PluginOptions = {}) {
             return { ...c, kind: core.laneKind(c.lane), room: c.usable && laneOpen(core, c.lane, '', 1, null).ok, room_agent, modes, ...(start ? { start } : {}) };
           });
           const pick = request ? pickPresetLane(lanes_detail.filter((l) => l.start?.ok)) : undefined;
-          const thread_count = (db.prepare('SELECT COUNT(*) AS n FROM thread_class WHERE preset = ?').get(p.id) as { n: number }).n;
+          const thread_count = presetThreads(db, p.id).length;
           const referenced_by = listPresets(db).filter((other) => other.step_down === p.id).map((other) => other.name);
           const protected_preset = ['super-smart', 'smart', 'average', 'lightweight', 'scientist', 'engineer', 'builder', 'worker', 'leader', 'director'].includes(p.id);
-          return { ...p, thread_count, referenced_by, protected_preset, lanes_detail, ...(request ? { pick: pick ? { lane: pick.lane, mode: pick.start!.mode } : null, wait: pick ? null : lanes_detail.length ? `No lane can start now: ${lanes_detail.map((l) => `${l.lane.provider}${l.lane.model ? `:${l.lane.model}` : ''} ${l.start?.why ?? ''}`.trim()).join('; ')}` : 'the preset has no lanes' } : {}) };
+          return { ...p, revision: JSON.stringify(p), route_names: listRoutes(db).filter((r) => r.preset === p.id).map((r) => r.label), thread_count, referenced_by, protected_preset, lanes_detail, ...(request ? { pick: pick ? { lane: pick.lane, mode: pick.start!.mode } : null, wait: pick ? null : lanes_detail.length ? `No lane can start now: ${lanes_detail.map((l) => `${l.lane.provider}${l.lane.model ? `:${l.lane.model}` : ''} ${l.start?.why ?? ''}`.trim()).join('; ')}` : 'the preset has no lanes' } : {}) };
         }),
       }),
       'models.list': () => ({
@@ -1467,9 +1479,22 @@ export function createPlugin(options: PluginOptions = {}) {
           return { ok: false, error: msg(err) };
         }
       },
-      'presets.upsert': async (input) => {
+      'presets.upsert': async ({ expected, ...input }) => {
         try {
           const existed = getPreset(db, input.id);
+          if (expected === null && (existed || listPresets(db).some((p) => p.name.toLowerCase() === (input.name ?? input.id).trim().toLowerCase()))) throw new PresetError('A preset with this name already exists.');
+          if (typeof expected === 'string' && (!existed || JSON.stringify(existed) !== expected)) throw new PresetError('This preset changed or was deleted. Close it and open it again before saving.');
+          // Restore only the seed list. Current overrides/exclusions, and explicit
+          // caller-supplied seeds, remain authoritative. No extra storage is needed.
+          if (existed?.mode === 'manual' && input.mode === 'auto' && input.lanes === undefined) {
+            const history = db.prepare('SELECT undo_ops FROM changes WHERE undo_ops IS NOT NULL AND status = ? ORDER BY id DESC').all('applied') as { undo_ops: string }[];
+            for (const row of history) {
+              const previous = (JSON.parse(row.undo_ops) as ChangeOp[]).find((op) => op.kind === 'preset' && op.input.id === input.id && op.input.mode === 'auto');
+              if (previous?.kind !== 'preset') continue;
+              input.lanes = previous.input.lanes;
+              break;
+            }
+          }
           await fromPage(`${existed ? 'Changed' : 'Added'} preset ${input.name ?? existed?.name ?? input.id}`, [{ kind: 'preset', input }]);
           core.event('preset_updated', { detail: JSON.stringify(input).slice(0, 1000) });
           return { ok: true, error: null, preset: getPreset(db, input.id)! };
@@ -1483,15 +1508,14 @@ export function createPlugin(options: PluginOptions = {}) {
           const p = getPreset(db, id);
           if (!p) throw new PresetError(`no preset named ${id}`);
           if (['super-smart', 'smart', 'average', 'lightweight', 'scientist', 'engineer', 'builder', 'worker', 'leader', 'director'].includes(id)) throw new PresetError("Jarvis uses this preset, so it can't be deleted.");
-          const threads = db.prepare('SELECT thread_id FROM thread_class WHERE preset = ?').all(id) as { thread_id: string }[];
+          const threads = presetThreads(db, id);
           const isDefault = getSettings(db).default_preset === id;
           if ((expectedThreads !== undefined && expectedThreads !== threads.length) || (expectedDefault !== undefined && expectedDefault !== isDefault)) throw new PresetError('What uses this preset changed. Close this warning and try again.');
           const dependents = listPresets(db).filter((other) => other.step_down === id);
           if ((threads.length || isDefault || dependents.length) && (!replacement || replacement === id || !getPreset(db, replacement))) throw new PresetError('Choose another preset for the work that uses it.');
+          const ids = (table: 'thread_class' | 'thread_seen') => (db.prepare(`SELECT thread_id FROM ${table} WHERE preset = ?`).all(id) as { thread_id: string }[]).map((r) => r.thread_id);
           const ops: ChangeOp[] = [
-            ...threads.map((t) => ({ kind: 'threadPreset' as const, threadId: t.thread_id, preset: replacement! })),
-            ...(isDefault ? [{ kind: 'settings' as const, patch: { default_preset: replacement! } }] : []),
-            ...dependents.map((other) => ({ kind: 'preset' as const, input: { id: other.id, step_down: replacement! } })),
+            ...(replacement ? [{ kind: 'presetTransfer' as const, from: id, to: replacement, active: ids('thread_class'), seen: ids('thread_seen'), fallbacks: dependents.map((p) => p.id), isDefault }] : []),
             { kind: 'presetDelete', id },
           ];
           await fromPage(`Deleted preset ${p.name}`, ops);
