@@ -9,9 +9,11 @@ describe('a refused prompt size', () => {
   it('never cripples a listed model, but lowers it when near the listed size', () => {
     const { db } = setup();
     const listed = promptLimit(db, sonnet)!;
-    recordRefusal(db, sonnet, 100);
+    recordRefusal(db, sonnet, 100, true);
     expect(promptLimit(db, sonnet)).toBe(listed);
-    recordRefusal(db, sonnet, listed - 10_000);
+    recordRefusal(db, sonnet, listed - 10_000); // estimated, not counted by the provider
+    expect(promptLimit(db, sonnet)).toBe(listed);
+    recordRefusal(db, sonnet, listed - 10_000, true);
     expect(promptLimit(db, sonnet)).toBe(listed - 10_001);
   });
 
