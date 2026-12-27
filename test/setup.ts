@@ -12,7 +12,25 @@ vi.mock('@cloudroom-dev/plugin-sdk/testing', async (original) => {
     host.harness.reload = async (...args: Parameters<typeof reload>) => track((await reload(...args)) as Host);
     return host;
   };
-  return { ...sdk, createFakePluginHost: (...args: Parameters<typeof sdk.createFakePluginHost>) => track(sdk.createFakePluginHost(...args)) };
+  const { refuseAsRealServer } = await import('./real-server.js');
+  // Every stubbed call is checked first, the way the live server would check it.
+  const strict = (node: unknown, path: string): unknown => {
+    if (typeof node === 'function')
+      return (...a: unknown[]) => {
+        refuseAsRealServer(path, a[0]);
+        return (node as (...x: unknown[]) => unknown)(...a);
+      };
+    if (!node || typeof node !== 'object' || Object.getPrototypeOf(node) !== Object.prototype) return node;
+    return Object.fromEntries(Object.entries(node).map(([k, v]) => [k, strict(v, path ? `${path}.${k}` : k)]));
+  };
+  return {
+    ...sdk,
+    createFakePluginHost: (...args: Parameters<typeof sdk.createFakePluginHost>) => {
+      const [options, ...rest] = args;
+      const checked = options?.sdk ? ({ ...options, sdk: strict(options.sdk, '') } as typeof options) : options;
+      return track(sdk.createFakePluginHost(checked, ...(rest as [])));
+    },
+  };
 });
 afterEach(async () => {
   for (const host of hosts.splice(0)) await host.harness.dispose();

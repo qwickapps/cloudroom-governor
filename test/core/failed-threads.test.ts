@@ -1,6 +1,6 @@
 // Failed threads (1.1.8). The error shapes are the ones seen on a live install; see the fixture.
 import { describe, expect, it } from 'vitest';
-import { GovernorCore } from '../../src/core/governor.js';
+import { type CloudroomPort, GovernorCore } from '../../src/core/governor.js';
 import { setRoute } from '../../src/core/routes.js';
 import { setKey, saveReading } from '../../src/core/keys.js';
 import { upsertPolicy } from '../../src/core/policies.js';
@@ -471,7 +471,7 @@ describe('silent errors', () => {
     w.clock.advance(599999);
     await w.core.tick();
     expect(toParent(w)).toHaveLength(1);
-    w.clock.advance(1);
+    w.clock.advance(60_000); // the pass looks once a minute
     await w.core.tick();
     await w.core.tick();
     expect(toParent(w)).toEqual([expect.stringContaining('@thread:told'), expect.stringContaining('@thread:silent')]);
@@ -518,9 +518,12 @@ describe('silent errors', () => {
     expect(w.cloud.sent).toEqual([]);
     w.core.port.recoveryPending = async () => false;
     w.cloud.failSend = true;
+    w.clock.advance(60_000);
     await w.core.tick();
     w.cloud.failSend = false;
+    w.clock.advance(60_000);
     await w.core.tick();
+    w.clock.advance(60_000);
     await w.core.tick();
     expect(toParent(w)).toEqual([expect.stringContaining('@thread:t1')]);
   });
@@ -533,5 +536,29 @@ describe('silent errors', () => {
     w.clock.advance(86400001);
     await w.fails(fail({ text: locked, failedAt, requestId: 'old' }));
     expect(w.cloud.retries).toEqual([]);
+  });
+});
+
+describe('the safety-net pass (1.2.4)', () => {
+  it('runs once a minute, however often the control pass runs, and warns once an hour', async () => {
+    const w = await fleet();
+    let asked = 0;
+    const warned: string[] = [];
+    const port: CloudroomPort = w.cloud;
+    port.listThreads = async (status) => {
+      if (!status) return [];
+      asked++;
+      throw new Error('HTTP 400: Invalid option');
+    };
+    const core = new GovernorCore(w.db, w.cloud, w.clock, (_, m) => void (m.startsWith('listing failed threads') && warned.push(m)), () => 0.5);
+    for (let i = 0; i < 24; i++) {
+      await core.tick();
+      w.clock.advance(5_000);
+    }
+    expect(asked).toBe(2);
+    expect(warned).toHaveLength(1);
+    w.clock.advance(3_600_000);
+    await core.tick();
+    expect(warned).toHaveLength(2);
   });
 });
