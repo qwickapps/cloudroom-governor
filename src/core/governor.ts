@@ -2877,7 +2877,8 @@ export class GovernorCore {
   private async answeredNothing(threadId: string, startedAt: number): Promise<boolean> {
     if (!this.db.prepare(`SELECT 1 FROM lane_blocks WHERE kind = 'silent' LIMIT 1`).get()) return false;
     const a = await this.port.turnActivity(threadId).catch(() => null);
-    return a?.itemAt !== undefined && (a.itemAt === null || a.itemAt < startedAt);
+    if (!a) return true; // unread is no proof either
+    return a.itemAt !== undefined && (a.itemAt === null || a.itemAt < startedAt);
   }
 
   /** A turn on the thread's provider ended normally: the provider works. */

@@ -477,8 +477,8 @@ export function sdkPort(bb: RoomPluginApi, clock: Clock = systemClock, readRoom:
       const [progress, watchdog, started, items] = await Promise.all([
         bb.sdk.threads.events.list({ threadId, types: PROGRESS_EVENTS, order: 'desc', limit: '1' }),
         bb.sdk.threads.events.list({ threadId, types: ['system/provider-turn-watchdog'], order: 'desc', limit: '1' }),
-        bb.sdk.threads.events.list({ threadId, types: ['item/started'], order: 'desc', limit: '10' }),
-        bb.sdk.threads.events.list({ threadId, types: ['item/started', ...ITEM_EVENTS], order: 'desc', limit: '50' }),
+        bb.sdk.threads.events.list({ threadId, types: ['item/started'], order: 'desc', limit: String(EVENT_PAGE) }),
+        bb.sdk.threads.events.list({ threadId, types: ['item/started', ...ITEM_EVENTS], order: 'desc', limit: String(EVENT_PAGE) }),
       ]);
       // Is the newest item that started still open? Read what came after it (its completion, or the
       // end or replacement of its turn) in pages of at most 100, Cloudroom's limit.
@@ -498,7 +498,9 @@ export function sdkPort(bb: RoomPluginApi, clock: Clock = systemClock, readRoom:
       }
       // Output is any item but the echo of the message the turn was given.
       const output = (items as { createdAt?: unknown; data?: { item?: { type?: string } } }[]).find((e) => e.data?.item?.type !== 'userMessage');
-      return { ...turnActivityFrom(progress[0], watchdog[0]), openItem: openItemFrom(step, after), itemAt: finite(output?.createdAt) };
+      // A full page of echoes says nothing about what came before it: not known, so never called silent.
+      const unknown = !output && items.length >= EVENT_PAGE;
+      return { ...turnActivityFrom(progress[0], watchdog[0]), openItem: openItemFrom(step, after), itemAt: unknown ? undefined : finite(output?.createdAt) };
     },
     async latestTurnRequestId(threadId) {
       const rows = await bb.sdk.threads.events.list({ threadId, types: ['client/turn/requested'], order: 'desc', limit: '20' });
