@@ -1,0 +1,14 @@
+name: Visual review
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, edited, ready_for_review]
+permissions:
+  contents: read
+  pull-requests: read
+concurrency:
+  group: visual-review-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+jobs:
+  review:
+    name: Visual review
+    uses: qwickapps/ci-workflows/.github/workflows/design-gate.yml@aec73d33a6c7ae2e66a5ff9a2be6caef33e93f4e
