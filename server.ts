@@ -1859,14 +1859,18 @@ export function buildCli(bb: RoomPluginApi, core: GovernorCore, clock: Clock, ho
           { name: 'key', description: 'Setting name', required: true },
           { name: 'value', description: 'New value; lists are comma separated', required: true },
         ] as const,
-        run({ positionals }, ctx) {
+        async run({ positionals }, ctx) {
           operatorOnly(ctx, 'Changing a setting');
           try {
-            const s = updateSettings(db, { [positionals.key]: parseSettingValue(positionals.key, positionals.value) });
+            const patch = { [positionals.key]: parseSettingValue(positionals.key, positionals.value) };
+            if (positionals.key === 'account_pace') {
+              await applyNew(core, { title: 'Changed per-account pacing', ops: [{ kind: 'settings', patch }], who: 'you', source: 'cli' });
+            } else updateSettings(db, patch);
+            const s = getSettings(db);
             core.event('settings_updated', { detail: `${positionals.key}=${positionals.value}` });
             return json((s as unknown as Record<string, unknown>)[positionals.key]);
           } catch (err) {
-            if (err instanceof SettingsError) throw new PluginCliError(err.message, { code: 'invalid_setting' });
+            if (err instanceof SettingsError || err instanceof ChangeError) throw new PluginCliError(err.message, { code: 'invalid_setting' });
             throw err;
           }
         },

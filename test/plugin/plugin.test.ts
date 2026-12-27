@@ -492,6 +492,7 @@ describe('room-cli usage-governor', () => {
     const value = '{"codex":{"ahead":true,"keep_pct":20}}';
     expect((await harness.runCli(['settings', 'set', 'account_pace', value])).exitCode).toBe(0);
     expect((await harness.runCli(['settings', 'get', 'account_pace'])).stdout).toContain('codex: may run ahead of the pace; keep 20% for emergencies');
+    expect((await harness.runCli(['changes'])).stdout).toContain('codex: may run ahead of the pace; keep 20% for emergencies');
     expect(await harness.callRpc('settings.get')).toMatchObject({ settings: { account_pace: JSON.parse(value) } });
     expect((await harness.runCli(['settings', 'set', 'account_pace', '{bad'])).exitCode).not.toBe(0);
     expect((await harness.runCli(['settings', 'set', 'account_pace', '{"codex":{"ahead":true,"keep_pct":51}}'])).exitCode).not.toBe(0);
