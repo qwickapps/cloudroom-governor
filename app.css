@@ -2240,3 +2240,6 @@
 .op[data-layout='phone'] .op-stale {
   padding: 6px 14px;
 }
+
+/* Disposable check for missing required run. */
+button:focus-visible { outline-offset: 5px; }
