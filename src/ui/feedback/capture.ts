@@ -2,7 +2,7 @@
 // from here; the picture goes to the editor, where the person covers what is private and sees the result before anything is used.
 
 /** The fixed test ids Optimus's own regions carry. A test id built from data (a row, a key, a route) is never named. */
-const REGIONS = /^(optimus-[a-z]+|thread-list-scroll|thread-detail-columns|thread-machine-status|governor-settings|ask-backdrop|change-readback|host-busy|providers-old|ungoverned)$/;
+const REGIONS = /^(optimus-(overview|threads|machines|presets|settings|history|logs)|thread-list-scroll|thread-detail-columns|thread-machine-status|governor-settings|ask-backdrop|change-readback|host-busy|providers-old|ungoverned)$/;
 
 /** What an element is, in words that carry no content: its tag, role, Optimus's own class names and region test id. Never its text or a label. */
 export function describeElement(el: Element): string {

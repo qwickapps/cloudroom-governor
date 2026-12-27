@@ -127,6 +127,11 @@ describe('what must never ride along', () => {
     expect(describeElement(document.querySelector('button')!)).toBe('button in optimus-threads');
   });
 
+  it('names no test id outside the fixed list', () => {
+    document.body.innerHTML = '<div data-testid="optimus-payroll"><button>x</button></div>';
+    expect(describeElement(document.querySelector('button')!)).toBe('button');
+  });
+
   it('knows its own page from another tab by the random squares', () => {
     const mark = placeMark();
     const at = (x: number) => mark.colours[Math.floor(x / 32)]!;
