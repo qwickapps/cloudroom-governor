@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.2.4
+
+- The ten-minute check for failed threads asked the server for a sort order it does not have, so it never ran. It now runs, once a minute, and a warning about it is logged at most once an hour.
+
 ## 1.2.3
 
 - **A failed thread gets a follow-up.** If a thread stays in error for ten minutes without a retry or a move, Optimus alerts its parent once, even when no failure event arrived. A stalled thread that exhausts its restarts gets one move to an eligible preset model or a parent alert.

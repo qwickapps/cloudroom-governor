@@ -2,6 +2,17 @@
   "plugin": "usage-governor",
   "entries": [
     {
+      "version": "1.2.4",
+      "date": "2026-12-27",
+      "highlights": [
+        {
+          "kind": "fixed",
+          "title": "Failed threads are really checked on the live server",
+          "body": "The ten-minute check for failed threads asked the server for a sort order it does not have, so it never ran. It now runs, once a minute, and a warning about it is logged at most once an hour."
+        }
+      ]
+    },
+    {
       "version": "1.2.3",
       "date": "2026-12-26",
       "highlights": [

@@ -2390,11 +2390,19 @@ export class GovernorCore {
     return at >= Math.max(this.startedAt, now - 86_400_000) && at <= now;
   }
 
+  private silentCheckedAt = -Infinity;
+  private silentWarnedAt = -Infinity;
+
   /** Also catch failures that never emitted turn.failed. This path only contacts the parent. */
   private async reportSilentErrors(now: number): Promise<void> {
-    if (!this.port.listThreads) return;
+    // Once a minute is plenty for a ten-minute rule; the control pass itself runs every few seconds.
+    if (!this.port.listThreads || now - this.silentCheckedAt < 60_000) return;
+    this.silentCheckedAt = now;
     const threads = await this.port.listThreads('error').catch(err => {
-      this.log('warn', `listing failed threads failed: ${msg(err)}`);
+      if (now - this.silentWarnedAt >= 3_600_000) {
+        this.silentWarnedAt = now;
+        this.log('warn', `listing failed threads failed: ${msg(err)}`);
+      }
       return [];
     });
     for (const t of threads) {
