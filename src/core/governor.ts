@@ -2,7 +2,7 @@ import { VERSION } from '../version.js';
 import { admit, allows, CAPACITY_HOLDS, holdKindFor, type Admission, type ModelLoad } from './admission.js';
 import { laneOpen } from './insight.js';
 import { classify, type ClassifyInput, ORIGIN_PRESETS } from './classify.js';
-import { launchIntervalFactor } from './pace.js';
+import { stepOpens, launchIntervalFactor } from './pace.js';
 import { backoffMs, classifyFailure, countsAsOutage, type FailedTurn } from './recovery.js';
 import {
   newWatch,
@@ -3749,7 +3749,8 @@ export class GovernorCore {
       slackUsed: t ? t.allowance - t.slack : null,
       slackCommitted: t ? t.committed : null,
       slackAllowance: t ? t.allowance : null,
-      opensAt: t ? t.opensAt : null,
+      // Also when only the spare points or the forecast hold it: the use is still under the line then.
+      opensAt: t ? stepOpens(t, t.allowance - t.slack + t.committed + s.min_slack_pct) : null,
       minSlack: s.min_slack_pct,
       intervalFactor: launchIntervalFactor(slack, s.min_slack_pct),
       exhausted: b.exhausted ?? null,
