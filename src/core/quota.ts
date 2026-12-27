@@ -413,7 +413,8 @@ export function quotaView(db: DB, provider: string, now: number, s: GovernorSett
       const pace = r.accepted_resets_at !== null && !view.reset ? paceLine(r.accepted_pct!, r.accepted_resets_at, lengthMs, now, paceSettings.keepPct) : null;
       // A window of days is guarded by its pace line: stretching a few hours' burn over days held work
       // at half the allowed use. Short windows keep the projection hold, which stops a burst there.
-      const projectionHolds = !paceSettings.ahead && !view.reset && !(paceSettings.enabled && pace && lengthMs !== null && lengthMs >= 2 * DAY);
+      // Running ahead lifts the forecast for windows of days only: short ones still stop a burst.
+      const projectionHolds = !view.reset && !((paceSettings.ahead || (paceSettings.enabled && pace)) && lengthMs !== null && lengthMs >= 2 * DAY);
       return {
         lengthMs,
         pace,

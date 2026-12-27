@@ -2361,7 +2361,9 @@ export class GovernorCore {
       await this.measurePrompt({ threadId: f.threadId });
       const size = refusedTokens(f.text) ?? promptSize(this.db, f.threadId);
       if (size > promptSize(this.db, f.threadId)) keepPromptSize(this.db, f.threadId, size);
-      if (failedLane?.provider && failedLane.model) recordRefusal(this.db, { provider: failedLane.provider, model: failedLane.model }, size);
+      // A size only estimated, and tiny, says nothing about the model: the measurement is missing.
+      const measured = refusedTokens(f.text) !== null || size >= 8_000;
+      if (measured && failedLane?.provider && failedLane.model) recordRefusal(this.db, { provider: failedLane.provider, model: failedLane.model }, size);
     }
     const done = (action: string, detail: string, dueAt: number | null = null) =>
       this.db.prepare(`UPDATE recovery_attempts SET action = ?, detail = ?, due_at = ? WHERE request_id = ?`).run(action, detail, dueAt, f.requestId);
@@ -3950,14 +3952,14 @@ export class GovernorCore {
       slackAllowance: t ? t.allowance : null,
       // Also when only the spare points or the forecast hold it: the use is still under the line then.
       opensAt: t ? stepOpens(t, t.allowance - t.slack + t.committed + s.min_slack_pct) : null,
-      p1OpensAt: t ? stepOpens(t, t.allowance - t.slack + t.committed - s.pace_reserve_pct) : null,
+      p1OpensAt: t ? stepOpens(t, t.allowance - t.slack + t.committed - paceSettings.keepPct) : null,
       minSlack: s.min_slack_pct,
       intervalFactor: launchIntervalFactor(slack, s.min_slack_pct),
       exhausted: b.exhausted ?? null,
       dayCap,
       ahead: b.source === 'account' && paceSettings.ahead,
       emergencyReserve: b.source === 'account' && paceSettings.ahead && b.quota ? (() => {
-        const full = b.quota.windows.filter((w) => w.applies && w.used + (b.inflight ?? 0) >= 1 - paceSettings.keepPct / 100)
+        const full = b.quota.windows.filter((w) => w.applies && w.used + (b.inflight ?? 0) >= 1 - paceSettings.keepPct / 100 - 1e-9)
           .sort((a, b) => (b.resetsAt ?? Infinity) - (a.resetsAt ?? Infinity))[0];
         return full ? { reason: `${b.quotaProvider} ${full.label} window is at ${Math.round(full.used * 100)}%; keep ${paceSettings.keepPct}% for emergencies${full.resetsAt !== null ? `; resets at ${new Date(full.resetsAt).toISOString()}` : ''}`, until: full.resetsAt } : null;
       })() : null,

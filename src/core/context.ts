@@ -31,16 +31,23 @@ export function keepPromptSize(db: DB, threadId: string, tokens: number): void {
 /** The smallest refused input is an exclusive upper bound, even if a listing later grows. */
 export function recordRefusal(db: DB, lane: Lane, tokens: number): void {
   if (!lane.model || !Number.isFinite(tokens) || tokens <= 0) return;
+  // One odd refusal never cripples a listed model: its size is lowered only by a refusal near it.
+  const listed = listedLimit(db, lane, lane.model);
+  if (listed !== null && tokens < listed / 2) return;
   keepSize(db, factKey(lane), Math.min(sizeFact(db, factKey(lane)) ?? Infinity, tokens));
+}
+
+function listedLimit(db: DB, lane: Lane, model: string, scoped?: number): number | null {
+  if (lane.provider === 'pi' && model === 'qwickapps/macstudio/qwen4') return 131_000;
+  const caps = db.prepare('SELECT context_window FROM model_caps WHERE provider = ? AND model = ?').get(lane.provider, model) as { context_window: number | null } | undefined;
+  const listed = scoped ?? caps?.context_window;
+  return listed && listed > 0 ? listed : knownContext(model);
 }
 
 export function promptLimit(db: DB, lane: Lane, scoped?: number): number | null {
   const model = lane.model ?? defaultModel(db, lane.provider);
   if (!model) return null;
-  const caps = db.prepare('SELECT context_window FROM model_caps WHERE provider = ? AND model = ?').get(lane.provider, model) as { context_window: number | null } | undefined;
-  const listed = scoped ?? caps?.context_window;
-  const limit = lane.provider === 'pi' && model === 'qwickapps/macstudio/qwen4' ? 131_000
-    : listed && listed > 0 ? listed : knownContext(model);
+  const limit = listedLimit(db, lane, model, scoped);
   const refused = sizeFact(db, factKey({ provider: lane.provider, model }));
   return refused !== null ? Math.min(limit ?? Infinity, refused - 1) : limit;
 }
