@@ -474,10 +474,11 @@ export function sdkPort(bb: RoomPluginApi, clock: Clock = systemClock, readRoom:
       return readRoom();
     },
     async turnActivity(threadId) {
-      const [progress, watchdog, started] = await Promise.all([
+      const [progress, watchdog, started, items] = await Promise.all([
         bb.sdk.threads.events.list({ threadId, types: PROGRESS_EVENTS, order: 'desc', limit: '1' }),
         bb.sdk.threads.events.list({ threadId, types: ['system/provider-turn-watchdog'], order: 'desc', limit: '1' }),
         bb.sdk.threads.events.list({ threadId, types: ['item/started'], order: 'desc', limit: '1' }),
+        bb.sdk.threads.events.list({ threadId, types: ['item/started', ...ITEM_EVENTS], order: 'desc', limit: '5' }),
       ]);
       // Is the newest item that started still open? Read what came after it (its completion, or the
       // end or replacement of its turn) in pages of at most 100, Cloudroom's limit.
@@ -494,7 +495,9 @@ export function sdkPort(bb: RoomPluginApi, clock: Clock = systemClock, readRoom:
           from = last;
         }
       }
-      return { ...turnActivityFrom(progress[0], watchdog[0]), openItem: openItemFrom(started[0], after) };
+      // Output is any item but the echo of the message the turn was given.
+      const output = (items as { createdAt?: unknown; data?: { item?: { type?: string } } }[]).find((e) => e.data?.item?.type !== 'userMessage');
+      return { ...turnActivityFrom(progress[0], watchdog[0]), openItem: openItemFrom(started[0], after), itemAt: finite(output?.createdAt) };
     },
     async latestTurnRequestId(threadId) {
       const rows = await bb.sdk.threads.events.list({ threadId, types: ['client/turn/requested'], order: 'desc', limit: '20' });
@@ -552,6 +555,8 @@ const PROGRESS_EVENTS = [
   'thread/contextWindowUsage/updated',
   'thread/compacted',
 ] as const;
+
+const ITEM_EVENTS = PROGRESS_EVENTS.filter((t): t is Extract<(typeof PROGRESS_EVENTS)[number], `item/${string}`> => t.startsWith('item/'));
 
 /** Cloudroom's most events per threads.events.list page, and how many pages a progress read may take. */
 const EVENT_PAGE = 100;

@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.2.5
+
+- A turn with no output at all is now noticed after 4 minutes and restarted on another model of its preset, not the same one; a pinned model is kept and its parent told at once. Two such stalls on one model within 2 hours close it to new starts for 2 hours, doubling to at most 8, and the page says when it is tried again.
+
 ## 1.2.4
 
 - The ten-minute check for failed threads asked the server for a sort order it does not have, so it never ran. It now runs, once a minute, and a warning about it is logged at most once an hour.

@@ -8,7 +8,7 @@ import { accountWords, machineName, type MachineRef } from './machines.js';
 import type { Lane } from './policies.js';
 import type { DB } from './schema.js';
 
-export type BlockKind = 'signed-out' | 'model-gone' | 'quota-out' | 'missing';
+export type BlockKind = 'signed-out' | 'model-gone' | 'quota-out' | 'missing' | 'silent';
 
 /** '' as model or host stands for every model or every machine. */
 export interface LaneBlock {
@@ -54,11 +54,11 @@ export function closeLane(db: DB, kind: BlockKind, lane: Lane, host: string | nu
   return row;
 }
 
-/** A signed-out lane whose pause is over lets one start try it; the others wait another, longer pause. */
-export function claimLane(db: DB, lane: Lane, host: string | null, now: number, pause: (strikes: number) => number): void {
-  const due = db.prepare(`SELECT * FROM lane_blocks WHERE ${COVERS} AND kind = 'signed-out' AND until <= ?`).all(...of(lane, host), now) as LaneBlock[];
+/** A signed-out or silent lane whose pause is over lets one start try it; the others wait another, longer pause. */
+export function claimLane(db: DB, lane: Lane, host: string | null, now: number, pause: (strikes: number, kind: BlockKind) => number): void {
+  const due = db.prepare(`SELECT * FROM lane_blocks WHERE ${COVERS} AND kind IN ('signed-out', 'silent') AND until <= ?`).all(...of(lane, host), now) as LaneBlock[];
   for (const b of due)
-    db.prepare(`UPDATE lane_blocks SET strikes = ?, until = ? WHERE provider = ? AND model = ? AND host_id = ?`).run(b.strikes + 1, now + pause(b.strikes + 1), b.provider, b.model, b.host_id);
+    db.prepare(`UPDATE lane_blocks SET strikes = ?, until = ? WHERE provider = ? AND model = ? AND host_id = ?`).run(b.strikes + 1, now + pause(b.strikes + 1, b.kind), b.provider, b.model, b.host_id);
 }
 
 /** A turn that began after the block ended normally: the lane works. True when something opened. */
@@ -72,6 +72,7 @@ const day = (t: number) => new Date(t).toLocaleDateString('en-US', { month: 'sho
 export function blockWords(b: LaneBlock, machines: readonly MachineRef[] = []): string {
   const model = laneLabel({ provider: b.provider, model: b.model || null });
   if (b.kind === 'quota-out') return `${b.account.includes(':') ? accountWords(b.account) : providerLabel(b.provider)} is out of monthly quota until ${day(b.until)}`;
+  if (b.kind === 'silent') return `${model}: not answering, trying again at ${new Date(b.until).toISOString().slice(11, 16)} UTC`;
   if (b.kind === 'missing') return `${providerLabel(b.provider)} could not launch on ${machineName(b.host_id, machines)} (ENOENT)`;
   if (b.kind === 'model-gone') return `${model} is gone, so it is left out until ${day(b.until)}`;
   return `${model} is signed out${b.host_id ? ` on ${machineName(b.host_id, machines)}` : ''}: sign in there and it is tried again by itself`;

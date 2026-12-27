@@ -395,7 +395,7 @@ describe('stalled turns', () => {
     svc.controller.abort();
     await svc.done;
     expect(harness.sdk.callsTo('threads.stop')).toEqual([[{ threadId: 'stuck' }]]);
-    expect(retries).toEqual([{ threadId: 'stuck', sendAt: clock.t, reason: 'Optimus: restart 1 of 2 after no progress for 10 min; goal: Fix the flaky test' }]);
+    expect(retries).toEqual([{ threadId: 'stuck', sendAt: clock.t, reason: 'Optimus: restart 1 of 2 after no output at all for 10 min; goal: Fix the flaky test' }]);
     expect((await status()).recentEvents.find((e) => e.kind === 'stall_restarted')).toMatchObject({ thread_id: 'stuck', priority: 2 });
   });
 

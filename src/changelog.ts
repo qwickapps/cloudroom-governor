@@ -6,6 +6,17 @@ export const CHANGELOG: Changelog = {
   "plugin": "usage-governor",
   "entries": [
     {
+      "version": "1.2.5",
+      "date": "2026-12-27",
+      "highlights": [
+        {
+          "kind": "fixed",
+          "title": "A model that answers nothing is left quickly",
+          "body": "A turn with no output at all is now noticed after 4 minutes and restarted on another model of its preset, not the same one; a pinned model is kept and its parent told at once. Two such stalls on one model within 2 hours close it to new starts for 2 hours, doubling to at most 8, and the page says when it is tried again."
+        }
+      ]
+    },
+    {
       "version": "1.2.4",
       "date": "2026-12-27",
       "highlights": [
